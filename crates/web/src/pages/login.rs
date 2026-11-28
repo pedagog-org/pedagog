@@ -143,9 +143,7 @@ pub fn Login() -> impl IntoView {
                                 </button>
                                 <div class="row between small">
                                     <span class="faint">"Didn’t get it? Check spam."</span>
-                                    <button class="btn btn-ghost btn-sm" type="button" disabled=move || wait.get() > 0 on:click=move |_| send()>
-                                        {move || if wait.get() > 0 { format!("Resend in {}", countdown(wait.get())) } else { "Resend code".into() }}
-                                    </button>
+                                    <Resend wait=wait send=send/>
                                 </div>
                             </form>
                         }.into_any()
@@ -154,6 +152,18 @@ pub fn Login() -> impl IntoView {
             </div>
             <p class="xs faint" style="text-align: center; max-width: 420px">"Your instructor adds you to courses. If you can’t log in, ask them to check the email they used."</p>
         </main>
+    }
+}
+
+/// "Resend code", held back while `wait` (seconds) counts down.
+#[component]
+fn Resend(wait: RwSignal<u32>, send: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
+    // (A bare `>` in a view! attribute would end the tag: keep comparisons in a block.)
+    let waiting = move || wait.get() > 0;
+    view! {
+        <button class="btn btn-ghost btn-sm" type="button" disabled=waiting on:click=move |_| send()>
+            {move || if waiting() { format!("Resend in {}", countdown(wait.get())) } else { "Resend code".into() }}
+        </button>
     }
 }
 
@@ -179,6 +189,27 @@ mod browser {
     use crate::testing::{all, mount, settle, text};
 
     wasm_bindgen_test_configure!(run_in_browser);
+
+    #[wasm_bindgen_test]
+    async fn resend_waits_out_its_countdown_then_sends() {
+        let sent = RwSignal::new(0);
+        let wait = RwSignal::new(47u32);
+        let page =
+            mount(move || view! { <Resend wait=wait send=move || sent.update(|n| *n += 1)/> });
+        let button: web_sys::HtmlElement = all(&page, "button")[0].clone().unchecked_into();
+        assert_eq!(
+            page.text_content().unwrap_or_default(),
+            "Resend in 0:47",
+            "only the button's words"
+        );
+        assert!(button.has_attribute("disabled"));
+        wait.set(0);
+        settle(50).await;
+        assert!(!button.has_attribute("disabled"));
+        assert_eq!(button.text_content().unwrap_or_default(), "Resend code");
+        button.click();
+        assert_eq!(sent.get_untracked(), 1, "the click reaches send");
+    }
 
     #[wasm_bindgen_test]
     async fn the_email_step_comes_first_and_refusals_show_inline() {
