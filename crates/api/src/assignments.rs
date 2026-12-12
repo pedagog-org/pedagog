@@ -797,7 +797,21 @@ mod tests {
         let prof_token = login(&url, &outbox, "prof@ufl.edu").await;
         let made = make(prof_token.clone(), ids[0]).await;
         assert_eq!(made.status(), 200);
-        assert_eq!(json(made).await["status"], "current");
+        let made = json(made).await;
+        assert_eq!(made["status"], "current");
+        assert!(made.get("outdated").is_none(), "a regrade was asked for");
+        let without = reqwest::Client::new()
+            .post(format!("{base}/builds/{}/current", ids[0]))
+            .bearer_auth(prof_token.clone())
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            json(without).await["outdated"],
+            0,
+            "without a regrade it says how many are outdated"
+        );
         assert!(jobs.lock().unwrap().iter().any(|(path, _)| path
             == &format!(
                 "/internal/courses/cop3502-f26/assignments/linked-list/builds/{}/current?by={}&regrade=changed",
