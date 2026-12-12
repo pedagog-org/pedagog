@@ -619,7 +619,66 @@ fn precommit() -> Result<()> {
     Ok(())
 }
 
+/// Where podman keeps `RUN --mount=type=cache` contents (cargo's downloads and
+/// compiled dependencies), and the tmpfiles rule that spares them: systemd
+/// deletes what's sat unused in /var/tmp for 30 days, which after a quiet month
+/// leaves half a cargo registry and builds that fail on a crate with no source.
+const CACHE_RULE: &str = "x /var/tmp/buildah-cache-*";
+const CACHE_RULE_FILE: &str = "/etc/tmpfiles.d/pedagog-buildah-cache.conf";
+
+#[derive(Debug, PartialEq, Eq)]
+enum CacheCare {
+    /// Not podman (docker keeps its build cache elsewhere), or the rule is there.
+    Nothing,
+    /// podman runs in its machine: write the rule there.
+    InMachine,
+    /// podman runs on this host: writing the rule takes sudo, so say how.
+    Hint,
+}
+
+fn cache_care(engine: &str, in_machine: bool, rule_on_host: bool) -> CacheCare {
+    match (engine == "podman", in_machine, rule_on_host) {
+        (false, ..) | (true, false, true) => CacheCare::Nothing,
+        (true, true, _) => CacheCare::InMachine,
+        (true, false, false) => CacheCare::Hint,
+    }
+}
+
+/// The script that writes the rule (once) as root.
+fn cache_rule_script() -> String {
+    format!(
+        "grep -qxF '{CACHE_RULE}' {CACHE_RULE_FILE} 2>/dev/null || echo '{CACHE_RULE}' > {CACHE_RULE_FILE}"
+    )
+}
+
+/// Keep the build cache out of the 30-day cleanup. Never fails a build: at
+/// worst the cache is lost again and the next build after a month is slow.
+fn keep_build_cache() {
+    let engine = engine();
+    let in_machine = engine == "podman"
+        && ok(&mut here(
+            &engine,
+            &["info", "--format", "{{.Host.ServiceIsRemote}}"],
+        ))
+        .is_ok_and(|remote| remote.trim() == "true");
+    match cache_care(&engine, in_machine, Path::new(CACHE_RULE_FILE).exists()) {
+        CacheCare::Nothing => {}
+        CacheCare::InMachine => {
+            let script = format!("sudo sh -c \"{}\"", cache_rule_script());
+            if ok(&mut here(&engine, &["machine", "ssh", "--", &script])).is_err() {
+                eprintln!(
+                    "warning: couldn't write {CACHE_RULE_FILE} in the podman machine; its build cache is cleaned after 30 unused days"
+                );
+            }
+        }
+        CacheCare::Hint => eprintln!(
+            "note: podman's build cache is in /var/tmp, cleaned after 30 unused days. To keep it:\n  echo '{CACHE_RULE}' | sudo tee {CACHE_RULE_FILE}"
+        ),
+    }
+}
+
 fn load(containerfile: &str, target: Option<&str>, tag: &str, archive: &str) -> Result<()> {
+    keep_build_cache();
     let mut build = vec!["build", "-f", containerfile, "-t", tag];
     if let Some(t) = target {
         build.extend_from_slice(&["--target", t]);
@@ -885,6 +944,26 @@ mod tests {
             Some("https://x/mac-arm64.zip")
         );
         assert_eq!(chromedriver_url(cft, "154.0.1", "linux64"), None);
+    }
+
+    #[test]
+    fn the_build_cache_is_kept_where_podman_would_lose_it() {
+        assert_eq!(cache_care("docker", false, false), CacheCare::Nothing);
+        assert_eq!(cache_care("podman", true, false), CacheCare::InMachine);
+        // The host's own file says nothing about the machine's.
+        assert_eq!(cache_care("podman", true, true), CacheCare::InMachine);
+        assert_eq!(cache_care("podman", false, false), CacheCare::Hint);
+        assert_eq!(cache_care("podman", false, true), CacheCare::Nothing);
+        let script = cache_rule_script();
+        assert!(script.contains("x /var/tmp/buildah-cache-*"), "{script}");
+        assert!(
+            script.ends_with("> /etc/tmpfiles.d/pedagog-buildah-cache.conf"),
+            "{script}"
+        );
+        assert!(
+            !script.contains('"'),
+            "it's wrapped in double quotes: {script}"
+        );
     }
 
     #[test]
