@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE regrade_batches SET runs = runs - 1 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "69d057a2f4ab657b5aa0111ec4bb60e826da8d92e3e44dc654e9ecc1266bc0f2"
+}

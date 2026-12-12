@@ -469,7 +469,7 @@ mod tests {
         .await?;
         let batch: i64 = sqlx::query_scalar(
             "INSERT INTO regrade_batches (assignment_id, build_id, notify, runs) VALUES ($1, $2, 'changed', 1)
-             ON CONFLICT (build_id) DO UPDATE SET runs = regrade_batches.runs + 1 RETURNING id",
+             RETURNING id",
         )
         .bind(a)
         .bind(b)
