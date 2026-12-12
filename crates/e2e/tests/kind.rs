@@ -27,7 +27,11 @@ const EXAMPLE: &str = "recipes/examples/linked-list-python";
 const EXAMPLE_ID: &str = "linked-list-python";
 const UPLOAD_EXAMPLE: &str = "recipes/examples/linked-list-python-upload";
 const UPLOAD_ID: &str = "linked-list-python-upload";
-const STUDENTS: [&str; 6] = ["good", "buggy", "zipped", "broken", "late", "browser"];
+const NESTED_EXAMPLE: &str = "recipes/examples/subspaces-python";
+const NESTED_ID: &str = "subspaces-python";
+const STUDENTS: [&str; 7] = [
+    "good", "buggy", "zipped", "broken", "late", "browser", "nested",
+];
 
 struct Env {
     course: String,
@@ -1153,6 +1157,112 @@ fn web_submit(e: &Env) -> Result<String> {
     })
 }
 
+/// pedagog-pytest 3's nested parts, end to end. A sign error in the buggy
+/// submission's null_space() fails "A·v = 0" under every matrix, five levels
+/// down. Matrix C's part is hidden until release, so it stays out of the
+/// totals (28 of the 32 points) and its failure isn't shown until then.
+fn nested_feedback(e: &Env) -> Result<String> {
+    let who = student("nested");
+    let (_, out) = e.upload(&path(NESTED_EXAMPLE), &["--wait"])?;
+    let (dated, dates) = e.prof.says(&[
+        "dates", "set", NESTED_ID, "--open", "always", "-c", &e.course,
+    ])?;
+    require(
+        out.contains("validation passed: 34.0 / 32.0") && dated,
+        || format!("{out} {dates}"),
+    )?;
+    let buggy = e.file("nested-buggy");
+    copy_dir(&root().join(NESTED_EXAMPLE).join("solution"), &buggy)?;
+    replace_in(
+        &buggy.join("linalg.py"),
+        "v[p] = -r[i][free]",
+        "v[p] = r[i][free]",
+    )?;
+    let (_, out) = e.submit(&who, NESTED_ID, &[&buggy.display().to_string(), "--wait"])?;
+    require(out.contains("26.5/28 on the tests shown"), || out.clone())?;
+    const HELD: &str = "C (shown when results are released)";
+    const FAILED: &str = "A·v isn't zero for vector 1";
+    let (_, before) = who.says(&["results", "show", NESTED_ID, "-c", &e.course])?;
+    let under_null_space = before
+        .lines()
+        .skip_while(|l| !l.contains("B (more columns than rows)"))
+        .skip_while(|l| !l.contains("Null space"))
+        .any(|l| l.contains(FAILED));
+    require(
+        before.contains("26.5/28 on the tests shown") && under_null_space && !before.contains(HELD),
+        || format!("before release: {before}"),
+    )?;
+
+    let course = e.course.clone();
+    let page = in_browser("nested-feedback", |c| async move {
+        log_in(&c, &who).await?;
+        c.goto(&format!(
+            "{}/courses/{course}/assignments/{NESTED_ID}",
+            base()
+        ))
+        .await
+        .map_err(cmd)?;
+        let score = element(&c, Duration::from_secs(60), ".score .big").await?;
+        let got = score.text().await.map_err(cmd)?;
+        let of = element(&c, Duration::from_secs(5), ".score .of")
+            .await?
+            .text()
+            .await
+            .map_err(cmd)?;
+        require(got == "26.5" && of.starts_with("/ 28 "), || {
+            format!("the score shown is {got} {of}")
+        })?;
+        // The failing branch is open down to the check; the rest stay closed.
+        let open = c
+            .find_all(fantoccini::Locator::Css("details.sub[open] > summary"))
+            .await
+            .map_err(cmd)?;
+        let mut names = Vec::new();
+        for row in &open {
+            names.push(row.text().await.map_err(cmd)?);
+        }
+        let opened = |name: &str| names.iter().any(|n| n.contains(name));
+        let message = element(&c, Duration::from_secs(5), "details.sub[open] .isteps .msg")
+            .await?
+            .text()
+            .await
+            .map_err(cmd)?;
+        // Five levels down, a part says its path instead of indenting further
+        // (read as content: its branch has no failure, so it's closed).
+        let path = element(&c, Duration::from_secs(5), ".subs.deep .path")
+            .await?
+            .prop("textContent")
+            .await
+            .map_err(cmd)?
+            .unwrap_or_default();
+        let page = c.source().await.map_err(cmd)?;
+        require(
+            opened("Null space")
+                && opened("A·v = 0 for each vector")
+                && !opened("Column space")
+                && message.contains(FAILED)
+                && path.contains("Column space › The basis spans col(A)")
+                && !page.contains(HELD),
+            || format!("open: {names:?}; message: {message:?}; path: {path:?}"),
+        )?;
+        Ok(format!("{} open rows", names.len()))
+    })?;
+
+    let (released, out) = e
+        .prof
+        .says(&["results", "release", NESTED_ID, "-c", &e.course])?;
+    require(released, || out.clone())?;
+    let who = student("nested");
+    let (_, after) = who.says(&["results", "show", NESTED_ID, "-c", &e.course])?;
+    require(
+        after.contains("29.5/32 on the tests shown") && after.contains(HELD),
+        || format!("after release: {after}"),
+    )?;
+    Ok(format!(
+        "nested parts validate (34/32 with extra credit); a failure five levels down reaches hammer and the page ({page}); a part hidden until release stays out of the totals (26.5/28), then joins them (29.5/32)"
+    ))
+}
+
 /// The staff checks' assignment: the upload example under another id, so its
 /// builds don't disturb the upload lane's.
 const STAFF_ID: &str = "linked-list-staff";
@@ -1381,6 +1491,7 @@ const NETWORK: &str = "network";
 const UPLOAD: &str = "upload";
 const BROWSER: &str = "browser";
 const STAFF: &str = "staff";
+const NESTED: &str = "nested";
 
 const CHECKS: &[Spec] = &[
     spec("example_validates", example_validates, &[], WORKSPACE),
@@ -1495,6 +1606,7 @@ const CHECKS: &[Spec] = &[
         &["upload_example_validates"],
         BROWSER,
     ),
+    spec("nested_feedback", nested_feedback, &[], NESTED),
     spec("staff_web_upload", staff_web_upload, &[], STAFF),
     spec(
         "staff_make_current",
