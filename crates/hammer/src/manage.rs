@@ -602,12 +602,19 @@ fn steps_lines(steps: &serde_json::Value, indent: &str) -> Vec<String> {
 /// How many levels of parts indent; deeper ones say their path instead.
 const INDENT_LEVELS: usize = 4;
 
-/// An item and its parts as nested lines (the staff's raw items, or what a
-/// student sees): indented up to [`INDENT_LEVELS`], then each says its path.
-fn part_lines(item: &serde_json::Value, depth: usize, path: &[String], out: &mut Vec<String>) {
+/// An item (level 1) and its parts as nested lines after `lead` (the staff's
+/// raw items, or what a student sees): indented up to [`INDENT_LEVELS`], then
+/// each says its path, as the web page does.
+fn part_lines(
+    item: &serde_json::Value,
+    level: usize,
+    lead: &str,
+    path: &[String],
+    out: &mut Vec<String>,
+) {
     let name = str_of(item, "name");
-    let indent = "  ".repeat(depth.min(INDENT_LEVELS) + 1);
-    if depth > INDENT_LEVELS {
+    let indent = format!("{lead}{}", "  ".repeat(level.min(INDENT_LEVELS)));
+    if level > INDENT_LEVELS {
         out.push(format!("{indent}[{}]", path.join(" › ")));
     }
     out.push(format!(
@@ -623,7 +630,7 @@ fn part_lines(item: &serde_json::Value, depth: usize, path: &[String], out: &mut
     }
     let below: Vec<String> = [path, &[name]].concat();
     for p in item["parts"].as_array().into_iter().flatten() {
-        part_lines(p, depth + 1, &below, out);
+        part_lines(p, level + 1, lead, &below, out);
     }
 }
 
@@ -766,7 +773,7 @@ pub fn results_staff(v: &serde_json::Value) -> Vec<String> {
         if !items.is_empty() {
             detail.push("  feedback:".to_owned());
             for item in &items {
-                part_lines(item, 1, &[], &mut detail);
+                part_lines(item, 1, "  ", &[], &mut detail);
             }
         }
         for (label, key) in [("stdout", "stdout"), ("error", "error"), ("trace", "trace")] {
@@ -840,7 +847,7 @@ pub fn results_mine(v: &serde_json::Value) -> Vec<String> {
     for t in &tests {
         let mut detail = Vec::new();
         for item in t["feedback"].as_array().into_iter().flatten() {
-            part_lines(item, 0, &[], &mut detail);
+            part_lines(item, 1, "", &[], &mut detail);
         }
         for key in ["stdout", "error"] {
             if let Some(text) = t[key].as_str().filter(|x| !x.is_empty()) {
@@ -1130,20 +1137,30 @@ mod tests {
                 json!({"name": name, "score": 1.0, "max": 2.0, "steps": [], "parts": [deepest]});
         }
         let mut out = Vec::new();
-        part_lines(&deepest, 0, &[], &mut out);
+        part_lines(&deepest, 1, "", &[], &mut out);
         assert_eq!(out[0], "  Part B  1/2");
         assert_eq!(out[1], "    A4  1/2");
         assert_eq!(
-            out[4], "          Each column  1/2",
+            out[3], "        C spans col(A)  1/2",
             "level 4 still indents"
         );
         assert_eq!(
-            out[5], "          [Part B › A4 › Column space › C spans col(A) › Each column]",
+            out[4], "        [Part B › A4 › Column space › C spans col(A)]",
             "level 5 says its path"
         );
-        assert_eq!(out[6], "          Column 2  1/2");
-        assert_eq!(out[7], "            ✗ +0 is a pivot column (worth 0.67)");
-        assert_eq!(out[8], "                column 2 isn't");
+        assert_eq!(out[5], "        Each column  1/2");
+        assert_eq!(
+            out[6],
+            "        [Part B › A4 › Column space › C spans col(A) › Each column]"
+        );
+        assert_eq!(out[7], "        Column 2  1/2");
+        assert_eq!(out[8], "          ✗ +0 is a pivot column (worth 0.67)");
+        assert_eq!(out[9], "              column 2 isn't");
+        // Staff's lines sit under "feedback:", one step further in.
+        let mut staff = Vec::new();
+        part_lines(&deepest, 1, "  ", &[], &mut staff);
+        assert_eq!(staff[0], "    Part B  1/2");
+        assert!(staff[4].starts_with("          [Part B › "), "{}", staff[4]);
     }
 
     #[test]
