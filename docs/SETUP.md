@@ -90,6 +90,13 @@ cargo xtask e2e [filter…]               # the end-to-end tests through the api
 cargo xtask kind-down                   # delete the cluster
 ```
 
+`kind-load` also tells the podman machine to leave podman's build cache alone
+(`/etc/tmpfiles.d/pedagog-buildah-cache.conf`). The cache (cargo's downloads and compiled
+dependencies) lives in the machine's `/var/tmp`, where systemd otherwise deletes whatever
+sat unused for 30 days, and the next build fails on a crate with no source. If that has
+already happened, clear it once: `podman machine ssh -- 'sudo rm -rf /var/tmp/buildah-cache-*/*'`.
+With podman on the host itself (Linux), `kind-load` prints the one `sudo` command instead.
+
 The kind overlay generates dev-only secrets (password `pedagog`) and runs `jobs` in dev
 mode: no build at startup, Kaniko reads the recipes mounted into the node, and
 `kind-rebuild` is the trigger. Results land in the in-cluster registry
