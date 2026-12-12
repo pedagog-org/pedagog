@@ -1213,29 +1213,33 @@ fn nested_feedback(e: &Env) -> Result<String> {
             format!("the score shown is {got} {of}")
         })?;
         // The failing branch is open down to the check; the rest stay closed.
-        let open = c
-            .find_all(fantoccini::Locator::Css("details.sub[open] > summary"))
-            .await
-            .map_err(cmd)?;
-        let mut names = Vec::new();
-        for row in &open {
-            names.push(row.text().await.map_err(cmd)?);
-        }
-        let opened = |name: &str| names.iter().any(|n| n.contains(name));
-        let message = element(&c, Duration::from_secs(5), "details.sub[open] .isteps .msg")
-            .await?
-            .text()
-            .await
-            .map_err(cmd)?;
         // Five levels down, a part says its path instead of indenting further
-        // (read as content: its branch has no failure, so it's closed).
-        let path = element(&c, Duration::from_secs(5), ".subs.deep .path")
-            .await?
-            .prop("textContent")
+        // (in a closed branch here: it has no failure). Read in one script:
+        // the page redraws when its background refetch lands.
+        let read = c
+            .execute(
+                r#"const text = (q) => [...document.querySelectorAll(q)].map((e) => e.textContent);
+                return [text("details.sub[open] > summary"),
+                        text("details.sub[open] .isteps .msg"),
+                        text(".subs.deep .path"),
+                        document.body.textContent];"#,
+                vec![],
+            )
             .await
-            .map_err(cmd)?
-            .unwrap_or_default();
-        let page = c.source().await.map_err(cmd)?;
+            .map_err(cmd)?;
+        let texts = |i: usize| -> Vec<String> {
+            read[i]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t.as_str().map(str::to_owned))
+                .collect()
+        };
+        let (names, messages, paths) = (texts(0), texts(1), texts(2));
+        let page = read[3].as_str().unwrap_or_default().to_owned();
+        let opened = |name: &str| names.iter().any(|n| n.contains(name));
+        let message = messages.first().cloned().unwrap_or_default();
+        let path = paths.first().cloned().unwrap_or_default();
         require(
             opened("Null space")
                 && opened("A·v = 0 for each vector")
