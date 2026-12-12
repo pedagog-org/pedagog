@@ -588,6 +588,18 @@ pub async fn regrade_outdated(
 /// How many counting submissions have results from another build than the
 /// current one (the same set a regrade covers: staff and dropped included).
 pub async fn outdated_count(pool: &PgPool, assignment_id: i64) -> sqlx::Result<i64> {
+    let current = current_build_id(pool, assignment_id).await?;
+    outdated_if_current(pool, assignment_id, current).await
+}
+
+/// How many counting submissions would have outdated results with `build`
+/// current: those last graded on another build (`None`: a build not made
+/// yet, so every graded or failed one).
+pub async fn outdated_if_current(
+    pool: &PgPool,
+    assignment_id: i64,
+    build: Option<i64>,
+) -> sqlx::Result<i64> {
     let n = sqlx::query_scalar!(
         r#"WITH latest AS (
                SELECT DISTINCT ON (owner) id, user_id
@@ -603,13 +615,14 @@ pub async fn outdated_count(pool: &PgPool, assignment_id: i64) -> sqlx::Result<i
            counting AS (
                SELECT COALESCE(ac.submission_id, l.id) AS id
                  FROM latest l LEFT JOIN active ac ON ac.user_id = l.user_id)
-           SELECT count(*) AS "n!" FROM counting c, assignments a
-            WHERE a.id = $1 AND EXISTS (
+           SELECT count(*) AS "n!" FROM counting c
+            WHERE EXISTS (
                   SELECT 1 FROM grading_runs g
                    WHERE g.id = (SELECT max(id) FROM grading_runs WHERE submission_id = c.id)
-                     AND g.build_id IS DISTINCT FROM a.current_build_id
+                     AND g.build_id IS DISTINCT FROM $2
                      AND g.status IN ('graded', 'error'))"#,
-        assignment_id
+        assignment_id,
+        build
     )
     .fetch_one(pool)
     .await?;

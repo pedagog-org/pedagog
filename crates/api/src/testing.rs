@@ -64,7 +64,10 @@ async fn stub_jobs() -> (String, JobsSeen) {
                         );
                         let full = q.map(|q| format!("{path}?{q}")).unwrap_or(path);
                         recorded.lock().unwrap().push((full, 0));
-                        axum::Json(pedagog_core::api::MadeCurrent::Current { cancelled: None })
+                        axum::Json(pedagog_core::api::MadeCurrent::Current {
+                            cancelled: None,
+                            outdated: None,
+                        })
                     }
                 }
             }),

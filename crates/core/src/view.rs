@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::results::{Results, RubricItem, Status, Step, TestResult, TestVisibility, Visibility};
 
 /// The stages results show in, each including the ones before it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
     /// Tests whose score is visible.

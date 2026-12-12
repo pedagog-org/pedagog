@@ -194,7 +194,10 @@ pub async fn make_current(
                 ?cancelled,
                 "made current"
             );
-            Ok(Ok(MadeCurrent::Current { cancelled }))
+            Ok(Ok(MadeCurrent::Current {
+                cancelled,
+                outdated: None,
+            }))
         }
         Some(db::MadeCurrent::NeedsRebuild { upload_id }) => {
             let upload = db::get_upload(&state.pool, upload_id)
