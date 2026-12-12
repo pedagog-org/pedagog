@@ -1,0 +1,1108 @@
+<title>Results Table Prototype</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: the real staff shell (pedagog.css, inlined unchanged) hosting three variants of the Results tab. */
+/* Pedagog — design tokens and components.
+   Tokens are CSS custom properties: light on :root, dark on .dark.
+   From the Claude Design canvas "Pedagog Web UI"; the app's components map 1:1 to these classes. */
+
+:root {
+  /* type */
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --fs-xs: 12px; --fs-sm: 13px; --fs-md: 14px; --fs-lg: 16px; --fs-xl: 20px; --fs-2xl: 24px; --fs-3xl: 32px;
+  /* space (4-based) */
+  --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 24px; --s-6: 32px; --s-7: 48px; --s-8: 64px;
+  /* radius */
+  --r-sm: 4px; --r-md: 6px; --r-lg: 10px; --r-xl: 14px; --r-full: 999px;
+
+  /* colour: light */
+  --bg: #f5f6f8; --surface: #ffffff; --surface-2: #f1f3f6; --surface-3: #e7eaef;
+  --border: #dfe3e9; --border-strong: #c4cad3;
+  --text: #151920; --text-2: #475061; --text-3: #5f6878;
+  --accent: #3047c4; --accent-hover: #253a9f; --accent-text: #2a3fb3; --accent-soft: #eaeefc; --on-accent: #ffffff;
+  --focus: #3047c4; --danger: #b0222b; --danger-hover: #8f1a22;
+  --pass: #17703f; --pass-soft: #e3f3e9; --pass-line: #a8d8b9;
+  --fail: #b0222b; --fail-soft: #fbe8e9; --fail-line: #efb3b7;
+  --warn: #8a4f00; --warn-soft: #fcf0da; --warn-line: #ecc98b;
+  --info: #2a52a3; --info-soft: #e7eefa; --info-line: #b5c8ec;
+  --neutral: #475061; --neutral-soft: #eceff3; --neutral-line: #d3d8e0;
+  --staff: #6a3a9e; --staff-soft: #f2ebfa; --staff-line: #d4c0ec;
+  --overlay: rgba(15, 18, 24, .45);
+  --row-hover: #f6f8fb; --row-selected: #eef1fc; --star-col: #f3f5fd;
+  --skeleton: #e6e9ee; --code-bg: #f3f5f8;
+  --sh-1: 0 1px 2px rgba(16, 20, 28, .06);
+  --sh-2: 0 6px 16px rgba(16, 20, 28, .08), 0 1px 3px rgba(16, 20, 28, .06);
+  --sh-3: 0 24px 48px rgba(16, 20, 28, .18), 0 2px 6px rgba(16, 20, 28, .08);
+}
+
+.dark {
+  --bg: #0e1014; --surface: #16191f; --surface-2: #1c2027; --surface-3: #252a33;
+  --border: #2a2f38; --border-strong: #3a414d;
+  --text: #e9ebef; --text-2: #b6bdc8; --text-3: #939bab;
+  --accent: #4a5fe0; --accent-hover: #5c70ea; --accent-text: #a3b1ff; --accent-soft: #1d2452; --on-accent: #ffffff;
+  --focus: #8c9cff; --danger: #c4343d; --danger-hover: #d24850;
+  --pass: #7ad6a0; --pass-soft: #11291c; --pass-line: #24563a;
+  --fail: #ff9096; --fail-soft: #361519; --fail-line: #6e2a30;
+  --warn: #f2bb63; --warn-soft: #2f220c; --warn-line: #5f4519;
+  --info: #93b5ff; --info-soft: #15223f; --info-line: #2b4377;
+  --neutral: #b6bdc8; --neutral-soft: #232831; --neutral-line: #373d48;
+  --staff: #cfaaf7; --staff-soft: #2a1b3e; --staff-line: #4f3672;
+  --overlay: rgba(0, 0, 0, .62);
+  --row-hover: #1b1f27; --row-selected: #1d2346; --star-col: #181c2c;
+  --skeleton: #232831; --code-bg: #111318;
+  --sh-1: 0 1px 2px rgba(0, 0, 0, .4);
+  --sh-2: 0 6px 16px rgba(0, 0, 0, .45), 0 1px 3px rgba(0, 0, 0, .3);
+  --sh-3: 0 24px 48px rgba(0, 0, 0, .6), 0 2px 6px rgba(0, 0, 0, .4);
+}
+
+/* ---------- base ---------- */
+html, body { margin: 0; }
+*, *::before, *::after { box-sizing: border-box; }
+h1, h2, h3, h4, p, ul, ol, dl, figure { margin: 0; }
+.pg, .pgc { font-family: var(--font-sans); font-size: var(--fs-md); line-height: 1.45; color: var(--text); -webkit-font-smoothing: antialiased; text-wrap: pretty; }
+.pg { background: var(--bg); min-height: 100vh; position: relative; }
+.pg a, .pgc a { color: var(--accent-text); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+svg.i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+svg.i-sm { width: 14px; height: 14px; }
+
+/* utilities */
+.row { display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap; }
+.stack { display: flex; flex-direction: column; }
+.g-1 { gap: 4px; } .g-2 { gap: 8px; } .g-3 { gap: 12px; } .g-4 { gap: 16px; } .g-5 { gap: 24px; } .g-6 { gap: 32px; }
+.between { justify-content: space-between; }
+.grow { flex: 1 1 auto; min-width: 0; }
+.muted { color: var(--text-2); } .faint { color: var(--text-3); }
+.small { font-size: var(--fs-sm); } .xs { font-size: var(--fs-xs); }
+.mono { font-family: var(--font-mono); font-size: .93em; }
+.num { font-variant-numeric: tabular-nums; }
+.strong { font-weight: 600; }
+.nowrap { white-space: nowrap; }
+.t { text-decoration: underline dotted var(--text-3); text-underline-offset: 3px; cursor: help; }
+.grid-auto { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: var(--s-4); }
+.divider { height: 1px; background: var(--border); border: 0; margin: 0; }
+
+/* ---------- type ---------- */
+.title { font-size: var(--fs-2xl); font-weight: 600; letter-spacing: -.015em; line-height: 1.2; }
+.h2 { font-size: var(--fs-lg); font-weight: 600; line-height: 1.3; }
+.h3 { font-size: var(--fs-md); font-weight: 600; }
+.eyebrow { font-size: var(--fs-xs); font-weight: 500; color: var(--text-3); letter-spacing: .02em; }
+.lede { font-size: 15px; color: var(--text-2); }
+
+/* ---------- shell ---------- */
+.topbar { display: flex; align-items: center; gap: var(--s-4); height: 56px; padding: 0 20px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; color: var(--text); text-decoration: none; letter-spacing: -.01em; }
+.pg a.brand, .pgc a.brand { color: var(--text); }
+.logo-slot { width: 28px; height: 28px; border-radius: var(--r-md); border: 1.5px dashed var(--border-strong); display: grid; place-items: center; font: 600 10px var(--font-mono); color: var(--text-3); }
+.switcher { display: inline-flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px 0 12px; border-radius: var(--r-md); border: 1px solid var(--border); background: var(--surface); color: var(--text); font: 500 14px var(--font-sans); cursor: pointer; min-width: 0; }
+.switcher:hover { background: var(--surface-2); }
+.switcher .cname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 280px; }
+.spacer { flex: 1 1 auto; }
+.avatar { width: 28px; height: 28px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-text); display: grid; place-items: center; font-size: 11.5px; font-weight: 600; flex: none; }
+.userbtn { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 8px 0 4px; border-radius: var(--r-md); border: 0; background: transparent; color: var(--text); font: 500 14px var(--font-sans); cursor: pointer; }
+.userbtn:hover { background: var(--surface-2); }
+
+.layout { display: flex; flex-wrap: wrap; align-items: flex-start; max-width: 1440px; margin: 0 auto; }
+.nav-col { flex: 0 0 232px; padding: 20px 12px; }
+.main { flex: 999 1 560px; min-width: 0; padding: 28px 32px 64px; }
+.main-narrow { max-width: 760px; }
+.sidenav { display: flex; flex-direction: column; gap: 2px; }
+.nav-label { font-size: var(--fs-xs); color: var(--text-3); padding: 0 12px 8px; font-weight: 500; }
+.nav-course { padding: 0 12px 14px; display: flex; flex-direction: column; gap: 2px; }
+.navlink { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 12px; border-radius: var(--r-md); color: var(--text-2); text-decoration: none; font-weight: 500; white-space: nowrap; }
+.pg a.navlink, .pgc a.navlink { color: var(--text-2); }
+.pg a.navlink:hover, .pgc a.navlink:hover { background: var(--surface-3); color: var(--text); }
+.pg a.navlink[aria-current="page"], .pgc a.navlink[aria-current="page"] { background: var(--accent-soft); color: var(--accent-text); }
+.nav-soon { color: var(--text-3); font-size: var(--fs-xs); padding: 12px 12px 0; }
+
+.crumbs { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: var(--fs-sm); color: var(--text-3); margin-bottom: 8px; }
+.pg .crumbs a { color: var(--text-2); text-decoration: none; }
+.pg .crumbs a:hover { text-decoration: underline; }
+.page-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--s-4); margin-bottom: var(--s-5); }
+
+/* ---------- surfaces ---------- */
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); }
+.card-pad { padding: 20px; }
+.card-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--s-3); padding: 14px 20px; border-bottom: 1px solid var(--border); }
+.card-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--s-3); padding: 12px 20px; border-top: 1px solid var(--border); background: var(--surface-2); border-radius: 0 0 var(--r-lg) var(--r-lg); }
+.section { display: flex; flex-direction: column; gap: var(--s-3); }
+.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 24px; font-size: 13.5px; }
+.kv dt { color: var(--text-3); }
+.kv dd { margin: 0; min-width: 0; }
+
+/* ---------- buttons ---------- */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; padding: 0 14px; border-radius: var(--r-md); border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); font: 500 14px/1 var(--font-sans); text-decoration: none; cursor: pointer; white-space: nowrap; }
+.pg a.btn, .pgc a.btn { color: var(--text); }
+.btn:hover { background: var(--surface-2); }
+.btn-primary, .pg a.btn-primary, .pgc a.btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.btn-danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+.btn-danger:hover { background: var(--danger-hover); border-color: var(--danger-hover); }
+.btn-ghost { border-color: transparent; background: transparent; color: var(--text-2); }
+.btn-ghost:hover { background: var(--surface-3); color: var(--text); }
+.btn-sm { height: 30px; padding: 0 10px; font-size: 13px; gap: 6px; }
+.btn-lg { height: 44px; padding: 0 20px; font-size: 15px; }
+.btn-block { width: 100%; }
+.btn:disabled, .btn[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
+.icon-btn { width: 36px; padding: 0; }
+.btn-link { all: unset; color: var(--accent-text); cursor: pointer; font-weight: 500; text-decoration: underline; text-underline-offset: 3px; }
+.btn-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 2px; }
+.spinner { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: pg-spin .8s linear infinite; flex: none; }
+@keyframes pg-spin { to { transform: rotate(360deg); } }
+@keyframes pg-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .spinner, .sk, .live-dot { animation: none !important; } }
+
+/* segmented control (aria-pressed buttons) */
+.seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--r-md); overflow: hidden; background: var(--surface); }
+.seg button { all: unset; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; font-size: 13px; font-weight: 500; color: var(--text-2); cursor: pointer; border-right: 1px solid var(--border); }
+.seg button:last-child { border-right: 0; }
+.seg button:hover { background: var(--surface-2); color: var(--text); }
+.seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); }
+.seg button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+
+/* ---------- fields ---------- */
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.label { font-size: 13px; font-weight: 500; color: var(--text); }
+.input { height: 38px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--r-md); background: var(--surface); color: var(--text); font: 400 14px var(--font-sans); width: 100%; min-width: 0; }
+select.input { appearance: none; -webkit-appearance: none; padding-right: 34px; cursor: pointer;
+  background-image: linear-gradient(45deg, transparent 50%, var(--text-2) 50%), linear-gradient(135deg, var(--text-2) 50%, transparent 50%);
+  background-position: calc(100% - 19px) 52%, calc(100% - 14px) 52%; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; }
+textarea.input { height: auto; min-height: 88px; padding: 10px 12px; line-height: 1.5; resize: vertical; }
+.input::placeholder { color: var(--text-3); }
+.input:hover { border-color: var(--text-3); }
+.input:focus { outline: 2px solid var(--focus); outline-offset: -1px; border-color: var(--focus); }
+.input[aria-invalid="true"] { border-color: var(--fail); }
+.input:disabled { background: var(--surface-2); color: var(--text-3); cursor: not-allowed; }
+.input.mono { font-family: var(--font-mono); font-size: 14px; }
+.input-lg { height: 44px; font-size: 16px; }
+.hint { font-size: 12.5px; color: var(--text-3); }
+.field-error { display: flex; gap: 6px; align-items: flex-start; font-size: 13px; color: var(--fail); font-weight: 500; }
+.check { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.check input { width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--accent); flex: none; }
+.search { position: relative; min-width: 0; }
+.search svg { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--text-3); pointer-events: none; }
+.search .input { padding-left: 34px; }
+.source { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-3); }
+
+/* ---------- badges & chips ---------- */
+.badge { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: var(--r-sm); font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; border: 1px solid var(--neutral-line); background: var(--neutral-soft); color: var(--neutral); }
+.badge .gl { font-size: 11px; font-weight: 700; }
+/* badges and chips are always as wide as their text: never stretched by a grid cell or a column flexbox */
+.badge, .chip { width: fit-content; max-width: 100%; }
+.b-pass { background: var(--pass-soft); color: var(--pass); border-color: var(--pass-line); }
+.b-fail { background: var(--fail-soft); color: var(--fail); border-color: var(--fail-line); }
+.b-warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-line); }
+.b-info { background: var(--info-soft); color: var(--info); border-color: var(--info-line); }
+.b-staff { background: var(--staff-soft); color: var(--staff); border-color: var(--staff-line); }
+.b-accent { background: var(--accent-soft); color: var(--accent-text); border-color: transparent; }
+.b-outline { background: transparent; }
+.chip { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--r-full); font-size: 11.5px; font-weight: 500; background: var(--surface-3); color: var(--text-2); white-space: nowrap; }
+.chip-instructor { background: var(--accent-soft); color: var(--accent-text); }
+.chip-grader { background: var(--info-soft); color: var(--info); }
+.chip-student { background: var(--neutral-soft); color: var(--neutral); }
+.chip-admin { background: var(--staff-soft); color: var(--staff); }
+.chip-staff { background: var(--staff-soft); color: var(--staff); }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; animation: pg-pulse 1.6s ease-in-out infinite; flex: none; }
+
+/* ---------- tabs ---------- */
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: var(--s-5); overflow-x: auto; }
+.tab { display: inline-flex; align-items: center; gap: 6px; padding: 10px 12px; text-decoration: none; font-weight: 500; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
+.pg a.tab { color: var(--text-2); }
+.pg a.tab:hover { color: var(--text); }
+.pg a.tab[aria-current="page"] { color: var(--text); border-bottom-color: var(--accent); }
+.tab .count { font-size: 12px; color: var(--text-3); font-weight: 400; }
+
+/* ---------- tables ---------- */
+.toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
+.toolbar .search { flex: 1 1 260px; max-width: 360px; }
+.table-wrap { overflow: auto; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); }
+.table-wrap.tall { max-height: 980px; }
+.dt { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13.5px; }
+.dt th { position: sticky; top: 0; z-index: 1; background: var(--surface-2); text-align: left; font-weight: 500; font-size: 12.5px; color: var(--text-2); padding: 9px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; vertical-align: bottom; }
+.dt td { padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.dt tbody tr:last-child td { border-bottom: 0; }
+.dt tbody tr:hover td { background: var(--row-hover); }
+.dt tbody tr.is-selected td { background: var(--row-selected); }
+.dt tr.is-dropped td { color: var(--text-3); }
+.dt .num { text-align: right; font-variant-numeric: tabular-nums; }
+.dt .sortbtn { all: unset; cursor: pointer; display: inline-flex; gap: 4px; align-items: center; }
+.dt .sortbtn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 2px; }
+.dt .sortbtn[aria-sort] { color: var(--text); }
+.dt .sortbtn:hover { color: var(--text); }
+.dt .sortbtn .sa { font-size: 11px; opacity: .4; }
+.dt .sortbtn .sa.on { opacity: 1; color: var(--accent-text); }
+.dt th.num .sortbtn { justify-content: flex-end; }
+.pg .dt a.rowlink { color: var(--text); text-decoration: none; font-weight: 500; }
+.pg .dt a.rowlink:hover { text-decoration: underline; color: var(--accent-text); }
+.dt th.star { background: var(--accent-soft); color: var(--accent-text); }
+.dt td.star { background: var(--star-col); }
+.dt .grp th { top: 0; }
+.pager { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 10px 2px; font-size: 13px; color: var(--text-2); }
+
+/* ---------- scores & tallies ---------- */
+.score { display: flex; align-items: baseline; gap: 8px; font-variant-numeric: tabular-nums; flex-wrap: wrap; }
+.score .big { font-size: var(--fs-3xl); font-weight: 600; letter-spacing: -.02em; line-height: 1; }
+.score .of { color: var(--text-2); font-size: var(--fs-lg); }
+.meter { height: 6px; border-radius: var(--r-full); background: var(--surface-3); overflow: hidden; }
+.meter > span { display: block; height: 100%; background: var(--accent); border-radius: var(--r-full); }
+.tally { font-variant-numeric: tabular-nums; white-space: nowrap; display: flex; flex-direction: column; line-height: 1.25; align-items: flex-end; }
+.tally .sub { color: var(--text-3); font-size: 12px; }
+.stages { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 0; border: 1px solid var(--border); border-radius: var(--r-lg); overflow: hidden; background: var(--surface); }
+.stage { padding: 14px 16px; border-right: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }
+.stage:last-child { border-right: 0; }
+.stage.is-star { background: var(--accent-soft); }
+.stage .sv { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+
+/* ---------- progress tracker ---------- */
+.steps { display: flex; gap: 6px; list-style: none; padding: 0; margin: 0; }
+.step { flex: 1 1 0; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.step .bar { height: 4px; border-radius: var(--r-full); background: var(--surface-3); }
+.step.done .bar { background: var(--pass); }
+.step.now .bar { background: var(--info); animation: pg-pulse 1.6s ease-in-out infinite; }
+.step.failed .bar { background: var(--fail); }
+.step .lbl { display: flex; gap: 6px; align-items: center; font-weight: 500; font-size: 13px; }
+.step.pending .lbl { color: var(--text-3); }
+.step.done .lbl .gl { color: var(--pass); }
+.step.failed .lbl .gl { color: var(--fail); }
+.step.now .lbl { color: var(--info); }
+.step .sub { color: var(--text-3); font-size: 12.5px; }
+
+/* ---------- alerts ---------- */
+.alert { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--neutral-line); background: var(--neutral-soft); color: var(--text); font-size: 13.5px; }
+.alert .ic { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 700; color: var(--surface); background: var(--neutral); margin-top: 0; }
+.alert .body { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.alert-fail { border-color: var(--fail-line); background: var(--fail-soft); } .alert-fail .ic { background: var(--fail); }
+.alert-warn { border-color: var(--warn-line); background: var(--warn-soft); } .alert-warn .ic { background: var(--warn); }
+.alert-info { border-color: var(--info-line); background: var(--info-soft); } .alert-info .ic { background: var(--info); }
+.alert-pass { border-color: var(--pass-line); background: var(--pass-soft); } .alert-pass .ic { background: var(--pass); }
+
+/* ---------- submit ---------- */
+.drop { border: 1.5px dashed var(--border-strong); border-radius: var(--r-lg); background: var(--surface-2); padding: 28px 20px; display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
+.drop.is-over { border-color: var(--accent); background: var(--accent-soft); }
+.drop .dz-ic { width: 40px; height: 40px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); display: grid; place-items: center; color: var(--text-2); }
+.filelist { list-style: none; padding: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface); }
+.filelist li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.filelist li:last-child { border-bottom: 0; }
+.filelist .fn { font-family: var(--font-mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.filelist li.is-ignored .fn { color: var(--text-3); text-decoration: line-through; }
+.receipt { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 16px; }
+
+/* ---------- tests ---------- */
+.tests { border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); overflow: hidden; }
+.tests-head { display: grid; grid-template-columns: 20px minmax(0, 1fr) 110px 70px; gap: 12px; padding: 8px 16px; background: var(--surface-2); border-bottom: 1px solid var(--border); font-size: 12.5px; color: var(--text-2); font-weight: 500; }
+.test { border-bottom: 1px solid var(--border); }
+.test:last-child { border-bottom: 0; }
+.test > summary { list-style: none; display: grid; grid-template-columns: 20px minmax(0, 1fr) 110px 70px; gap: 12px; align-items: center; padding: 11px 16px; cursor: pointer; }
+.test > summary::-webkit-details-marker { display: none; }
+.test > summary:hover { background: var(--row-hover); }
+.test > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.test > summary .chev { transition: transform .15s; color: var(--text-3); }
+.test[open] > summary .chev { transform: rotate(90deg); }
+.test > summary .badge, .tests-head + .test .badge { justify-self: start; }
+.test .tname { font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+.test .tid { font: 12px var(--font-mono); color: var(--text-3); }
+.test .pts { text-align: right; font-variant-numeric: tabular-nums; font-weight: 500; }
+.test-body { padding: 2px 16px 18px 48px; display: flex; flex-direction: column; gap: 16px; }
+.part { display: flex; flex-direction: column; gap: 8px; }
+.part-h { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12.5px; font-weight: 600; color: var(--text-2); }
+.seen { font-weight: 400; font-size: 12px; display: inline-flex; gap: 4px; align-items: center; }
+.seen.yes { color: var(--pass); } .seen.no { color: var(--text-3); }
+.checks { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.checks li { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 10px; align-items: start; font-size: 13.5px; }
+.checks .why { color: var(--text-2); font-size: 13px; }
+/* feedback = rubric items, each with its checks (pass/fail) and awards (+n) */
+.items { list-style: none; padding: 0; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.item { padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+.item:last-child { border-bottom: 0; }
+.item-h { display: flex; justify-content: space-between; gap: 12px; font-weight: 500; font-size: 13.5px; }
+.item-h .pts { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.isteps { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.isteps li { display: grid; grid-template-columns: 18px 44px minmax(0, 1fr); gap: 8px; align-items: baseline; font-size: 13px; color: var(--text-2); }
+.isteps .sg { font-weight: 700; font-size: 12px; text-align: center; }
+.isteps .sg.pass { color: var(--pass); } .isteps .sg.fail { color: var(--fail); } .isteps .sg.award { color: var(--accent-text); }
+.isteps .sp { font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 12px; }
+.isteps .msg { display: block; margin-top: 2px; color: var(--text); font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Nested parts (results format 3): a part is a row that opens, like an item's
+   header; its children hang off a guide line; past four levels they stop
+   indenting and say their path. */
+.sub > summary { list-style: none; cursor: pointer; display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; padding: 4px 0; font-weight: 500; font-size: 13.5px; }
+.sub > summary::-webkit-details-marker { display: none; }
+.sub > summary .chev { color: var(--text-3); transition: transform .15s; }
+.sub[open] > summary .chev { transform: rotate(90deg); }
+.sub > summary .pts { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text-2); }
+.subs { list-style: none; margin: 4px 0 0 6px; padding: 0 0 0 14px; border-left: 1px solid var(--border); display: flex; flex-direction: column; gap: 2px; }
+.subs.deep { margin-left: 0; padding-left: 0; border-left: 0; }
+.subs .isteps { margin: 2px 0 4px; }
+.subs .path { font-size: 11.5px; color: var(--text-3); margin: 4px 0 2px; overflow-wrap: anywhere; }
+.hidden-note { display: flex; gap: 10px; align-items: center; padding: 11px 16px; background: var(--surface-2); color: var(--text-2); font-size: 13.5px; border-top: 1px solid var(--border); }
+@media (max-width: 640px) {
+  .tests-head { display: none; }
+  .test > summary { grid-template-columns: 16px minmax(0, 1fr) auto; row-gap: 4px; }
+  .test > summary .pts { grid-column: 3; grid-row: 1; }
+  .test > summary .badge { grid-column: 2; grid-row: 2; justify-self: start; }
+  .test-body { padding: 2px 14px 16px 14px; }
+  .checks li { grid-template-columns: 56px minmax(0, 1fr); }
+  .checks li .pts { grid-column: 2; }
+}
+
+/* ---------- code / logs ---------- */
+.code { font: 12.5px/1.6 var(--font-mono); background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; margin: 0; white-space: pre; overflow: auto; max-height: 260px; color: var(--text); }
+.codewrap { position: relative; }
+.codewrap .copy { position: absolute; top: 6px; right: 6px; }
+.code-foot { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 12.5px; color: var(--text-3); }
+.code .err { color: var(--fail); }
+.code .dim { color: var(--text-3); }
+
+/* ---------- visibility ---------- */
+.vcell { display: flex; flex-direction: column; gap: 3px; }
+.vval { font: 12.5px var(--font-mono); color: var(--text); display: inline-flex; gap: 6px; align-items: center; }
+.vlayer { font-size: 11px; color: var(--text-3); }
+.vnow { display: inline-flex; gap: 5px; align-items: center; font-size: 12px; font-weight: 500; }
+.vnow.yes { color: var(--pass); } .vnow.no { color: var(--text-3); }
+.layers { list-style: none; padding: 0; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.layers li { display: grid; grid-template-columns: 24px minmax(0, 1fr) 140px; gap: 10px; align-items: center; padding: 9px 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.layers li:last-child { border-bottom: 0; }
+.layers li.is-decider { background: var(--accent-soft); }
+.layers li.is-empty { color: var(--text-3); }
+
+/* ---------- overlays ---------- */
+.backdrop { position: absolute; inset: 0; background: var(--overlay); display: flex; justify-content: center; align-items: flex-start; padding: 140px 16px; z-index: 20; }
+.dialog { width: min(540px, 100%); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-xl); box-shadow: var(--sh-3); display: flex; flex-direction: column; }
+.dialog-h { padding: 22px 24px 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
+.dialog-b { padding: 12px 24px 22px; display: flex; flex-direction: column; gap: 14px; color: var(--text-2); }
+.dialog-f { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; padding: 14px 24px; border-top: 1px solid var(--border); background: var(--surface-2); border-radius: 0 0 var(--r-xl) var(--r-xl); }
+.bullets { padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+.toast-region { position: absolute; right: 24px; top: 72px; z-index: 30; display: flex; flex-direction: column; gap: 8px; }
+.toast { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border-radius: var(--r-lg); background: var(--text); color: var(--bg); box-shadow: var(--sh-2); font-size: 13.5px; max-width: 440px; }
+.toast .tic { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 700; flex: none; background: var(--pass); color: var(--bg); }
+.toast .btn-link { color: var(--bg); }
+.menu { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: var(--sh-2); padding: 6px; min-width: 280px; display: flex; flex-direction: column; }
+.menu-item { display: flex; gap: 10px; align-items: center; justify-content: space-between; min-height: 36px; padding: 6px 10px; border-radius: var(--r-md); text-decoration: none; }
+.pgc a.menu-item, .pg a.menu-item { color: var(--text); }
+.menu-item:hover, .menu-item.is-active { background: var(--surface-2); }
+.menu-sep { height: 1px; background: var(--border); margin: 6px 0; }
+.tooltip { background: var(--text); color: var(--bg); font-size: 12.5px; padding: 6px 9px; border-radius: var(--r-md); max-width: 280px; box-shadow: var(--sh-2); line-height: 1.4; }
+
+/* ---------- empty / skeleton ---------- */
+.empty { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; padding: 48px 24px; color: var(--text-2); }
+.empty .empty-ic { width: 44px; height: 44px; border-radius: 10px; background: var(--surface-3); display: grid; place-items: center; color: var(--text-3); }
+.sk { background: var(--skeleton); border-radius: 4px; height: 12px; animation: pg-pulse 1.4s ease-in-out infinite; }
+
+/* ---------- logo mark: bars build in on load (stem, then each test bar) ----------
+*/
+@keyframes pg-stem0 { from { transform: scaleY(0); } to { transform: none; } }
+@keyframes pg-stem1 { from { transform: scaleY(0); } to { transform: none; } }
+@keyframes pg-bar0 { from { transform: scaleX(0); } 70% { transform: scaleX(1.06); } to { transform: none; } }
+@keyframes pg-bar1 { from { transform: scaleX(0); } 70% { transform: scaleX(1.06); } to { transform: none; } }
+.mk-anim .stem, .mk-anim .bar { transform-box: fill-box; }
+.mk-anim .stem { transform-origin: 50% 100%; animation: pg-stem0 .42s cubic-bezier(.2, .8, .2, 1) both; }
+.mk-anim .bar { transform-origin: 0% 50%; animation: pg-bar0 .44s cubic-bezier(.2, .8, .2, 1) both; }
+.mk-anim .bar.b1 { animation-delay: .24s; }
+.mk-anim .bar.b2 { animation-delay: .40s; }
+.mk-anim .bar.b3 { animation-delay: .58s; }
+@keyframes pg-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
+/* the cursor builds in like a bar, then blinks three times and rests visible */
+.mk-anim .bar.cursor { animation: pg-bar0 .3s cubic-bezier(.2, .8, .2, 1) .58s both, pg-blink 1s steps(1) 1s 3; }
+@media (prefers-reduced-motion: reduce) { .mk-anim .stem, .mk-anim .bar { animation: none !important; } }
+
+/* ---------- loading: the same bars, looping ----------
+   .mk-loop on the mark: the two test bars fill and empty in turn and the cursor blinks, for as long
+   as something loads. .sk-build on skeleton bars: they grow in from the left, staggered like the
+   mark's bars, then breathe. Reduced motion: a still mark and still skeletons. */
+@keyframes pg-loop-bar { 0% { transform: scaleX(0); } 28%, 62% { transform: scaleX(1); } 88%, 100% { transform: scaleX(0); } }
+.mk-loop .bar { transform-box: fill-box; transform-origin: 0% 50%; animation: pg-loop-bar 1.5s cubic-bezier(.45, 0, .2, 1) infinite; }
+.mk-loop .bar.b2 { animation-delay: .16s; }
+.mk-loop .bar.cursor { animation: pg-blink .9s steps(1) infinite; }
+@keyframes pg-sk-in { from { transform: scaleX(0); } to { transform: none; } }
+.sk-build { transform-origin: 0% 50%; animation: pg-sk-in .5s cubic-bezier(.2, .8, .2, 1) both, pg-pulse 1.6s ease-in-out .7s infinite; }
+@media (prefers-reduced-motion: reduce) { .mk-loop .bar, .sk-build { animation: none !important; } }
+.loader { display: inline-flex; align-items: center; gap: 10px; color: var(--text-2); font-size: 13.5px; }
+
+/* ---------- wordmark animations (letters are inline-block .ch spans; delays set per letter) ---------- */
+/* 1. Font shuffle: each letter flips through eight very different faces (fat display, handwriting,
+   pixel, italic serif, mono, old-style, grotesque) in its own order, then lands in Plex Sans.
+   Three orders (a/b/c) are dealt to the letters so neighbours never match mid-shuffle. */
+@keyframes pg-fa0 {
+  0% { font-family: "Abril Fatface", serif; font-weight: 400; font-style: normal; opacity: 0; }
+  4% { opacity: 1; }
+  12% { font-family: "Caveat", cursive; font-weight: 700; }
+  24% { font-family: "Silkscreen", monospace; font-weight: 400; }
+  36% { font-family: "Fraunces", serif; font-weight: 600; font-style: italic; }
+  48% { font-family: "Space Mono", monospace; font-weight: 700; font-style: normal; }
+  60% { font-family: "EB Garamond", serif; font-weight: 600; font-style: italic; }
+  72% { font-family: "Bricolage Grotesque", sans-serif; font-weight: 800; font-style: normal; }
+  86%, 100% { font-family: "IBM Plex Sans", sans-serif; font-weight: 700; font-style: normal; opacity: 1; }
+}
+@keyframes pg-fb0 {
+  0% { font-family: "Silkscreen", monospace; font-weight: 400; font-style: normal; opacity: 0; }
+  4% { opacity: 1; }
+  12% { font-family: "Fraunces", serif; font-weight: 600; font-style: italic; }
+  24% { font-family: "Caveat", cursive; font-weight: 700; font-style: normal; }
+  36% { font-family: "Abril Fatface", serif; font-weight: 400; }
+  48% { font-family: "Bricolage Grotesque", sans-serif; font-weight: 800; }
+  60% { font-family: "Space Mono", monospace; font-weight: 700; }
+  72% { font-family: "EB Garamond", serif; font-weight: 600; font-style: italic; }
+  86%, 100% { font-family: "IBM Plex Sans", sans-serif; font-weight: 700; font-style: normal; opacity: 1; }
+}
+@keyframes pg-fc0 {
+  0% { font-family: "Caveat", cursive; font-weight: 700; font-style: normal; opacity: 0; }
+  4% { opacity: 1; }
+  12% { font-family: "Space Mono", monospace; font-weight: 700; }
+  24% { font-family: "Abril Fatface", serif; font-weight: 400; }
+  36% { font-family: "Silkscreen", monospace; font-weight: 400; }
+  48% { font-family: "EB Garamond", serif; font-weight: 600; font-style: italic; }
+  60% { font-family: "Bricolage Grotesque", sans-serif; font-weight: 800; font-style: normal; }
+  72% { font-family: "Fraunces", serif; font-weight: 600; font-style: italic; }
+  86%, 100% { font-family: "IBM Plex Sans", sans-serif; font-weight: 700; font-style: normal; opacity: 1; }
+}
+.wm .ch { display: inline-block; }
+.wm .slot { display: inline-flex; justify-content: center; }
+.wm-shuffle .ch { animation: pg-fa0 1.1s linear both; }
+.wm-shuffle .ch.v1 { animation-name: pg-fb0; }
+.wm-shuffle .ch.v2 { animation-name: pg-fc0; }
+@media (prefers-reduced-motion: reduce) { .wm .ch { animation: none !important; } }
+
+/* ---------- auth ---------- */
+.auth { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 32px 16px; gap: 24px; }
+.auth-card { width: min(420px, 100%); padding: 32px; display: flex; flex-direction: column; gap: 20px; }
+
+/* ---------- responsive ---------- */
+@media (max-width: 760px) {
+  .topbar { padding: 0 12px; gap: 8px; }
+  .nav-col { flex: 1 1 100%; padding: 6px 8px; background: var(--surface); border-bottom: 1px solid var(--border); }
+  .sidenav { flex-direction: row; overflow-x: auto; }
+  .nav-label, .nav-course, .nav-soon { display: none; }
+  .main { padding: 20px 16px 48px; }
+  .hide-sm { display: none !important; }
+  .switcher .cname { max-width: 150px; }
+  .btn, .seg button { min-height: 44px; }
+  .icon-btn { width: 44px; }
+  .title { font-size: 22px; }
+  .auth-card { padding: 24px 20px; }
+  .submit-col { order: -1; }
+  .card-pad { padding: 16px; }
+  .card-head, .card-foot { padding: 12px 16px; }
+}
+@media (min-width: 761px) { .show-sm { display: none !important; } }
+
+/* Theme bridge: pedagog.css darkens on .dark; the viewer themes by media query and data-theme. */
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0e1014; --surface: #16191f; --surface-2: #1c2027; --surface-3: #252a33;
+  --border: #2a2f38; --border-strong: #3a414d;
+  --text: #e9ebef; --text-2: #b6bdc8; --text-3: #939bab;
+  --accent: #4a5fe0; --accent-hover: #5c70ea; --accent-text: #a3b1ff; --accent-soft: #1d2452; --on-accent: #ffffff;
+  --focus: #8c9cff; --danger: #c4343d; --danger-hover: #d24850;
+  --pass: #7ad6a0; --pass-soft: #11291c; --pass-line: #24563a;
+  --fail: #ff9096; --fail-soft: #361519; --fail-line: #6e2a30;
+  --warn: #f2bb63; --warn-soft: #2f220c; --warn-line: #5f4519;
+  --info: #93b5ff; --info-soft: #15223f; --info-line: #2b4377;
+  --neutral: #b6bdc8; --neutral-soft: #232831; --neutral-line: #373d48;
+  --staff: #cfaaf7; --staff-soft: #2a1b3e; --staff-line: #4f3672;
+  --overlay: rgba(0, 0, 0, .62);
+  --row-hover: #1b1f27; --row-selected: #1d2346; --star-col: #181c2c;
+  --skeleton: #232831; --code-bg: #111318;
+  --sh-1: 0 1px 2px rgba(0, 0, 0, .4);
+  --sh-2: 0 6px 16px rgba(0, 0, 0, .45), 0 1px 3px rgba(0, 0, 0, .3);
+  --sh-3: 0 24px 48px rgba(0, 0, 0, .6), 0 2px 6px rgba(0, 0, 0, .4);
+  color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #0e1014; --surface: #16191f; --surface-2: #1c2027; --surface-3: #252a33;
+  --border: #2a2f38; --border-strong: #3a414d;
+  --text: #e9ebef; --text-2: #b6bdc8; --text-3: #939bab;
+  --accent: #4a5fe0; --accent-hover: #5c70ea; --accent-text: #a3b1ff; --accent-soft: #1d2452; --on-accent: #ffffff;
+  --focus: #8c9cff; --danger: #c4343d; --danger-hover: #d24850;
+  --pass: #7ad6a0; --pass-soft: #11291c; --pass-line: #24563a;
+  --fail: #ff9096; --fail-soft: #361519; --fail-line: #6e2a30;
+  --warn: #f2bb63; --warn-soft: #2f220c; --warn-line: #5f4519;
+  --info: #93b5ff; --info-soft: #15223f; --info-line: #2b4377;
+  --neutral: #b6bdc8; --neutral-soft: #232831; --neutral-line: #373d48;
+  --staff: #cfaaf7; --staff-soft: #2a1b3e; --staff-line: #4f3672;
+  --overlay: rgba(0, 0, 0, .62);
+  --row-hover: #1b1f27; --row-selected: #1d2346; --star-col: #181c2c;
+  --skeleton: #232831; --code-bg: #111318;
+  --sh-1: 0 1px 2px rgba(0, 0, 0, .4);
+  --sh-2: 0 6px 16px rgba(0, 0, 0, .45), 0 1px 3px rgba(0, 0, 0, .3);
+  --sh-3: 0 24px 48px rgba(0, 0, 0, .6), 0 2px 6px rgba(0, 0, 0, .4);
+  color-scheme: dark; }
+/* Prototype additions (not in pedagog.css). */
+body { background: var(--bg); padding-left: max(0px, env(safe-area-inset-left, 0px)); padding-right: max(0px, env(safe-area-inset-right, 0px)); }
+.logo-mk { color: var(--accent); }
+.acc { color: var(--accent-text); }
+.c-warn { color: var(--warn); } .c-fail { color: var(--fail); } .c-info { color: var(--info); } .c-pass { color: var(--pass); }
+.nw { flex-wrap: nowrap; }
+.strong5 { font-weight: 500; }
+.ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wrap1 { max-width: 260px; white-space: normal; margin-top: 3px; }
+.rowlink { color: var(--text) !important; text-decoration: none; font-weight: 500; }
+.rowlink:hover { text-decoration: underline; }
+.dt tbody tr { cursor: pointer; }
+.filter-pill { gap: 6px; background: var(--accent-soft); color: var(--accent-text); height: 26px; }
+.filter-pill .x { all: unset; cursor: pointer; font-size: 11px; }
+.fstrip { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 8px; margin-bottom: 14px; }
+.fcard { all: unset; cursor: pointer; display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); }
+.fcard:hover { background: var(--surface-2); }
+.fcard.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft); }
+.fcard:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.fnum { font-size: var(--fs-xl); font-weight: 600; }
+.fl.c-pass { color: var(--pass); } .fl.c-warn { color: var(--warn); } .fl.c-fail { color: var(--fail); } .fl.c-info { color: var(--info); }
+.tri-top { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+.hist { width: 184px; height: 40px; flex: none; }
+.hist .bar { fill: var(--accent); opacity: .8; } .hist .ax { stroke: var(--border-strong); } .hist .tl { fill: var(--text-3); font: 9px var(--font-sans); }
+.tri { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
+.tri-list { border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); overflow: hidden; min-width: 0; }
+.tri-peek { position: sticky; top: 16px; min-width: 0; }
+.grp + .grp { border-top: 1px solid var(--border); }
+.grp-h { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: var(--surface-2); font-size: 13px; font-weight: 600; border-bottom: 1px solid var(--border); cursor: default; }
+details > summary.grp-h { cursor: pointer; border-bottom: 0; }
+.grp-h .count { font-weight: 400; color: var(--text-3); }
+.pad { padding: 10px 14px; }
+.titem { all: unset; box-sizing: border-box; cursor: pointer; display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px 14px; border-bottom: 1px solid var(--border); }
+.titem:hover { background: var(--row-hover); } .titem.on { background: var(--row-selected); }
+.titem:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.titem .stack { gap: 4px; min-width: 0; }
+.spark { display: inline-flex; align-items: flex-end; gap: 2px; height: 18px; width: 30px; flex: none; }
+.spark i { width: 6px; background: var(--surface-3); border-radius: 1px; } .spark i.on { background: var(--accent); }
+.tscore { width: 52px; text-align: right; flex: none; }
+.more { margin: 8px 14px; }
+.pk-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.pk-st { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-md); }
+.pk-st.on { background: var(--star-col); border-color: var(--accent-soft); }
+.ov-n { font-size: var(--fs-3xl); font-weight: 600; letter-spacing: -.02em; }
+.proto-fixed { position: fixed; }
+.toast-region { position: fixed; top: calc(72px + env(safe-area-inset-top, 0px)); right: max(24px, env(safe-area-inset-right, 0px)); }
+.proto-bar { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 50; display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 999px; background: #111827; color: #f9fafb; box-shadow: 0 8px 24px rgba(0,0,0,.35); font: 500 13px var(--font-sans); white-space: nowrap; max-width: calc(100% - 24px); }
+.proto-bar button { all: unset; cursor: pointer; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 50%; font-size: 18px; }
+.proto-bar button:hover { background: #374151; } .proto-bar button:focus-visible { outline: 2px solid #93c5fd; }
+.proto-bar #vlabel { min-width: 170px; text-align: center; }
+.proto-sep { width: 1px; height: 18px; background: #4b5563; }
+.proto-small { font-size: 12px; color: #d1d5db; }
+.proto-bar select { font: inherit; font-size: 12px; background: #1f2937; color: #f9fafb; border: 1px solid #4b5563; border-radius: 6px; padding: 2px 4px; }
+.main { padding-bottom: 96px; }
+@media (max-width: 900px) { .tri { grid-template-columns: minmax(0, 1fr); } .tri-peek { position: static; } }
+@media (max-width: 640px) { .nav-col { display: none; } .main { padding: 20px 16px 96px; } .topbar { padding: 0 16px; } .switcher .cname { max-width: 150px; } .proto-bar #vlabel { min-width: 0; } }
+svg.i-xs { width: 12px; height: 12px; vertical-align: -1px; }
+.badge svg.i { width: 12px; height: 12px; stroke-width: 2; }
+.kv dt { display: inline-flex; align-items: center; gap: 6px; }
+.sbar { display: flex; gap: 2px; width: 120px; height: 8px; flex: none; }
+.sbar.lg { width: 100%; height: 12px; }
+.sbar .zb { position: relative; background: var(--surface-3); border-radius: 2px; overflow: hidden; }
+.sbar .zf { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
+.sbar .zb.later .zf { background: var(--text-3); }
+.sbar.none .zb { background: repeating-linear-gradient(45deg, var(--surface-3) 0 4px, var(--surface-2) 4px 8px); }
+.sbig { display: flex; flex-direction: column; gap: 6px; }
+.zls { display: flex; gap: 2px; }
+.zl { display: flex; flex-direction: column; gap: 1px; min-width: 0; color: var(--text-2); }
+.zl .xs { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-flex; gap: 3px; align-items: center; }
+.zl.on { color: var(--accent-text); }
+.missed { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.missed li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; padding: 6px 8px; background: var(--surface-2); border-radius: var(--r-md); }
+.missed li .xs { grid-column: 1 / -1; color: var(--text-2); display: inline-flex; gap: 4px; align-items: center; }
+.missed li .mono { overflow-wrap: anywhere; }
+.inpeek { border-bottom: 1px solid var(--border); background: var(--surface-2); padding: 10px; }
+.inpeek .card-head { padding: 4px 6px 10px; }
+.inpeek .card-pad { padding: 10px 6px; }
+.vis-wrap { position: relative; }
+.vis-on { color: var(--accent-text); border-color: var(--accent); }
+.vis-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 15; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; min-width: 230px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md); box-shadow: var(--sh-2); }
+@media (max-width: 520px) { .titem .sbar { width: 64px; } }
+
+.ghead { display: flex; align-items: center; gap: 8px; padding: 0 14px 0 0; background: var(--surface-2); border-bottom: 1px solid var(--border); }
+.gtoggle { all: unset; box-sizing: border-box; flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 10px 0 10px 14px; cursor: pointer; font-size: 13px; font-weight: 600; }
+.gtoggle:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.gtoggle .count { font-weight: 400; color: var(--text-3); }
+.gtoggle .chev { color: var(--text-3); transition: transform .15s; }
+.gtoggle[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.ghead.look { background: var(--warn-soft); color: var(--warn); }
+.ghead.sub { background: var(--surface); }
+.ghead.sub .gtoggle { padding-left: 34px; font-weight: 500; }
+.gnote { white-space: nowrap; }
+.grp + .grp { border-top: 1px solid var(--border); }
+.pbar { display: block; width: 110px; height: 6px; border-radius: 999px; background: var(--surface-3); overflow: hidden; flex: none; }
+.pbar > span { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+.pbar.lg { width: 100%; height: 8px; }
+.pbar.none { background: repeating-linear-gradient(45deg, var(--surface-3) 0 4px, var(--surface-2) 4px 8px); }
+.sel { height: 30px; padding: 0 8px; font-size: 13px; width: auto; }
+.pk-scores dt.on { color: var(--text); font-weight: 500; }
+.toolbar .search { flex: 1 1 260px; max-width: none; }
+.icon-btn { justify-content: center; }
+@media (max-width: 520px) { .titem .pbar { width: 56px; } }
+
+.subsec { border-left: 0; }
+.subsec .ghead.sub .gtoggle { padding-left: 12px; }
+.subsec .titem { padding-left: 14px; }
+.subsec + .subsec { border-top: 1px solid var(--border); }
+.btn.mini { height: 26px; width: 26px; padding: 0; }
+.icon-btn.is-on { color: var(--accent-text); background: var(--accent-soft); }
+.icon-btn { position: relative; }
+.icon-btn .dot { position: absolute; top: -3px; right: -3px; min-width: 15px; height: 15px; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-size: 10px; display: grid; place-items: center; padding: 0 3px; }
+.pop-wrap { position: relative; }
+.pop-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 15; gap: 8px; padding: 10px 12px; min-width: 250px; }
+.pop-menu .check { display: flex; align-items: center; gap: 8px; }
+.proto-tip { position: fixed; z-index: 60; pointer-events: none; white-space: nowrap; }
+.toolbar { gap: 6px; }
+
+.titem { display: grid; grid-template-columns: minmax(0, 1fr) auto auto 52px; gap: 6px 14px; }
+.tname { min-width: 0; gap: 2px; }
+.tbadges { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.score-btn { gap: 6px; }
+.score-btn .chev-d { transform: rotate(90deg); color: var(--text-3); }
+.sp-menu { min-width: 300px; padding: 6px; gap: 2px; }
+.sp-menu .menu-item { all: unset; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: var(--r-md); cursor: pointer; color: var(--text); }
+.sp-menu .menu-item:hover, .sp-menu .menu-item.is-active { background: var(--surface-2); }
+.sp-menu .menu-item:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.sp-menu .menu-item svg { color: var(--accent-text); }
+@media (max-width: 640px) { .titem { grid-template-columns: minmax(0, 1fr) auto 44px; } .tbadges { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; } .titem .pbar { width: 56px; } }
+
+.seg2 { display: inline-flex; gap: 2px; }
+.flat-h { padding: 8px 14px; background: var(--surface-2); border-bottom: 1px solid var(--border); }
+.iconline { display: flex; gap: 8px; align-items: flex-start; } .iconline > svg { margin-top: 2px; }
+</style>
+<div class="pg" id="app">
+  <header class="topbar">
+    <a class="brand" href="#a" onclick="return false"><span class="logo-mk" aria-hidden="true">◆</span>Pedagog</a>
+    <button class="switcher" type="button"><span class="cname">COP 3530 · Data Structures · Fall 2026</span><span aria-hidden="true">▾</span></button>
+    <div class="spacer"></div>
+    <span class="chip chip-grader">Grader</span>
+    <button class="userbtn" type="button"><span class="avatar">SA</span>Sam Ahn</button>
+  </header>
+  <div class="layout">
+    <div class="nav-col">
+      <div class="nav-label">COP 3530</div>
+      <nav class="sidenav">
+        <a class="navlink" href="#" onclick="return false">Home</a>
+        <a class="navlink" href="#" onclick="return false" aria-current="page">Assignments</a>
+        <a class="navlink" href="#" onclick="return false">Students</a>
+        <a class="navlink" href="#" onclick="return false">Staff</a>
+      </nav>
+    </div>
+    <main class="main" id="main"></main>
+  </div>
+  <div class="toast-region" id="toasts" aria-live="polite"></div>
+  <div id="modal"></div>
+</div>
+<div class="proto-bar" role="toolbar" aria-label="Prototype variants">
+  <button type="button" id="prev" aria-label="Previous variant">‹</button>
+  <span id="vlabel"></span>
+  <button type="button" id="next" aria-label="Next variant">›</button>
+  <span class="proto-sep"></span>
+  <label for="pstate" class="proto-small">State</label>
+  <select id="pstate"><option value="data">Data</option><option value="loading">Loading</option><option value="empty">Nobody submitted</option><option value="error">Couldn’t load</option></select>
+</div>
+<script>
+/* PROTOTYPE, throw away: three variants of the staff Results tab (wayfinder #87). */
+const PTS = [30, 45, 50, 60], TESTS = [6, 9, 10, 12];
+const STAGES = ['Visible now', 'After deadline', 'After release', 'Everything'];
+const STAR = 1; // the deadline has passed; results aren't released
+const CURRENT = 14, OLD = 12;
+const DUE = new Date(2026, 9, 20, 23, 59);
+const VARIANTS = [['a', 'Ledger'], ['b', 'One score + filters'], ['c', 'Triage + peek']];
+let seed = 7; const rnd = () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const pick = a => a[Math.floor(rnd() * a.length)];
+const GIVEN = 'Linh Minh Farah Mateo Tolu Diego Klara Arjun Mia Awa Noah Jonas Sofia Omar Priya Daniel Chidi Ava Ethan Isabella Lucas Zara Hannah Kai Yuki Ines Ravi Amara Leo Grace Santiago Fatima Elijah Chloe Wei Nadia Marcus Aisha Owen Camila Hiro Sara Tariq Emma Jamal Lucia Ben Mei Andre Nora'.split(' ');
+const FAMILY = 'Nguyen Abdi Acosta Adeyemi Alvarez Bauer Bose Chen Diallo Evans Fischer Garcia Haddad Iyer Kim Okoro Patel Rossi Santos Tanaka Wright Yilmaz Zhang Johnson Martinez Brown Lopez Singh Cohen Moreau Kowalski Ibrahim Park Silva Hernandez Murphy Ali Novak Reyes Schmidt'.split(' ');
+const TESTNAMES = ['empty_list', 'push_front', 'push_back', 'len', 'iter_order', 'find', 'remove_head', 'remove_tail', 'remove_missing', 'reverse', 'large_list_speed', 'no_cycle_after_remove'];
+const STAGE_OF = [0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 3, 3];
+const ZONE = [30, 15, 5, 10]; // points each stage adds
+const FAILS = ['timed out after 60 s', 'ran out of memory (512 MB)', 'code didn’t load: SyntaxError, linked_list.py line 41', 'results were unreadable'];
+const TAS = ['sam.ahn@ufl.edu', 'j.ruiz@ufl.edu'];
+const fmt = d => d.toLocaleString('en-US', { month: 'short', day: 'numeric' }) + ' · ' + d.toLocaleString('en-US', { hour: 'numeric', minute: '2-digit' });
+function lateBy(d) { const m = (d - DUE) / 60000; if (m <= 0) return ''; return m < 60 ? Math.round(m) + ' min' : m < 1440 ? Math.round(m / 60) + ' h' : Math.round(m / 1440) + ' d'; }
+function scores(ab) {
+  let p = 0, t = 0; const s = [], ts = [], pass = [];
+  for (let i = 0; i < 12; i++) { const ok = rnd() < ab; pass.push(ok); if (ok) { p += 5; t++; } if (i === 5 || i === 8 || i === 9 || i === 11) { s.push(p); ts.push(t); } }
+  return [s, ts, pass];
+}
+const seen = new Set();
+function person(kind) {
+  let g, f, e; do { g = pick(GIVEN); f = pick(FAMILY); e = (g[0] + '.' + f).toLowerCase() + '@ufl.edu'; if (seen.has(e)) e = (g + '.' + f).toLowerCase() + '@ufl.edu'; } while (seen.has(e) || seen.has(f + g)); seen.add(e); seen.add(f + g);
+  return { name: f + ', ' + g, given: g, email: e, kind };
+}
+let ROWS = [], nextId = 1;
+function build() {
+  seed = 7; seen.clear(); ROWS = []; nextId = 1;
+  const add = (kind, submitted) => {
+    const r = person(kind); r.id = nextId++;
+    if (submitted) {
+      const day = 14 + Math.floor(rnd() * 8.3), h = Math.floor(rnd() * 24), mi = Math.floor(rnd() * 60);
+      const when = new Date(2026, 9, Math.min(day, 21), h, mi);
+      const ab = Math.min(1, Math.max(.15, 1 - Math.pow(rnd(), 1.8) * .9));
+      const [s, ts, pass] = scores(ab);
+      r.sub = { when, late: lateBy(when), status: 'graded', build: CURRENT, s, ts, pass, runs: 1 + Math.floor(rnd() * 4) };
+    }
+    ROWS.push(r);
+  };
+  for (let i = 0; i < 640; i++) add('student', i < 431);
+  for (let i = 0; i < 12; i++) add('dropped', i < 7);
+  for (let i = 0; i < 4; i++) add('staff', true);
+  const subs = ROWS.filter(r => r.sub && r.kind === 'student');
+  const take = n => { const out = []; while (out.length < n) { const r = pick(subs); if (!r.tag) { r.tag = 1; out.push(r); } } return out; };
+  take(38).forEach(r => { r.sub.build = OLD; });
+  take(14).forEach(r => { r.sub.status = 'failed'; r.sub.fail = pick(FAILS); });
+  take(9).forEach((r, i) => { r.sub.status = 'regrading'; r.sub.phase = i < 2 ? 'grading' : 'queued'; r.sub.queue = i + 1; r.sub.build = OLD; });
+  take(4).forEach((r, i) => { r.sub.status = 'new'; r.sub.phase = i ? 'queued' : 'grading'; r.sub.queue = i; r.sub.when = new Date(2026, 9, 21, 9, 40 + i * 4); r.sub.late = lateBy(r.sub.when); });
+  take(5).forEach(r => { r.sub.activatedBy = pick(TAS); r.sub.when = new Date(2026, 9, 18, 20, 12); r.sub.late = ''; });
+  take(3).forEach(r => { r.sub.sentBy = 'j.ruiz@ufl.edu'; });
+  ROWS.filter(r => r.kind === 'staff').forEach(r => { r.sub.s = PTS.slice(); r.sub.ts = TESTS.slice(); r.sub.pass = Array(12).fill(true); r.sub.late = ''; });
+}
+build();
+
+const S = { v: 'c', open: { look: true, failed: true, outdated: true, busy: true, graded: true, none: true }, narrow: false, vis: false, score: 3, sp: false, flat: false, fsort: 'name', fdesc: false, so: false, lim: {}, only: { late: false, activated: false, sent: false }, flt: false, tab: 'results', q: '', dropped: false, staff: false, filter: 'all', sort: { k: 'name', d: 1 }, page: 0, stage: STAR, sel: null, more: 1, pstate: 'data' };
+const IP = {
+  check: '<path d="m5 12 5 5 9-10"/>', x: '<circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/>',
+  refresh: '<path d="M20 11a8 8 0 0 0-14.6-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.6 4.5L20 16M20 20v-4h-4"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', play: '<circle cx="12" cy="12" r="9"/><path d="m10 8.5 5 3.5-5 3.5z"/>',
+  history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 8v4l3 2"/>', alert: '<path d="M12 3 2 20h20L12 3zM12 10v4M12 17.5v.01"/>',
+  chev: '<path d="m9 6 6 6-6 6"/>', download: '<path d="M12 4v12M7 11l5 5 5-5M4 20h16"/>', table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16"/>',
+  star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>', usercheck: '<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M16 11l2 2 4-4"/>',
+  send: '<path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/>', inbox: '<path d="M3 13h5l2 3h4l2-3h5M5 5h14l2 8v6H3v-6z"/>',
+  open: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+  eye: '<path d="M2.5 12S6 5 12 5s9.5 7 9.5 7-3.5 7-9.5 7-9.5-7-9.5-7z"/><circle cx="12" cy="12" r="3"/>',
+  eyeoff: '<path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6 0 9.5 7 9.5 7a17 17 0 0 1-2.6 3.4M6.3 6.3A17 17 0 0 0 2.5 12S6 19 12 19a9.6 9.6 0 0 0 4.2-1"/>',
+  gauge: '<path d="M4 18a9 9 0 1 1 16 0"/><path d="m12 14 4-5"/><circle cx="12" cy="14" r="1.5"/>',
+  upload: '<path d="M12 16V4M7 9l5-5 5 5M4 20h16"/>',
+  sort: '<path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4"/>',
+  down: '<path d="M12 4v16M6 14l6 6 6-6"/>',
+  up: '<path d="M12 20V4M6 10l6-6 6 6"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/>',
+  rows: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  filter: '<path d="M3 5h18l-7 8v6l-4 2v-8z"/>',
+  late: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/>', files: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
+};
+const ic = (n, cls = 'i-sm') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${IP[n]}</svg>`;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const isOutdated = r => r.sub && r.sub.build !== CURRENT && r.sub.status !== 'regrading';
+const busy = r => r.sub && (r.sub.status === 'regrading' || r.sub.status === 'new');
+const hasScore = r => r.sub && (r.sub.status === 'graded');
+function included() { return ROWS.filter(r => r.kind === 'student' || (r.kind === 'dropped' && S.dropped) || (r.kind === 'staff' && S.staff)); }
+function lev1(a, b) { if (a.length === b.length) { const d = [...a].map((ch, i) => ch !== b[i] ? i : -1).filter(i => i >= 0); if (d.length === 2 && d[1] === d[0] + 1 && a[d[0]] === b[d[1]] && a[d[1]] === b[d[0]]) return true; } if (Math.abs(a.length - b.length) > 1) return false; let i = 0, j = 0, d = 0; while (i < a.length && j < b.length) { if (a[i] === b[j]) { i++; j++; continue; } if (++d > 1) return false; if (a.length > b.length) i++; else if (b.length > a.length) j++; else { i++; j++; } } return d + (a.length - i) + (b.length - j) <= 1; }
+// Fuzzy: every word typed matches some part of the name or email, in any order; from 4 letters, one typo is allowed.
+function matches(r) {
+  if (S.only.late && !(r.sub && r.sub.late)) return false;
+  if (S.only.activated && !(r.sub && r.sub.activatedBy)) return false;
+  if (S.only.sent && !(r.sub && r.sub.sentBy)) return false;
+  const toks = S.q.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean); if (!toks.length) return true;
+  const words = (r.name + ' ' + r.email).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  return toks.every(t => words.some(w => w.includes(t) || (t.length >= 4 && (lev1(t, w) || lev1(t, w.slice(0, t.length))))));
+}
+const FILTERS = {
+  all: [null, 'Everyone', r => true],
+  graded: ['b-pass', 'Graded', r => hasScore(r) && !isOutdated(r)],
+  outdated: ['b-warn', 'Outdated', isOutdated],
+  failed: ['b-fail', 'Couldn’t be graded', r => r.sub && r.sub.status === 'failed'],
+  busy: ['b-info', 'Grading or regrading', busy],
+  late: ['b-warn', 'Late', r => r.sub && r.sub.late],
+  none: [null, 'Not submitted', r => !r.sub],
+};
+function counts() { const inc = included(); const c = {}; for (const k in FILTERS) c[k] = inc.filter(FILTERS[k][2]).length; c.sub = inc.filter(r => r.sub).length; return c; }
+
+function statusBadge(r) {
+  const s = r.sub; if (!s) return `<span class="badge b-outline">${ic('inbox')}Not submitted</span>`;
+  if (s.status === 'failed') return `<span class="badge b-fail" title="${esc(s.fail)}">${ic('x')}Couldn’t be graded</span>`;
+  if (s.status === 'regrading') return `<span class="badge b-info">${ic('refresh')}Regrading · ${s.phase === 'grading' ? 'grading' : 'queued #' + s.queue}</span>`;
+  if (s.status === 'new') return `<span class="badge b-info">${ic(s.phase === 'grading' ? 'play' : 'clock')}${s.phase === 'grading' ? 'Grading' : 'Queued #' + s.queue}</span>`;
+  return `<span class="badge b-pass">${ic('check')}Graded</span>`;
+}
+const outdatedMark = r => isOutdated(r) ? `<span class="badge b-warn b-outline" title="Graded on build ${r.sub.build}; build ${CURRENT} is current. Still counts until regraded.">${ic('history')}outdated · build ${r.sub.build}</span>` : '';
+const kindChip = r => r.kind === 'dropped' ? '<span class="chip">dropped</span>' : r.kind === 'staff' ? '<span class="chip chip-staff">staff</span>' : '';
+function whoLine(r) {
+  const s = r.sub; if (!s) return '';
+  if (s.activatedBy) return `<span class="xs acc">★ activated by ${esc(s.activatedBy)}</span>`;
+  if (s.sentBy) return `<span class="xs faint">sent by ${esc(s.sentBy)} for them</span>`;
+  return '';
+}
+function scoreCell(r, i) { if (!hasScore(r)) return '<span class="faint">—</span>'; return `<span class="tally"><span>${r.sub.s[i]} / ${PTS[i]}</span><span class="sub">${r.sub.ts[i]} / ${TESTS[i]} tests</span></span>`; }
+function sortVal(r, k) {
+  if (k === 'name') return r.name; if (k === 'email') return r.email;
+  if (k === 'when') return r.sub ? +r.sub.when : -1; if (k === 'late') return r.sub && r.sub.late ? (r.sub.when - DUE) : -1;
+  if (k === 'status') return !r.sub ? 9 : { failed: 0, regrading: 1, new: 2, graded: isOutdated(r) ? 3 : 4 }[r.sub.status];
+  if (k[0] === 's') { const i = +k[1]; return hasScore(r) ? r.sub.s[i] : -1; }
+  if (k === 'score') return hasScore(r) ? r.sub.s[S.stage] : -1;
+  return 0;
+}
+function sorted(list) { const { k, d } = S.sort; return list.slice().sort((a, b) => { const x = sortVal(a, k), y = sortVal(b, k); return (x < y ? -1 : x > y ? 1 : 0) * d || a.name.localeCompare(b.name); }); }
+function th(label, k, cls = '') {
+  const on = S.sort.k === k;
+  return `<th class="${cls}" aria-sort="${on ? (S.sort.d > 0 ? 'ascending' : 'descending') : 'none'}"><button class="sortbtn" type="button" data-sort="${k}">${label}<span class="sa ${on ? 'on' : ''}" aria-hidden="true">${on ? (S.sort.d > 0 ? '↑' : '↓') : '↕'}</span></button></th>`;
+}
+function pager(n) {
+  const pages = Math.max(1, Math.ceil(n / 50)); S.page = Math.min(S.page, pages - 1);
+  const a = n ? S.page * 50 + 1 : 0, b = Math.min(n, (S.page + 1) * 50);
+  return `<div class="pager"><span class="num">${a}–${b} of ${n}</span><div class="row g-2"><button class="btn btn-sm" type="button" data-page="-1" ${S.page ? '' : 'disabled'}>Previous</button><span class="small num">Page ${S.page + 1} of ${pages}</span><button class="btn btn-sm" type="button" data-page="1" ${S.page < pages - 1 ? '' : 'disabled'}>Next</button></div></div>`;
+}
+const why = `<span class="acc" aria-hidden="true">★</span> Students see <span class="strong">${STAGES[STAR].toLowerCase()}</span> results: the deadline (Oct 20, 11:59 PM) has passed; results aren’t released.`;
+function toolbar(c, extra = '') {
+  const vis = S.dropped || S.staff, nOnly = Object.values(S.only).filter(Boolean).length;
+  const cnt = f => included().filter(f).length;
+  return `<div class="toolbar">
+    <div class="search"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input class="input" id="q" type="search" placeholder="Search name or email" aria-label="Search students" value="${esc(S.q)}"></div>
+    ${S.v === 'c' ? `<button type="button" class="btn btn-sm btn-ghost icon-btn" data-act="${S.flat ? 'grouped' : 'flat'}" data-tip="${S.flat ? 'One list · click to group by what needs a look' : 'Grouped · click for one list of everyone'}" aria-label="${S.flat ? 'Switch to grouped' : 'Switch to one list'}">${ic(S.flat ? 'rows' : 'layers')}</button>
+      <div class="pop-wrap"><button class="btn btn-sm btn-ghost icon-btn ${S.fsort !== 'name' || S.fdesc ? 'is-on' : ''}" type="button" data-act="so" aria-expanded="${S.so}" aria-haspopup="true" data-tip="Sort: ${FSORTS[S.fsort][0].toLowerCase()}, ${FSORTS[S.fsort][S.fdesc ? 2 : 1]}" aria-label="Sort">${ic('sort')}</button>
+      ${S.so ? `<div class="menu pop-menu sp-menu" role="menu"><span class="xs faint" style="padding:2px 10px">Sort ${S.flat ? 'the list' : 'every category'} by</span>${Object.entries(FSORTS).map(([k, [n, d, d2]]) => `<button type="button" class="menu-item ${S.fsort === k ? 'is-active' : ''}" role="menuitemradio" aria-checked="${S.fsort === k}" data-fsort="${k}"><span class="stack"><span class="strong5">${n}</span><span class="xs faint">${S.fsort === k && S.fdesc ? d2 : d}</span></span>${S.fsort === k ? ic('check') : ''}</button>`).join('')}<div class="menu-sep"></div><button type="button" class="menu-item" data-act="fdir">${ic(S.fdesc ? 'up' : 'down')}<span class="grow">Reverse: ${FSORTS[S.fsort][S.fdesc ? 1 : 2]}</span></button></div>` : ''}</div>` : ''}
+    ${S.v === 'c' ? `<div class="pop-wrap"><button class="btn btn-sm btn-ghost icon-btn ${S.score !== 3 ? 'is-on' : ''}" type="button" data-act="sp" aria-expanded="${S.sp}" aria-haspopup="true" data-tip="Score shown: ${STAGES[S.score].toLowerCase()}" aria-label="Score shown">${ic('gauge')}</button>
+      ${S.sp ? `<div class="menu pop-menu sp-menu" role="menu"><span class="xs faint" style="padding:2px 10px">Score the bars, sort and chart use</span>${STAGES.map((n, i) => `<button type="button" class="menu-item ${S.score === i ? 'is-active' : ''}" role="menuitemradio" aria-checked="${S.score === i}" data-score="${i}"><span class="stack"><span class="strong5">${n}${i === STAR ? ` <span class="acc xs">★ students see now</span>` : ''}</span><span class="xs faint">${['the visible tests', '+ tests shown after the deadline', '+ tests shown on release', 'every test, hidden ones too'][i]} · out of ${PTS[i]}</span></span>${S.score === i ? ic('check') : ''}</button>`).join('')}</div>` : ''}</div>` : ''}
+    <div class="pop-wrap"><button class="btn btn-sm btn-ghost icon-btn ${nOnly ? 'is-on' : ''}" type="button" data-act="flt" aria-expanded="${S.flt}" aria-haspopup="true" data-tip="${nOnly ? 'Filtered: only ' + [S.only.late && 'late', S.only.activated && 'activated', S.only.sent && 'sent for them'].filter(Boolean).join(', ') : 'Filter'}" aria-label="Filter">${ic('filter')}${nOnly ? `<span class="dot">${nOnly}</span>` : ''}</button>
+      ${S.flt ? `<div class="menu pop-menu" role="group" aria-label="Only show"><span class="xs faint">Only show</span>
+        <label class="check small"><input type="checkbox" id="only-late" ${S.only.late ? 'checked' : ''}>${ic('late')}Late submissions (${cnt(r => r.sub && r.sub.late)})</label>
+        <label class="check small"><input type="checkbox" id="only-activated" ${S.only.activated ? 'checked' : ''}>${ic('usercheck')}Activated by staff (${cnt(r => r.sub && r.sub.activatedBy)})</label>
+        <label class="check small"><input type="checkbox" id="only-sent" ${S.only.sent ? 'checked' : ''}>${ic('send')}Sent for them by staff (${cnt(r => r.sub && r.sub.sentBy)})</label></div>` : ''}</div>
+    <div class="pop-wrap"><button class="btn btn-sm btn-ghost icon-btn ${vis ? 'is-on' : ''}" type="button" data-act="vis" aria-expanded="${S.vis}" aria-haspopup="true" data-tip="${vis ? 'Also showing ' + [S.dropped && 'dropped students', S.staff && 'staff submissions'].filter(Boolean).join(' and ') : 'Showing active students only'}" aria-label="Who’s shown">${ic(vis ? 'eye' : 'eyeoff')}</button>
+      ${S.vis ? `<div class="menu pop-menu" role="group" aria-label="Also show"><span class="xs faint">Also show</span><label class="check small"><input type="checkbox" id="tg-dropped" ${S.dropped ? 'checked' : ''}>Dropped students (${ROWS.filter(r => r.kind === 'dropped').length})</label><label class="check small"><input type="checkbox" id="tg-staff" ${S.staff ? 'checked' : ''}>Staff submissions (${ROWS.filter(r => r.kind === 'staff').length})</label></div>` : ''}</div>
+    ${extra}
+    <button class="btn btn-sm btn-ghost icon-btn" type="button" data-act="export" data-tip="Export CSV" aria-label="Export CSV">${ic('table')}</button>
+    <button class="btn btn-sm btn-ghost icon-btn" type="button" data-act="download" data-tip="Download all ${c.sub} submissions" aria-label="Download all ${c.sub} submissions">${ic('download')}</button>
+  </div>`;
+}
+function outdatedBar(c) {
+  if (!c.outdated) return '';
+  return `<div class="alert alert-warn row between" style="margin-bottom:14px"><span><span class="strong">${c.outdated} students’ results are outdated</span> (graded on build ${OLD}; build ${CURRENT} is current). They still count until they’re regraded.</span><button class="btn btn-sm" type="button" data-act="regrade">Regrade the ${c.outdated} outdated…</button></div>`;
+}
+function filterPill() {
+  if (S.filter === 'all') return '';
+  return `<span class="chip filter-pill">Showing: ${FILTERS[S.filter][1].toLowerCase()} <button type="button" class="x" data-filter="all" aria-label="Show everyone">✕</button></span>`;
+}
+
+/* ---------- A: the canvas's ledger, with this map's decisions added ---------- */
+function variantA() {
+  const c = counts();
+  const list = sorted(included().filter(r => r.sub).filter(FILTERS[S.filter][2]).filter(matches));
+  const rows = list.slice(S.page * 50, S.page * 50 + 50).map(r => `<tr class="${r.kind === 'dropped' ? 'is-dropped' : ''}" data-open="${r.id}">
+      <td class="nowrap"><span class="row g-2 nw"><a class="rowlink" href="#" data-open="${r.id}">${esc(r.name)}</a>${kindChip(r)}</span></td>
+      <td class="muted small">${esc(r.email)}</td>
+      <td class="nowrap"><span class="stack"><span class="small">${fmt(r.sub.when)}</span>${whoLine(r)}</span></td>
+      <td class="nowrap">${r.sub.late ? `<span class="badge b-warn"><span class="gl" aria-hidden="true">!</span>${r.sub.late}</span>` : ''}</td>
+      <td class="nowrap"><span class="stack g-1">${statusBadge(r)}${outdatedMark(r)}</span></td>
+      ${[0, 1, 2, 3].map(i => `<td class="num ${i === STAR ? 'star' : ''}">${scoreCell(r, i)}</td>`).join('')}
+    </tr>`).join('');
+  return `${head(c)}
+    <div class="row between" style="margin-bottom:14px;align-items:flex-end"><div class="stack g-1"><span class="strong num">${c.sub} of ${included().length} students submitted</span><span class="small muted">${why}</span></div></div>
+    ${outdatedBar(c)}${toolbar(c, filterPill())}
+    <div class="table-wrap tall"><table class="dt"><thead><tr>
+      ${th('Name', 'name')}${th('Email', 'email')}${th('Submission that counts', 'when')}${th('Late', 'late')}${th('Status', 'status')}
+      ${STAGES.map((s, i) => th((i === STAR ? '★ ' : '') + s, 's' + i, 'num' + (i === STAR ? ' star' : ''))).join('')}
+    </tr></thead><tbody>${rows || emptyRow(9)}</tbody></table></div>${pager(list.length)}`;
+}
+
+/* ---------- B: one score column, a stage switch, and a strip of filters ---------- */
+function variantB() {
+  const c = counts();
+  const strip = Object.entries(FILTERS).map(([k, [cls, label]]) => `<button type="button" class="fcard ${S.filter === k ? 'on' : ''}" data-filter="${k}" aria-pressed="${S.filter === k}"><span class="fnum num">${c[k]}</span><span class="small ${cls ? 'fl ' + cls.replace('b-', 'c-') : 'muted'}">${label}</span></button>`).join('');
+  const list = sorted(included().filter(FILTERS[S.filter][2]).filter(matches));
+  const st = S.stage;
+  const rows = list.slice(S.page * 50, S.page * 50 + 50).map(r => {
+    const sc = hasScore(r) ? r.sub.s[st] : null;
+    return `<tr class="${r.kind === 'dropped' ? 'is-dropped' : ''}" data-open="${r.id}">
+      <td><span class="stack"><span class="row g-2 nw"><a class="rowlink strong5" href="#" data-open="${r.id}">${esc(r.name)}</a>${kindChip(r)}</span><span class="xs faint">${esc(r.email)}</span></span></td>
+      <td class="nowrap">${r.sub ? `<span class="stack"><span class="small">${fmt(r.sub.when)} ${r.sub.late ? `<span class="badge b-warn">late ${r.sub.late}</span>` : ''}</span>${whoLine(r)}</span>` : '<span class="faint small">—</span>'}</td>
+      <td class="nowrap"><span class="stack g-1">${statusBadge(r)}${outdatedMark(r)}</span>${r.sub && r.sub.status === 'failed' ? `<div class="xs faint wrap1">${esc(r.sub.fail)}</div>` : ''}</td>
+      <td class="num ${st === STAR ? 'star' : ''}" style="min-width:150px">${sc === null ? '<span class="faint">—</span>' : `<span class="stack g-1" style="align-items:flex-end"><span class="strong">${sc} <span class="faint" style="font-weight:400">/ ${PTS[st]}</span></span><span class="meter" style="width:110px"><span style="width:${sc / PTS[st] * 100}%"></span></span></span>`}</td>
+      <td class="num small muted">${hasScore(r) ? r.sub.ts[st] + ' / ' + TESTS[st] : ''}</td>
+    </tr>`;
+  }).join('');
+  const seg = `<div class="seg" role="group" aria-label="Which results">${STAGES.map((s, i) => `<button type="button" data-stage="${i}" aria-pressed="${S.stage === i}">${i === STAR ? '★ ' : ''}${s}</button>`).join('')}</div>`;
+  return `${head(c)}
+    <div class="fstrip">${strip}</div>
+    ${outdatedBar(c)}
+    <div class="row between" style="margin:4px 0 12px">${seg}<span class="small muted">${S.stage === STAR ? why : `Showing <span class="strong">${STAGES[S.stage].toLowerCase()}</span> scores. Students see ★ ${STAGES[STAR].toLowerCase()}.`}</span></div>
+    ${toolbar(c)}
+    <div class="table-wrap tall"><table class="dt"><thead><tr>${th('Student', 'name')}${th('Submission that counts', 'when')}${th('Status', 'status')}${th((S.stage === STAR ? '★ ' : '') + STAGES[S.stage], 'score', 'num' + (S.stage === STAR ? ' star' : ''))}<th class="num">Tests</th></tr></thead><tbody>${rows || emptyRow(5)}</tbody></table></div>${pager(list.length)}`;
+}
+
+/* ---------- C: grouped by what needs a look, with a peek ---------- */
+const scoreOf = r => r.sub.s[S.score];
+function bar(r) {
+  if (!hasScore(r)) return '<span class="pbar none"></span>';
+  return `<span class="pbar"><span style="width:${scoreOf(r) / PTS[S.score] * 100}%"></span></span>`;
+}
+function variantC() {
+  const c = counts();
+  const inc = included().filter(matches);
+  const by = f => inc.filter(f).sort(cmpC);
+  const failed = by(r => r.sub && r.sub.status === 'failed'), outd = by(isOutdated), bz = by(busy);
+  const graded = by(r => hasScore(r) && !isOutdated(r));
+  const none = by(r => !r.sub);
+  const first = failed[0] || outd[0] || bz[0] || graded[0];
+  if (S.sel === undefined || (S.sel !== null && !ROWS.find(r => r.id === S.sel))) S.sel = first && first.id;
+  const marks = r => `${r.sub && r.sub.activatedBy ? `<span class="acc" data-tip="Activated by ${esc(r.sub.activatedBy)}">${ic('usercheck')}</span>` : ''}${r.sub && r.sub.sentBy ? `<span class="faint" data-tip="Sent for them by ${esc(r.sub.sentBy)}">${ic('send')}</span>` : ''}`;
+  const item = r => `<button type="button" class="titem ${S.sel === r.id ? 'on' : ''}" data-sel="${r.id}"${S.narrow ? ` aria-expanded="${S.sel === r.id}"` : ''}>
+      <span class="stack tname"><span class="row g-2 nw"><span class="strong5 ell">${esc(r.name)}</span>${kindChip(r)}${marks(r)}</span><span class="xs faint ell">${esc(r.email)}</span></span>
+      <span class="tbadges">${r.sub ? `${r.sub.late ? `<span class="badge b-warn">${ic('late')}late ${r.sub.late}</span>` : ''}${outdatedMark(r)}${r.sub.status !== 'graded' ? statusBadge(r) : ''}` : S.flat ? statusBadge(r) : ''}</span>
+      ${r.sub ? `${bar(r)}<span class="num tscore">${hasScore(r) ? `<span class="strong">${scoreOf(r)}</span><span class="faint">/${PTS[S.score]}</span>` : '<span class="faint">—</span>'}</span>` : '<span></span><span></span>'}</button>${S.narrow && S.sel === r.id ? `<div class="inpeek">${peek(r)}</div>` : ''}`;
+  const head2 = (key, icon, title, n, cls, extra = '') => `<div class="ghead ${cls}"><button type="button" class="gtoggle" data-grp="${key}" aria-expanded="${!!S.open[key]}">${ic('chev', 'i-sm chev')}${ic(icon)}<span>${title}</span><span class="count num">${n}</span></button>${extra}</div>`;
+  const list = (key, rows) => { const lim = (S.lim[key] || 1) * 50, shown = rows.slice(0, lim); return shown.map(item).join('') + (rows.length > lim ? `<button class="btn btn-sm btn-ghost more" type="button" data-more="${key}">Show 50 more (${rows.length - lim} left)</button>` : '') || '<p class="small muted pad">None.</p>'; };
+  const sub = (key, icon, title, rows, extra = '') => `<div class="subsec">${head2(key, icon, title, rows.length, 'sub', extra)}${S.open[key] ? `<div class="gbody">${list(key, rows)}</div>` : ''}</div>`;
+  const bins = Array(10).fill(0); graded.forEach(r => bins[Math.min(9, Math.floor(scoreOf(r) / PTS[S.score] * 10))]++);
+  const mx = Math.max(1, ...bins);
+  const hist = `<svg viewBox="0 0 184 40" class="hist" role="img" aria-label="Spread of scores, 0 to ${PTS[S.score]}">${bins.map((b, i) => `<rect x="${i * 16 + 12}" y="${30 - 28 * b / mx}" width="13" height="${Math.max(1, 28 * b / mx)}" rx="1.5" class="bar"><title>${Math.round(i * PTS[S.score] / 10)}–${Math.round((i + 1) * PTS[S.score] / 10)}: ${b} students</title></rect>`).join('')}<text x="12" y="39" class="tl">0</text><text x="171" y="39" class="tl" text-anchor="end">${PTS[S.score]}</text></svg>`;
+  const avg = graded.length ? (graded.reduce((a, r) => a + scoreOf(r), 0) / graded.length).toFixed(1) : '—';
+  const pickScore = `<label class="row g-2 small nw" for="score-pick">Score shown<select id="score-pick" class="input sel">${STAGES.map((n, i) => `<option value="${i}" ${S.score === i ? 'selected' : ''}>${n}${i === STAR ? ' (students see now)' : ''}</option>`).join('')}</select></label>`;
+  const nOnly = Object.values(S.only).filter(Boolean).length;
+  const searching = S.q.trim() || nOnly ? `<p class="small muted" style="margin:-4px 0 10px">${inc.length} match${S.q.trim() ? ` “${esc(S.q.trim())}” (words in any order; one typo allowed from 4 letters)` : ''}${nOnly ? `${S.q.trim() ? ',' : ''} only ${[S.only.late && 'late', S.only.activated && 'activated', S.only.sent && 'sent for them'].filter(Boolean).join(', ')} <button type="button" class="btn-link small" data-act="clearonly">clear</button>` : ''}.</p>` : '';
+  const lookN = failed.length + outd.length + bz.length;
+  return `${head(c)}
+    <div class="tri-top"><div class="stack g-2"><span class="strong num">${c.sub} of ${included().length} submitted · average ${avg} / ${PTS[S.score]} (${STAGES[S.score].toLowerCase()})</span><span class="small muted">${why}</span></div>${hist}</div>
+    ${toolbar(c)}${searching}
+    <div class="tri">
+      <div class="tri-list">${S.flat ? flatList(inc, list) : `
+        <section class="grp">${head2('look', 'alert', 'Needs a look', lookN, 'look')}
+          ${S.open.look ? sub('failed', 'x', 'Couldn’t be graded', failed) + sub('outdated', 'history', `Outdated (build ${OLD})`, outd, outd.length ? `<button class="btn btn-sm btn-ghost icon-btn mini" type="button" data-act="regrade" data-tip="Regrade the ${outd.length} outdated on build ${CURRENT}" aria-label="Regrade the ${outd.length} outdated">${ic('refresh')}</button>` : '') + sub('busy', 'clock', 'Being graded', bz) : ''}</section>
+        <section class="grp">${head2('graded', 'check', 'Graded', graded.length, '', '')}${S.open.graded ? `<div class="gbody">${list('graded', graded)}</div>` : ''}</section>
+        <section class="grp">${head2('none', 'inbox', 'Not submitted', none.length, '')}${S.open.none ? `<div class="gbody">${list('none', none)}</div>` : ''}</section>`}
+      </div>
+      ${S.narrow ? '' : `<aside class="tri-peek card">${peek(ROWS.find(r => r.id === S.sel))}</aside>`}
+    </div>`;
+}
+// Each sort has a natural direction (desc flips it); rows with no value stay last either way.
+const FSORTS = { name: ['Name', 'A to Z', 'Z to A'], email: ['Email', 'A to Z', 'Z to A'], score: ['Score', 'highest first', 'lowest first'], when: ['Counted time', 'newest first', 'oldest first'], late: ['Lateness', 'latest first', 'least late first'], status: ['Status', 'needs a look first', 'graded first'] };
+function cmpC(a, b) {
+  const rank = r => !r.sub ? 5 : r.sub.status === 'failed' ? 0 : isOutdated(r) ? 1 : busy(r) ? 2 : 3;
+  const val = { name: r => r.name, email: r => r.email, score: r => hasScore(r) ? -scoreOf(r) : null, when: r => r.sub ? -r.sub.when : null, late: r => r.sub && r.sub.late ? -(r.sub.when - DUE) : null, status: rank }[S.fsort];
+  const x = val(a), y = val(b);
+  if (x === null || y === null) return (x === null) - (y === null) || a.name.localeCompare(b.name);
+  return (x < y ? -1 : x > y ? 1 : 0) * (S.fdesc ? -1 : 1) || a.name.localeCompare(b.name);
+}
+function flatList(inc, list) {
+  return `<div class="flat-h"><span class="small muted num">${inc.length} students</span></div>${list('flat', inc.slice().sort(cmpC))}`;
+}
+function missed(r) {
+  const s = r.sub; if (!hasScore(r)) return '';
+  const miss = s.pass.map((ok, i) => ok ? null : i).filter(i => i !== null);
+  if (!miss.length) return `<div class="small c-pass iconline">${ic('check')}<span>Passed all ${TESTS[3]} tests.</span></div>`;
+  const rows = [0, 1, 2, 3].map(st => { const m = miss.filter(i => STAGE_OF[i] === st); if (!m.length) return ''; return `<li><span class="xs">${STAGES[st]}${st > STAR ? ` · ${ic('eyeoff', 'i-xs')} not shown to them yet` : ''}</span><span class="mono small">${m.map(i => 'test_' + TESTNAMES[i]).join(', ')}</span><span class="num small c-fail">−${m.length * 5}</span></li>`; }).join('');
+  return `<div class="stack g-2"><span class="small strong">Missed ${miss.length} of ${TESTS[3]} tests (−${miss.length * 5} points)</span><ul class="missed">${rows}</ul></div>`;
+}
+function peek(r) {
+  if (!r) return '<div class="card-pad small muted">Pick a student.</div>';
+  const s = r.sub;
+  const stages = s && hasScore(r) ? `<dl class="kv pk-scores">${STAGES.map((n, i) => `<dt class="${i === S.score ? 'on' : ''}">${n}${i === STAR ? ' (students see now)' : ''}</dt><dd class="num ${i === S.score ? 'strong' : ''}">${s.s[i]} / ${PTS[i]} <span class="faint">· ${s.ts[i]}/${TESTS[i]} tests</span></dd>`).join('')}</dl>` : '';
+  return `<div class="card-head"><span class="stack"><span class="strong">${esc(r.name)}</span><span class="xs faint">${esc(r.email)}</span></span><span class="row g-1 nw">${kindChip(r)}<button class="btn btn-sm btn-ghost icon-btn" type="button" data-submitfor="${r.id}" data-tip="Submit for ${esc(r.given)}…" aria-label="Submit for ${esc(r.given)}">${ic('upload')}</button>${s ? `<button class="btn btn-sm btn-ghost icon-btn" type="button" data-dl="${r.id}" data-tip="Download the counting submission (.zip)" aria-label="Download ${esc(r.given)}’s submission">${ic('download')}</button>` : ''}</span></div>
+    <div class="card-pad stack g-3">
+      ${s ? `<div class="row g-2">${statusBadge(r)}${outdatedMark(r)}</div>
+      ${s.status === 'failed' ? `<div class="alert alert-fail small">${esc(s.fail)}</div>` : ''}
+      ${s.status === 'regrading' ? `<div class="small muted">No score while it regrades on build ${CURRENT}. The build ${s.build} results are on their page.</div>` : ''}
+      ${s.status === 'new' ? '<div class="small muted">Being graded for the first time.</div>' : ''}
+      ${hasScore(r) ? `<div class="stack g-1"><span class="row between small"><span class="muted">${STAGES[S.score]}</span><span class="num strong">${scoreOf(r)} / ${PTS[S.score]}</span></span><span class="pbar lg"><span style="width:${scoreOf(r) / PTS[S.score] * 100}%"></span></span></div>` : ''}
+      ${stages}
+      ${missed(r)}
+      <dl class="kv"><dt>${ic('clock')}Counts</dt><dd>${fmt(s.when)}${s.late ? ` · <span class="c-warn">late ${s.late}</span>` : ''}</dd><dt>${ic('files')}Submissions</dt><dd>${s.runs}</dd>${s.activatedBy ? `<dt>${ic('usercheck')}Activated</dt><dd>by ${esc(s.activatedBy)}</dd>` : ''}${s.sentBy ? `<dt>${ic('send')}Sent</dt><dd>by ${esc(s.sentBy)}</dd>` : ''}</dl>
+      <div class="row g-2"><button class="btn btn-primary btn-sm" type="button" data-open="${r.id}">${ic('open')}Open their results</button></div>`
+      : `<p class="small muted iconline">${ic('inbox')}<span>No submission yet. Due Oct 20, 11:59 PM; late until Oct 22.</span></p>
+      <div class="row g-2"><button class="btn btn-primary btn-sm" type="button" data-open="${r.id}">${ic('open')}Open their page</button></div>`}
+    </div>`;
+}
+
+/* ---------- shared: header, overview tab, states, dialogs ---------- */
+function head(c) {
+  return `<nav class="crumbs" aria-label="Breadcrumb"><a href="#" onclick="return false">Assignments</a><span aria-hidden="true">/</span><span aria-current="page">Linked lists</span></nav>
+    <div class="page-head" style="margin-bottom:16px"><div class="row g-3"><h1 class="title">Linked lists</h1><span class="badge b-warn"><span class="gl" aria-hidden="true">●</span>Late window · closes Oct 22</span></div></div>
+    <nav class="tabs" aria-label="Assignment"><a class="tab" href="#" data-tab="overview" ${S.tab === 'overview' ? 'aria-current="page"' : ''}>Overview</a><a class="tab" href="#" data-tab="results" ${S.tab === 'results' ? 'aria-current="page"' : ''}>Results <span class="count">${c ? c.sub : ''}</span></a></nav>`;
+}
+function overview() {
+  const c = counts();
+  const card = (n, label, note, f, cls) => `<div class="card card-pad stack g-2"><span class="small muted">${label}</span><span class="ov-n num ${cls || ''}">${n}</span><span class="small muted">${note}</span><a href="#" class="small" data-goto="${f}">See them in Results →</a></div>`;
+  return `${head(c)}
+    <p class="small muted" style="margin-bottom:14px">The overview today shows builds and dates; these cards are how staff get from it to the results (prototype of the links only).</p>
+    <div class="grid-auto">
+      ${card(c.sub + ' / ' + included().length, 'Submitted', `${c.late} late`, 'all')}
+      ${card(c.outdated, 'Outdated results', `graded on build ${OLD}; still count`, 'outdated', 'c-warn')}
+      ${card(c.failed, 'Couldn’t be graded', 'timeouts, memory, code that won’t load', 'failed', 'c-fail')}
+      ${card(c.busy, 'Being graded', 'new submissions and regrades', 'busy', 'c-info')}
+    </div>
+    ${c.outdated ? `<div style="margin-top:16px"><button class="btn btn-sm" type="button" data-act="regrade">Regrade the ${c.outdated} outdated…</button></div>` : ''}`;
+}
+const emptyRow = n => `<tr><td colspan="${n}"><div class="empty"><span class="strong">No students match</span><span class="small">Clear the search or the filter to see everyone.</span></div></td></tr>`;
+function stateView() {
+  if (S.pstate === 'loading') return `${head(null)}<div class="table-wrap"><table class="dt"><tbody>${Array(8).fill(0).map(() => `<tr>${Array(6).fill(0).map((_, i) => `<td><div class="sk" style="width:${[140, 160, 110, 60, 70, 60][i]}px"></div></td>`).join('')}</tr>`).join('')}</tbody></table></div><p class="loader small" style="margin-top:10px"><span class="spinner"></span>Loading 640 students’ results…</p>`;
+  if (S.pstate === 'empty') return `${head({ sub: 0 })}<div class="card"><div class="empty"><span class="strong">Nobody has submitted yet</span><span class="small">640 students can submit. It opened Oct 13 and is due Oct 20, 11:59 PM.</span><button class="btn btn-sm" type="button" data-act="nothing">Submit for a student…</button></div></div>`;
+  if (S.pstate === 'error') return `${head(null)}<div class="alert alert-fail row between"><span><span class="strong">The results couldn’t be loaded.</span> The server didn’t answer (502). Your filters are kept.</span><button class="btn btn-sm" type="button" data-act="retry">Try again</button></div>`;
+}
+function render() {
+  tip.hidden = true;
+  const m = document.getElementById('main');
+  if (S.pstate !== 'data') m.innerHTML = stateView();
+  else if (S.tab === 'overview') m.innerHTML = overview();
+  else m.innerHTML = { a: variantA, b: variantB, c: variantC }[S.v]();
+  const i = VARIANTS.findIndex(v => v[0] === S.v);
+  document.getElementById('vlabel').textContent = `${S.v.toUpperCase()} · ${VARIANTS[i][1]}`;
+  document.getElementById('pstate').value = S.pstate;
+}
+function toast(msg) {
+  const t = document.createElement('div'); t.className = 'toast'; t.innerHTML = `<span class="tic">✓</span><span>${msg}</span>`;
+  document.getElementById('toasts').appendChild(t); setTimeout(() => t.remove(), 4200);
+}
+function dialog(h, body, okLabel, ok) {
+  const d = document.getElementById('modal');
+  d.innerHTML = `<div class="backdrop proto-fixed"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dh"><div class="dialog-h" id="dh">${h}</div><div class="dialog-b">${body}</div><div class="dialog-f"><button class="btn" type="button" id="d-cancel">Cancel</button><button class="btn btn-primary" type="button" id="d-ok">${okLabel}</button></div></div></div>`;
+  d.querySelector('#d-cancel').onclick = () => d.innerHTML = '';
+  d.querySelector('#d-ok').onclick = () => { ok(d); d.innerHTML = ''; };
+  d.querySelector('#d-ok').focus();
+}
+function act(a) {
+  const c = counts();
+  if (a === 'regrade') dialog(`Regrade the ${c.outdated} outdated`, `<p>Grades ${c.outdated} counting submissions again on build ${CURRENT}. Until each finishes, its row shows <span class="badge b-info">⟳ Regrading</span> with no score, for staff and for the student.</p>
+      <fieldset class="stack g-2" style="border:0;padding:0;margin:0"><legend class="small strong" style="margin-bottom:6px">Tell students</legend>${['Never', 'If their results changed', 'Always'].map((l, i) => `<label class="check small"><input type="radio" name="tell" id="tell-${i}" ${i === 1 ? 'checked' : ''}>${l}</label>`).join('')}</fieldset>`,
+    `Regrade ${c.outdated}`, () => { let q = 1; ROWS.filter(isOutdated).forEach(r => { r.sub.status = 'regrading'; r.sub.phase = 'queued'; r.sub.queue = 10 + q++; }); toast(`Queued ${c.outdated} regrades on build ${CURRENT}.`); render(); });
+  if (a === 'export') {
+    const go = () => toast(`Saved linked-list-results-2026-10-21.csv (${included().filter(r => r.sub).length} rows).`);
+    if (c.busy) dialog('Some scores will be empty', `<p>${c.busy} students are being graded or regraded; their scores will be empty in the export, with status “grading”.</p>`, 'Export anyway', go); else go();
+  }
+  if (a === 'download') dialog(`Download ${c.sub} submissions`, `<p>Saves <span class="mono">linked-list-submissions-2026-10-21.zip</span> (about 3.8 MB): a folder per student, named by email, with their files and, where graded, <span class="mono">.pedagog/results.yaml</span>.</p><p class="small">Covers ${S.dropped || S.staff ? 'the active students plus ' + [S.dropped && 'dropped students', S.staff && 'staff submissions'].filter(Boolean).join(' and ') : 'active students only'}; the search and filters don’t narrow it.</p>`, 'Download', () => toast('Saved linked-list-submissions-2026-10-21.zip.'));
+  if (a === 'vis') { S.vis = !S.vis; S.flt = S.sp = false; render(); }
+  if (a === 'flt') { S.flt = !S.flt; S.vis = S.sp = false; render(); }
+  if (a === 'sp') { S.sp = !S.sp; S.vis = S.flt = S.so = false; render(); }
+  if (a === 'so') { S.so = !S.so; S.vis = S.flt = S.sp = false; render(); }
+  if (a === 'fdir') { S.fdesc = !S.fdesc; S.so = false; render(); }
+  if (a === 'flat' || a === 'grouped') { S.flat = a === 'flat'; render(); }
+  if (a === 'clearonly') { S.only = { late: false, activated: false, sent: false }; render(); }
+  if (a === 'more') { S.more++; render(); }
+  if (a === 'retry') { S.pstate = 'data'; render(); }
+}
+document.addEventListener('click', e => {
+  const g = e.target.closest('[data-grp]'); if (g && !e.target.closest('[data-act]')) { e.preventDefault(); S.open[g.dataset.grp] = !S.open[g.dataset.grp]; return render(); }
+  if ((S.vis || S.flt || S.sp || S.so) && !e.target.closest('.pop-wrap')) { S.vis = S.flt = S.sp = S.so = false; render(); }
+  const fs = e.target.closest('[data-fsort]'); if (fs) { if (S.fsort !== fs.dataset.fsort) S.fdesc = false; S.fsort = fs.dataset.fsort; S.so = false; return render(); }
+  const sc = e.target.closest('[data-score]'); if (sc) { S.score = +sc.dataset.score; S.sp = false; return render(); }
+  const t = e.target.closest('[data-sort],[data-page],[data-filter],[data-stage],[data-tab],[data-goto],[data-act],[data-more],[data-submitfor],[data-dl],[data-sel],[data-open]'); if (!t) return;
+  e.preventDefault();
+  if (t.dataset.sort) { const k = t.dataset.sort, on = S.sort.k === k; S.sort = { k, d: on ? -S.sort.d : (k[0] === 's' || k === 'score' || k === 'when' ? -1 : 1) }; S.page = 0; }
+  else if (t.dataset.page) S.page += +t.dataset.page;
+  else if (t.dataset.filter) { S.filter = S.filter === t.dataset.filter && S.v === 'b' ? 'all' : t.dataset.filter; S.page = 0; }
+  else if (t.dataset.stage) { S.stage = +t.dataset.stage; if (S.sort.k[0] === 's' && S.sort.k.length === 2) S.sort.k = 'score'; }
+  else if (t.dataset.tab) S.tab = t.dataset.tab;
+  else if (t.dataset.goto) { S.tab = 'results'; S.filter = t.dataset.goto; S.page = 0; if (S.v === 'c') setTimeout(() => document.getElementById('g-look')?.scrollIntoView(), 0); }
+  else if (t.dataset.act) return act(t.dataset.act);
+  else if (t.dataset.more) S.lim[t.dataset.more] = (S.lim[t.dataset.more] || 1) + 1;
+  else if (t.dataset.sel) S.sel = S.narrow && S.sel === +t.dataset.sel ? null : +t.dataset.sel;
+  else if (t.dataset.dl) { const r = ROWS.find(x => x.id === +t.dataset.dl); return toast(`Prototype: would save linked-list-${r.email.split('@')[0]}-${r.sub.when.toISOString().slice(0, 16).replace(/[T:]/g, m => m === 'T' ? '-' : '')}.zip.`); }
+  else if (t.dataset.submitfor) { const r = ROWS.find(x => x.id === +t.dataset.submitfor); return toast(`Prototype: opens ${esc(r.given)}’s results page at the “Submit for ${esc(r.given)}” card.`); }
+  else if (t.dataset.open) { const r = ROWS.find(x => x.id === +t.dataset.open); return toast(`Prototype: opens ${esc(r.given)}’s results page (the student-page ticket).`); }
+  render();
+});
+document.addEventListener('input', e => {
+  if (e.target.id === 'q') { S.q = e.target.value; S.page = 0; const pos = e.target.selectionStart; render(); const q = document.getElementById('q'); q.focus(); q.setSelectionRange(pos, pos); }
+});
+document.addEventListener('change', e => {
+  if (e.target.id === 'tg-dropped') S.dropped = e.target.checked;
+  else if (e.target.id === 'tg-staff') S.staff = e.target.checked;
+  else if (e.target.id === 'pstate') S.pstate = e.target.value;
+  else if (e.target.id.startsWith('only-')) { S.only[e.target.id.slice(5)] = e.target.checked; S.page = 0; return render(); }
+  else if (e.target.id === 'score-pick') { S.score = +e.target.value; return render(); }
+  else return;
+  S.page = 0; render();
+});
+function go(step) { const i = VARIANTS.findIndex(v => v[0] === S.v); S.v = VARIANTS[(i + step + VARIANTS.length) % VARIANTS.length][0]; S.page = 0; if (S.v !== 'b' && S.filter === 'none') S.filter = 'all'; location.hash = S.v; render(); }
+document.getElementById('prev').onclick = () => go(-1);
+document.getElementById('next').onclick = () => go(1);
+document.addEventListener('keydown', e => { if (e.target.closest('input,textarea,select,[contenteditable]')) return; if (e.key === 'ArrowLeft') go(-1); if (e.key === 'ArrowRight') go(1); if (e.key === 'Escape') document.getElementById('modal').innerHTML = ''; });
+const mq = window.matchMedia('(max-width: 900px)'); S.narrow = mq.matches; mq.addEventListener('change', e => { S.narrow = e.matches; render(); });
+const tip = document.createElement('div'); tip.className = 'tooltip proto-tip'; tip.setAttribute('role', 'tooltip'); tip.hidden = true; document.body.appendChild(tip);
+function showTip(el) { tip.textContent = el.dataset.tip; tip.hidden = false; const b = el.getBoundingClientRect(), w = tip.offsetWidth; tip.style.left = Math.max(8, Math.min(innerWidth - w - 8, b.left + b.width / 2 - w / 2)) + 'px'; tip.style.top = (b.top - tip.offsetHeight - 6 < 8 ? b.bottom + 6 : b.top - tip.offsetHeight - 6) + 'px'; }
+document.addEventListener('mouseover', e => { const el = e.target.closest('[data-tip]'); if (el) showTip(el); else tip.hidden = true; });
+document.addEventListener('focusin', e => { const el = e.target.closest('[data-tip]'); if (el) showTip(el); else tip.hidden = true; });
+document.addEventListener('scroll', () => { tip.hidden = true; }, true);
+function fromHash() { const h = location.hash.slice(1); if (VARIANTS.some(v => v[0] === h)) S.v = h; render(); }
+window.addEventListener('hashchange', fromHash);
+fromHash();
+</script>
