@@ -57,6 +57,9 @@ pub enum Command {
     /// Results: release them to students (or take a release back).
     #[command(subcommand)]
     Results(ResultsCmd),
+    /// Grade submissions again on the assignment's current build (course
+    /// staff): one student's, or every result that's outdated.
+    Regrade(RegradeArgs),
 }
 
 #[derive(clap::Args)]
@@ -536,4 +539,33 @@ pub enum Format {
     Containerfile,
     /// Human-readable tree of phases, layers, steps, and runtime.
     Describe,
+}
+
+#[derive(clap::Args)]
+#[command(group(ArgGroup::new("which").required(true).args(["for_", "submission", "outdated"])))]
+pub struct RegradeArgs {
+    /// The assignment's id.
+    pub assignment: String,
+    /// A student's counting submission, by email.
+    #[arg(long = "for", value_name = "EMAIL")]
+    pub for_: Option<String>,
+    /// A specific submission, by id (from `hammer submissions`).
+    #[arg(long)]
+    pub submission: Option<i64>,
+    /// Every counting submission graded on another build than the current one.
+    #[arg(long, conflicts_with_all = ["for_", "submission"])]
+    pub outdated: bool,
+    /// When students are told about their new results.
+    #[arg(
+        long,
+        default_value = "changed",
+        value_parser = clap::builder::PossibleValuesParser::new(["never", "changed", "always"])
+            .try_map(|s| s.parse::<Notify>()),
+    )]
+    pub tell: Notify,
+    /// With --for: wait for the regrade and print the score before and after.
+    #[arg(long, requires = "for_")]
+    pub wait: bool,
+    #[arg(short = 'c', long)]
+    pub course: Option<String>,
 }

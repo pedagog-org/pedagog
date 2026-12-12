@@ -537,12 +537,21 @@ pub fn results_list(v: &serde_json::Value) -> Vec<String> {
             .collect::<Vec<_>>(),
     ];
     for r in v["rows"].as_array().into_iter().flatten() {
+        let Some(submission) = r["submission"].as_i64() else {
+            rows.push(vec![
+                str_of(r, "name"),
+                str_of(r, "email"),
+                "-".to_owned(),
+                "-".to_owned(),
+                "not submitted".to_owned(),
+            ]);
+            continue;
+        };
         let mut row = vec![
             str_of(r, "name"),
             str_of(r, "email"),
             format!(
-                "#{}{}",
-                r["submission"],
+                "#{submission}{}",
                 if r["activated_by"].is_null() {
                     ""
                 } else {
@@ -551,6 +560,16 @@ pub fn results_list(v: &serde_json::Value) -> Vec<String> {
             ),
             r["late"].as_str().unwrap_or("-").to_owned(),
         ];
+        if r["regrading"].as_bool() == Some(true) {
+            row.push(format!(
+                "regrading ({})",
+                r["status"].as_str().unwrap_or("queued")
+            ));
+            rows.push(row);
+            continue;
+        }
+        let outdated = (r["outdated"].as_bool() == Some(true))
+            .then(|| format!("outdated (build {})", r["build"]));
         match r["stages"].as_array() {
             Some(stages) => {
                 row.extend(stages.iter().map(stage_cell));
@@ -563,6 +582,7 @@ pub fn results_list(v: &serde_json::Value) -> Vec<String> {
                 None => "no run".to_owned(),
             }),
         }
+        row.extend(outdated);
         rows.push(row);
     }
     let mut lines = table(&rows);
@@ -570,7 +590,87 @@ pub fn results_list(v: &serde_json::Value) -> Vec<String> {
         "{} of {} students submitted   * what each student sees now",
         v["submitted"], v["students"]
     ));
+    if let Some(n) = v["outdated"].as_i64().filter(|n| *n > 0) {
+        lines.push(format!(
+            "{} outdated (graded on another build than {}); hammer regrade ASSIGNMENT --outdated",
+            results_of(n),
+            v["current_build"]
+        ));
+    }
     lines
+}
+
+/// "1 student's results", "12 students' results".
+pub fn results_of(n: i64) -> String {
+    if n == 1 {
+        "1 student's results".to_owned()
+    } else {
+        format!("{n} students' results")
+    }
+}
+
+/// When students are told, as a phrase.
+fn told(tell: &str) -> &'static str {
+    match tell {
+        "never" => "students won't be told",
+        "always" => "students will be told",
+        _ => "students are told if their results change",
+    }
+}
+
+/// `regrade --outdated`.
+pub fn regrades_queued(reply: &serde_json::Value, tell: &str) -> String {
+    match reply["runs"].as_i64() {
+        Some(0) => "nothing is outdated".to_owned(),
+        Some(n) => format!(
+            "queued {} on build {} ({})",
+            if n == 1 {
+                "1 regrade".to_owned()
+            } else {
+                format!("{n} regrades")
+            },
+            reply["build"],
+            told(tell)
+        ),
+        None => "queued".to_owned(),
+    }
+}
+
+/// `regrade --for/--submission`.
+pub fn regrade_queued(submission: i64, reply: &serde_json::Value, tell: &str) -> String {
+    let replaced = if reply["replaced"].is_null() {
+        ""
+    } else {
+        ", in place of its queued run"
+    };
+    format!(
+        "queued a regrade of #{submission} on build {}{replaced} ({})",
+        reply["build"],
+        told(tell)
+    )
+}
+
+/// A run's score over every test, "35/60".
+pub fn everything(run: &serde_json::Value) -> Option<String> {
+    let all = run["stages"].as_array()?.last()?;
+    Some(format!("{}/{}", num(&all["score"]), num(&all["total"])))
+}
+
+/// `regrade --wait`: how it ended.
+pub fn regraded(before: Option<&str>, v: &serde_json::Value) -> String {
+    let run = &v["run"];
+    if run["status"] == "error" {
+        return format!("couldn't be graded ({})", str_of(run, "error_kind"));
+    }
+    let after = v["stages"]
+        .as_array()
+        .and_then(|s| s.last())
+        .map(|all| format!("{}/{}", num(&all["score"]), num(&all["total"])))
+        .unwrap_or_else(|| "?".to_owned());
+    match before {
+        Some(b) => format!("{b} → {after} (build {})", run["build"]),
+        None => format!("{after} (build {})", run["build"]),
+    }
 }
 
 fn steps_lines(steps: &serde_json::Value, indent: &str) -> Vec<String> {
@@ -666,6 +766,35 @@ pub fn results_staff(v: &serde_json::Value) -> Vec<String> {
         ));
     }
     let run = &v["run"];
+    if run["regrade"].as_bool() == Some(true)
+        && matches!(run["status"].as_str(), Some("queued" | "grading"))
+    {
+        lines.push(format!(
+            "regrading on build {} ({}); no score until it finishes",
+            run["build"],
+            str_of(run, "status")
+        ));
+        if let Some(e) = v["earlier"].as_object() {
+            let e = serde_json::Value::Object(e.clone());
+            lines.push(format!(
+                "earlier results: {} (build {}{})",
+                everything(&e).unwrap_or_else(|| str_of(&e, "status")),
+                e["build"],
+                if e["outdated"].as_bool() == Some(true) {
+                    ", outdated"
+                } else {
+                    ""
+                }
+            ));
+        }
+        return lines;
+    }
+    if run["outdated"].as_bool() == Some(true) {
+        lines.push(format!(
+            "outdated: graded on build {}, current is {} (it still counts until regraded)",
+            run["build"], v["current_build"]
+        ));
+    }
     if run["status"] == "error" {
         lines.push(format!(
             "couldn't be graded ({})",
@@ -1161,6 +1290,59 @@ mod tests {
         part_lines(&deepest, 1, "  ", &[], &mut staff);
         assert_eq!(staff[0], "    Part B  1/2");
         assert!(staff[4].starts_with("          [Part B › "), "{}", staff[4]);
+    }
+
+    #[test]
+    fn outdated_regrading_and_missing_rows_say_so() {
+        let st = |score: f64, total: f64| json!({"score": score, "total": total, "passed": 1, "tests": 2, "student_sees": false});
+        let list = json!({"rows": [
+            {"name": "Ann", "email": "ann@ufl.edu", "submission": 7, "activated_by": null, "late": null,
+             "status": "graded", "regrading": false, "outdated": true, "build": 12,
+             "stages": [st(1.0, 2.0), st(1.0, 2.0), st(1.0, 2.0), st(1.0, 2.0)]},
+            {"name": "Ben", "email": "ben@ufl.edu", "submission": 8, "activated_by": null, "late": null,
+             "status": "queued", "regrading": true, "outdated": false, "build": 14, "stages": null},
+            {"name": "Cy", "email": "cy@ufl.edu", "submission": null, "activated_by": null, "late": null,
+             "status": null, "regrading": false, "outdated": false, "build": null, "stages": null}
+        ], "submitted": 2, "students": 3, "outdated": 1, "current_build": 14});
+        let lines = results_list(&list);
+        assert!(lines[1].ends_with("outdated (build 12)"), "{}", lines[1]);
+        assert!(lines[2].ends_with("regrading (queued)"), "{}", lines[2]);
+        assert!(lines[3].ends_with("not submitted"), "{}", lines[3]);
+        assert_eq!(
+            lines[5],
+            "1 student's results outdated (graded on another build than 14); hammer regrade ASSIGNMENT --outdated"
+        );
+
+        assert_eq!(
+            regrades_queued(&json!({"runs": 38, "build": 14}), "changed"),
+            "queued 38 regrades on build 14 (students are told if their results change)"
+        );
+        assert_eq!(
+            regrades_queued(&json!({"runs": 0, "build": 14}), "never"),
+            "nothing is outdated"
+        );
+        assert_eq!(
+            regrade_queued(
+                4812,
+                &json!({"run": 9, "replaced": 5, "build": 14}),
+                "never"
+            ),
+            "queued a regrade of #4812 on build 14, in place of its queued run (students won't be told)"
+        );
+        let done = json!({"run": {"status": "graded", "build": 14},
+            "stages": [st(1.0, 2.0), st(1.0, 2.0), st(1.0, 2.0), st(38.0, 60.0)]});
+        assert_eq!(regraded(Some("35/60"), &done), "35/60 → 38/60 (build 14)");
+        let staff = json!({"email": "ann@ufl.edu", "name": "Ann", "submission": 7, "counts": true,
+            "late": null, "current_build": 14,
+            "run": {"status": "queued", "regrade": true, "build": 14},
+            "earlier": {"status": "graded", "build": 12, "outdated": true,
+                        "stages": [st(1.0, 2.0), st(1.0, 2.0), st(1.0, 2.0), st(35.0, 60.0)]}});
+        let lines = results_staff(&staff);
+        assert_eq!(
+            lines[1],
+            "regrading on build 14 (queued); no score until it finishes"
+        );
+        assert_eq!(lines[2], "earlier results: 35/60 (build 12, outdated)");
     }
 
     #[test]
