@@ -95,14 +95,16 @@ which design-only features come with it, and the order of the work.
   5 minutes); results, submissions and dates show the cached copy at once and
   refetch in the background; live statuses come from events.
 - **Results table:** every student who submitted in one request; sort, search and
-  toggles in the browser; only visible rows rendered (windowing).
+  toggles in the browser; shown 50 at a time per category, not windowed (see
+  `2026-12-12-web-results.md`).
 - **Time zones:** each course has a time zone (`PEDAGOG_DEFAULT_TIME_ZONE` by default,
   set at creation, editable in Settings). Dates are entered and shown in it with the
   zone named, plus the viewer's local time on hover when it differs. The UI uses the
   browser's `Intl` (js-sys/web-sys as direct dependencies; no tz data in the WASM);
   the api uses `jiff` (new dependency) with the system's tzdata for emails and
   sentences.
-- **Budget:** first load (wasm, js, css, Plex) at most 400 KB gzipped, checked in CI;
+- **Budget:** first load (wasm, js, css, Plex) at most 400 KB gzipped, checked in CI
+  (since raised: 520 KB, then 650 KB as a CI warning in `2026-12-12-web-results.md`);
   release profile for the web crate: opt-level z, LTO, wasm-opt -Oz, panic=abort.
 - **Support:** the last two versions of Chrome, Edge, Firefox and Safari (desktop and
   mobile); English only, copy kept per screen; locale-aware number and date formatting.
@@ -200,6 +202,7 @@ until the next release).
 4. **Staff assignment:** overview (summary cards), upload (the api accepts multipart
    and packs it), build page (who, when, durations, full log), make current.
 5. **Results:** the table and a student's results, activate, submit for a student.
+   Planned in `2026-12-12-web-results.md` (seven PRs).
 6. **Members and names:** the names migration and split, edit names, "Your name…",
    import preview counts.
 7. **Dates:** no-deadline overrides, per-student dates (form and CSV), effective dates
