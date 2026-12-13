@@ -808,13 +808,14 @@ fn web_budget() -> Result<()> {
         total += size;
     }
     // Main's size: from `WEB_SIZE_BASELINE` (CI), else this checkout's last run.
-    let baseline_file = std::env::var("WEB_SIZE_BASELINE")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| root().join(WEB_SIZE));
+    let (baseline_file, than) = match std::env::var("WEB_SIZE_BASELINE") {
+        Ok(f) => (std::path::PathBuf::from(f), "main"),
+        Err(_) => (root().join(WEB_SIZE), "the last run"),
+    };
     let baseline = std::fs::read_to_string(&baseline_file)
         .ok()
         .and_then(|s| s.trim().parse().ok());
-    let said = size_report(total, WEB_BUDGET, baseline);
+    let said = size_report(total, WEB_BUDGET, baseline.map(|b| (b, than)));
     println!("{}", said.line);
     std::fs::write(root().join(WEB_SIZE), total.to_string()).map_err(|e| e.to_string())?;
     if let Ok(summary) = std::env::var("GITHUB_STEP_SUMMARY") {
@@ -846,13 +847,13 @@ struct SizeReport {
     over: bool,
 }
 
-/// The first load against its budget, and its change from `baseline`.
-fn size_report(total: u64, budget: u64, baseline: Option<u64>) -> SizeReport {
+/// The first load against its budget, and its change from `baseline` (a size and what it was).
+fn size_report(total: u64, budget: u64, baseline: Option<(u64, &str)>) -> SizeReport {
     let kb = |b: u64| b as f64 / 1024.0;
     let change = match baseline {
-        Some(b) if b == total => ", unchanged from main".to_owned(),
-        Some(b) => format!(
-            ", {}{:.1} KB from main",
+        Some((b, than)) if b == total => format!(", unchanged from {than}"),
+        Some((b, than)) => format!(
+            ", {}{:.1} KB from {than}",
             if total > b { "+" } else { "−" },
             kb(total.abs_diff(b))
         ),
@@ -1017,21 +1018,21 @@ mod tests {
 
     #[test]
     fn the_size_report_says_the_change_and_warns_over_budget() {
-        let r = size_report(600 * 1024, 650 * 1024, Some(500 * 1024));
+        let r = size_report(600 * 1024, 650 * 1024, Some((500 * 1024, "main")));
         assert_eq!(
             r.line,
             "600.0 KB first load (budget 650 KB), +100.0 KB from main"
         );
         assert!(!r.over);
-        let r = size_report(700 * 1024, 650 * 1024, Some(700 * 1024));
+        let r = size_report(700 * 1024, 650 * 1024, Some((700 * 1024, "main")));
         assert_eq!(
             r.line,
             "700.0 KB first load (budget 650 KB), unchanged from main"
         );
         assert!(r.over);
         assert_eq!(
-            size_report(512, 650 * 1024, Some(1024)).line,
-            "0.5 KB first load (budget 650 KB), −0.5 KB from main"
+            size_report(512, 650 * 1024, Some((1024, "the last run"))).line,
+            "0.5 KB first load (budget 650 KB), −0.5 KB from the last run"
         );
         assert!(!size_report(1, 2, None).line.contains("main"));
     }
