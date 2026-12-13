@@ -789,3 +789,52 @@ pub struct PreferredName {
     #[serde(default)]
     pub preferred: Option<String>,
 }
+
+/// A roster row an import skipped, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedRow {
+    pub line: usize,
+    pub why: String,
+}
+
+/// `POST …/members/import?dry_run=true`: what an import would do.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportPreview {
+    pub listed: usize,
+    #[serde(default)]
+    pub would_add: usize,
+    #[serde(default)]
+    pub would_restore: usize,
+    #[serde(default)]
+    pub already: usize,
+    /// Staff in the file: left alone.
+    #[serde(default)]
+    pub staff: Vec<String>,
+    /// With `sync`: students not in the file.
+    pub would_drop: Vec<String>,
+    pub skipped: Vec<SkippedRow>,
+}
+
+/// `POST …/members/import`: what an import did.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Imported {
+    pub added: usize,
+    pub restored: usize,
+    pub already: usize,
+    pub staff: Vec<String>,
+    pub dropped: Vec<String>,
+    pub skipped: Vec<SkippedRow>,
+    /// Active students now.
+    pub students: usize,
+}
+
+/// `PUT …/members/{email}`: what adding someone did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberChange {
+    pub email: String,
+    pub role: String,
+    /// `added`, `restored`, `changed` or `unchanged`.
+    pub change: String,
+    /// With `changed`: the role before.
+    pub from: Option<String>,
+}

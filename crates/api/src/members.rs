@@ -14,7 +14,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use pedagog_store::db::accounts::{self as db, Actor, Enrolled, Joined, Refused};
 use pedagog_store::{CourseRole, JoinSource, Membership};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::auth::CurrentUser;
 use crate::courses::{Need, require};
@@ -252,11 +252,7 @@ pub struct ImportQuery {
     dry_run: bool,
 }
 
-#[derive(Serialize)]
-struct Skipped {
-    line: usize,
-    why: String,
-}
+use pedagog_core::api::{ImportPreview, Imported, SkippedRow as Skipped};
 
 /// The body is the CSV itself (simple or Canvas). Enrolls students; staff
 /// in the file keep their role, and a sync never drops them.
@@ -294,13 +290,28 @@ pub async fn import(
     };
     let missing_emails: Vec<&str> = missing.iter().map(|m| m.user.email.as_str()).collect();
     if q.dry_run {
-        return Ok(Json(serde_json::json!({
-            "dry_run": true,
-            "listed": parsed.entries.len(),
-            "would_drop": missing_emails,
-            "skipped": skipped,
-        }))
-        .into_response());
+        let everyone: std::collections::HashMap<String, Membership> =
+            db::members(&state.pool, &course, None, true)
+                .await
+                .map_err(|e| internal("reading the roster", e))?
+                .into_iter()
+                .map(|m| (m.user.email.clone(), m))
+                .collect();
+        let mut preview = ImportPreview {
+            listed: parsed.entries.len(),
+            would_drop: missing_emails.iter().map(|e| (*e).to_owned()).collect(),
+            skipped,
+            ..Default::default()
+        };
+        for entry in &parsed.entries {
+            match everyone.get(&entry.email) {
+                None => preview.would_add += 1,
+                Some(m) if m.role != CourseRole::Student => preview.staff.push(entry.email.clone()),
+                Some(m) if m.dropped_at.is_some() => preview.would_restore += 1,
+                Some(_) => preview.already += 1,
+            }
+        }
+        return Ok(Json(preview).into_response());
     }
 
     let (mut added, mut restored, mut already, mut staff) = (0, 0, 0, Vec::new());
@@ -336,15 +347,15 @@ pub async fn import(
         by = current.user.id, %course, added, restored, already,
         dropped = ids.len(), skipped = skipped.len(), "roster imported"
     );
-    Ok(Json(serde_json::json!({
-        "added": added,
-        "restored": restored,
-        "already": already,
-        "staff": staff,
-        "dropped": missing_emails,
-        "skipped": skipped,
-        "students": now,
-    }))
+    Ok(Json(Imported {
+        added,
+        restored,
+        already,
+        staff,
+        dropped: missing_emails.iter().map(|e| (*e).to_owned()).collect(),
+        skipped,
+        students: now,
+    })
     .into_response())
 }
 
@@ -655,6 +666,23 @@ mod tests {
         let csv = "email\nalice@ufl.edu\ncarol@ufl.edu\n";
         let dry = json(import("?sync=true&dry_run=true", csv).await).await;
         assert_eq!(dry["would_drop"], serde_json::json!(["bob@ufl.edu"]));
+        let preview = json(
+            import(
+                "?dry_run=true",
+                "email\nalice@ufl.edu\ncarol@ufl.edu\nprof@ufl.edu\n",
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            (
+                preview["would_add"].as_u64(),
+                preview["already"].as_u64(),
+                preview["staff"].clone()
+            ),
+            (Some(1), Some(1), serde_json::json!(["prof@ufl.edu"])),
+            "the preview counts what an import would do"
+        );
         let still = json(
             get(
                 &format!("{url}/courses/cop3502-f26/members?role=student"),
