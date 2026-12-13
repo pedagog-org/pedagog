@@ -245,46 +245,48 @@ fn Table(
     };
     let limit =
         move |key: Option<Category>| shown_per.with(|m| m.get(&key).copied().unwrap_or(1)) * PAGE;
-    let list = move |cat: Category,
-                     label: String,
-                     icon: &'static str,
-                     sub: bool,
-                     extra: Option<AnyView>| {
-        let these = move || {
-            arranged.with(|a| {
-                a.iter()
-                    .filter(|r| Category::of(r) == cat)
-                    .cloned()
-                    .collect::<Vec<_>>()
-            })
-        };
+    let outdated_n = page.outdated;
+    let current = page.current_build;
+    let regrade = move || {
         view! {
-            <section class=if sub { "subsec" } else { "grp" }>
-                <div class=if sub { "ghead sub" } else { "ghead" }>
-                    <button type="button" class="gtoggle" aria-expanded=move || open.with(|o| o.contains(&cat)).to_string()
-                        on:click=move |_| open.update(|o| { if !o.remove(&cat) { o.insert(cat); } })>
-                        <Icon name="chev"/><Icon name=icon/><span>{label}</span><span class="count num">{move || arranged.with(|a| a.iter().filter(|r| Category::of(r) == cat).count())}</span>
-                    </button>
-                    {extra}
-                </div>
-                {move || open.with(|o| o.contains(&cat)).then(|| {
-                    let all = these();
-                    let left = all.len().saturating_sub(limit(Some(cat)));
-                    view! {
-                        <div class="gbody">
-                            {if all.is_empty() { view! { <p class="small muted pad">"None."</p> }.into_any() } else {
-                                all.into_iter().take(limit(Some(cat))).map(|r| view! { <Row r=r ctx=ctx/> }).collect_view().into_any()
-                            }}
-                            {(left > 0).then(|| more(Some(cat), left))}
-                        </div>
-                    }
-                })}
-            </section>
+            <button class="btn btn-sm btn-ghost icon-btn mini" type="button"
+                data-tip=match current { Some(b) => format!("Regrade the {outdated_n} outdated on build {b}"), None => format!("Regrade the {outdated_n} outdated") }
+                aria-label=format!("Regrade the {outdated_n} outdated") on:click=move |_| popup.set(Some(Popup::RegradeOutdated))>
+                <Icon name="refresh"/>
+            </button>
+        }
+    };
+    let count =
+        move |cat: Category| arranged.with(|a| a.iter().filter(|r| Category::of(r) == cat).count());
+    // A group with no rows (after the search and filters) isn't shown.
+    let list = move |cat: Category, label: &'static str, icon: &'static str, sub: bool| {
+        move || {
+            (count(cat) > 0).then(|| {
+            let all = arranged.with(|a| a.iter().filter(|r| Category::of(r) == cat).cloned().collect::<Vec<_>>());
+            view! {
+                <section class=if sub { "subsec" } else { "grp" }>
+                    <div class=if sub { "ghead sub" } else { "ghead" }>
+                        <button type="button" class="gtoggle" aria-expanded=move || open.with(|o| o.contains(&cat)).to_string()
+                            on:click=move |_| open.update(|o| { if !o.remove(&cat) { o.insert(cat); } })>
+                            <Icon name="chev"/><Icon name=icon/><span>{label}</span><span class="count num">{all.len()}</span>
+                        </button>
+                        {(cat == Category::Outdated && outdated_n > 0).then(regrade)}
+                    </div>
+                    {move || open.with(|o| o.contains(&cat)).then(|| {
+                        let left = all.len().saturating_sub(limit(Some(cat)));
+                        view! {
+                            <div class="gbody">
+                                {all.iter().take(limit(Some(cat))).cloned().map(|r| view! { <Row r=r ctx=ctx/> }).collect_view()}
+                                {(left > 0).then(|| more(Some(cat), left))}
+                            </div>
+                        }
+                    })}
+                </section>
+            }
+        })
         }
     };
 
-    let outdated_n = page.outdated;
-    let current = page.current_build;
     let selected_row = move || {
         ctx.selected
             .get()
@@ -429,28 +431,26 @@ fn Table(
                         }}
                     }.into_any()
                 } else {
+                    let look = move || arranged.with(|a| a.iter().filter(|r| Category::of(r).needs_a_look()).count());
                     view! {
-                        <section class="grp">
-                            <div class="ghead look">
-                                <button type="button" class="gtoggle" aria-expanded=move || look_open.get().to_string() on:click=move |_| look_open.update(|o| *o = !*o)>
-                                    <Icon name="chev"/><Icon name="alert"/><span>"Needs a look"</span>
-                                    <span class="count num">{move || arranged.with(|a| a.iter().filter(|r| Category::of(r).needs_a_look()).count())}</span>
-                                </button>
-                            </div>
-                            {move || look_open.get().then(|| view! {
-                                {list(Category::Failed, "Couldn’t be graded".into(), "x", true, None)}
-                                {list(Category::Outdated, "Outdated".into(), "history", true, (outdated_n > 0).then(|| view! {
-                                    <button class="btn btn-sm btn-ghost icon-btn mini" type="button"
-                                        data-tip=match current { Some(b) => format!("Regrade the {outdated_n} outdated on build {b}"), None => format!("Regrade the {outdated_n} outdated") }
-                                        aria-label=format!("Regrade the {outdated_n} outdated") on:click=move |_| popup.set(Some(Popup::RegradeOutdated))>
-                                        <Icon name="refresh"/>
+                        {move || arranged.with(Vec::is_empty).then(|| view! { <p class="small muted pad">"No students match."</p> })}
+                        {move || (look() > 0).then(|| view! {
+                            <section class="grp">
+                                <div class="ghead look">
+                                    <button type="button" class="gtoggle" aria-expanded=move || look_open.get().to_string() on:click=move |_| look_open.update(|o| *o = !*o)>
+                                        <Icon name="chev"/><Icon name="alert"/><span>"Needs a look"</span>
+                                        <span class="count num">{look}</span>
                                     </button>
-                                }.into_any()))}
-                                {list(Category::Grading, "Being graded".into(), "clock", true, None)}
-                            })}
-                        </section>
-                        {list(Category::Graded, "Graded".into(), "check", false, None)}
-                        {list(Category::NotSubmitted, "Not submitted".into(), "inbox", false, None)}
+                                </div>
+                                {move || look_open.get().then(|| view! {
+                                    {list(Category::Failed, "Couldn’t be graded", "x", true)}
+                                    {list(Category::Outdated, "Outdated", "history", true)}
+                                    {list(Category::Grading, "Being graded", "clock", true)}
+                                })}
+                            </section>
+                        })}
+                        {list(Category::Graded, "Graded", "check", false)}
+                        {list(Category::NotSubmitted, "Not submitted", "inbox", false)}
                     }.into_any()
                 }}
             </div>
@@ -712,6 +712,24 @@ mod browser {
         settle(10).await;
         assert_eq!(all(&page, ".titem").len(), 6);
         assert_eq!(text(&page, ".flat-h"), "6 students");
+    }
+
+    #[wasm_bindgen_test]
+    async fn empty_groups_are_not_shown() {
+        let (page, _) = table();
+        click(&page, "button[aria-label=Filter]");
+        settle(10).await;
+        click(&page, ".pop-menu input[type=checkbox]");
+        settle(10).await;
+        let heads: Vec<String> = all(&page, ".gtoggle")
+            .iter()
+            .filter_map(|e| e.text_content())
+            .collect();
+        assert_eq!(heads, ["Graded1"], "only the late student's group");
+        search(&page, "nobody here");
+        settle(10).await;
+        assert!(all(&page, ".gtoggle").is_empty());
+        assert_eq!(text(&page, ".tri-list"), "No students match.");
     }
 
     #[wasm_bindgen_test]
