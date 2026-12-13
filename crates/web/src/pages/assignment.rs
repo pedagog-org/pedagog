@@ -1037,6 +1037,7 @@ mod browser {
                         unpacked: None,
                         stripped: Some("hw3".into()),
                         size_bytes: 8_300,
+                        skipped: vec![],
                     },
                 },
                 for_: "ana@ufl.edu".into(),
