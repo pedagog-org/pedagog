@@ -641,3 +641,108 @@ pub struct HistoryEntry {
     pub submission: Option<i64>,
     pub details: serde_json::Value,
 }
+
+/// Whether a part of a test reaches the student now, and why.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PartShown {
+    pub value: crate::results::Visibility,
+    pub shown: bool,
+    pub why: String,
+}
+
+/// Each part of a test's visibility, for staff.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StaffVisibility {
+    pub score: PartShown,
+    pub feedback: PartShown,
+    pub stdout: PartShown,
+    pub error: PartShown,
+}
+
+/// A test as staff see it: everything, with what reaches the student.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StaffTest {
+    pub name: String,
+    pub node: String,
+    pub id: Option<String>,
+    pub status: crate::results::Status,
+    pub score: f64,
+    pub max: f64,
+    pub visibility: StaffVisibility,
+    #[serde(default)]
+    pub items: Vec<crate::results::RubricItem>,
+    #[serde(default)]
+    pub feedback: String,
+    #[serde(default)]
+    pub stdout: String,
+    /// The framework's own report.
+    #[serde(default)]
+    pub error: String,
+    /// How the score was calculated.
+    #[serde(default)]
+    pub trace: String,
+    #[serde(default)]
+    pub error_sanitized: String,
+    /// Which error students get when they may see one: `raw` or `sanitized`.
+    pub students_get: Option<String>,
+    /// The whole test, laid out as the results component shows it.
+    pub shown: crate::view::ShownTest,
+}
+
+/// The grading run shown on one student's page.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StaffRun {
+    pub id: i64,
+    pub status: String,
+    pub error_kind: Option<String>,
+    pub error: Option<String>,
+    #[serde(default)]
+    pub problems: Vec<String>,
+    pub log_tail: Option<String>,
+    pub build: i64,
+    pub outdated: bool,
+    pub regrade: bool,
+}
+
+/// While a regrade runs: the run before it, still readable.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EarlierRun {
+    pub id: i64,
+    pub status: String,
+    pub build: i64,
+    pub outdated: bool,
+    pub error_kind: Option<String>,
+    pub stages: Option<Vec<StageScore>>,
+}
+
+/// `GET /api/courses/{c}/assignments/{a}/results/{email}` (staff): one
+/// student's submission (the one that counts, or `?submission=`) in full.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StaffStudentPage {
+    pub email: String,
+    pub name: String,
+    /// Their course role.
+    pub role: String,
+    pub submission: i64,
+    /// It's the submission that counts.
+    pub counts: bool,
+    pub activated_by: Option<String>,
+    pub counted_at: String,
+    /// When it arrived.
+    pub created_at: String,
+    pub submitted_by: Option<String>,
+    pub late: Option<String>,
+    pub run: Option<StaffRun>,
+    pub current_build: Option<i64>,
+    pub earlier: Option<EarlierRun>,
+    pub run_output: Option<String>,
+    pub run_output_sanitized: Option<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    pub stages: Option<Vec<StageScore>>,
+    /// What the student is told is still hidden, and until when.
+    pub student_is_told: Option<Vec<String>>,
+    pub tests: Option<Vec<StaffTest>>,
+    /// The current build's rules, for submitting on their behalf.
+    pub rules: Option<SubmitRules>,
+}

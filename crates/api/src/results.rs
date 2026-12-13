@@ -10,14 +10,14 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use pedagog_core::api::{
-    ActivateRequest, Activated, HistoryEntry, MyResults, RegradeQueued, RegradeRequest,
-    RegradesQueued, ResultRow, ResultsPage, RetimeRequest, Retimed, RunState, Shown, StageScore,
-    UndoActivation,
+    ActivateRequest, Activated, EarlierRun, HistoryEntry, MyResults, PartShown, RegradeQueued,
+    RegradeRequest, RegradesQueued, ResultRow, ResultsPage, RetimeRequest, Retimed, RunState,
+    Shown, StaffRun, StaffStudentPage, StaffTest, StaffVisibility, StageScore, UndoActivation,
 };
 use pedagog_core::changes::Notify;
 use pedagog_core::recipe::policy::spoken;
 use pedagog_core::results::Results;
-use pedagog_core::view::{Stage, student_view, tallies};
+use pedagog_core::view::{Stage, full_test, student_view, tallies};
 use pedagog_store::db::{accounts, assignments as builds_db, submissions as db};
 use pedagog_store::{
     CourseRole, ErrorKind, GradingRun, Membership, RunReason, RunStatus, Submission,
@@ -105,10 +105,6 @@ fn stage_scores(p: &Policy, results: &Results) -> Vec<StageScore> {
             student_sees: stage == now,
         })
         .collect()
-}
-
-fn stages_json(p: &Policy, results: &Results) -> serde_json::Value {
-    serde_json::to_value(stage_scores(p, results)).unwrap_or_default()
 }
 
 #[derive(Default, Deserialize)]
@@ -376,74 +372,101 @@ pub async fn show(
     let now = OffsetDateTime::now_utc();
     let (end, released) = (p.dates().end(), p.released_at.is_some());
     let results = run.as_ref().and_then(parsed);
+    let part = |value: pedagog_core::results::Visibility| {
+        let shown = value.shown_now(end, now, released);
+        PartShown {
+            value,
+            shown: shown.shown,
+            why: shown.why,
+        }
+    };
     let tests = results.as_ref().map(|r| {
         r.tests
             .iter()
             .map(|t| {
                 let v = t.visibility;
-                let part = |value: pedagog_core::results::Visibility| {
-                    let shown = value.shown_now(end, now, released);
-                    serde_json::json!({ "value": value, "shown": shown.shown, "why": shown.why })
-                };
-                serde_json::json!({
-                    "name": t.name, "node": t.node, "id": t.id, "status": t.status,
-                    "score": t.score, "max": t.max,
-                    "visibility": {
-                        "score": part(v.score), "feedback": part(v.feedback),
-                        "stdout": part(v.stdout), "error": part(v.error),
+                StaffTest {
+                    name: t.name.clone(),
+                    node: t.node.clone(),
+                    id: t.id.clone(),
+                    status: t.status,
+                    score: t.score,
+                    max: t.max,
+                    visibility: StaffVisibility {
+                        score: part(v.score),
+                        feedback: part(v.feedback),
+                        stdout: part(v.stdout),
+                        error: part(v.error),
                     },
-                    "items": t.items, "feedback": t.feedback,
-                    "stdout": t.stdout, "error": t.error, "trace": t.trace,
-                    "error_sanitized": t.error_sanitized,
+                    items: t.items.clone(),
+                    feedback: t.feedback.clone(),
+                    stdout: t.stdout.clone(),
+                    error: t.error.clone(),
+                    trace: t.trace.clone(),
+                    error_sanitized: t.error_sanitized.clone(),
                     // Which error students get (when they may see it): `raw` is
                     // the framework's report, test source included.
-                    "students_get": if t.error.is_empty() && t.error_sanitized.is_empty() {
+                    students_get: if t.error.is_empty() && t.error_sanitized.is_empty() {
                         None
                     } else if t.error_sanitized.is_empty() {
-                        Some("raw")
+                        Some("raw".to_owned())
                     } else {
-                        Some("sanitized")
+                        Some("sanitized".to_owned())
                     },
-                })
+                    shown: full_test(t),
+                }
             })
             .collect::<Vec<_>>()
     });
     let told = results
         .as_ref()
         .map(|r| student_view(r, &r.visibilities(), p.dates().ended(now), released).hidden_until);
-    Ok(Json(serde_json::json!({
-        "email": member.user.email,
-        "name": member.user.name,
-        "submission": s.id,
-        "counts": counts,
-        "activated_by": activated_by,
-        "counted_at": s.counted_at,
-        "created_at": s.created_at,
-        "submitted_by": s.submitted_by,
-        "late": lateness(&p.dates(), &s),
-        "run": run.as_ref().map(|r| serde_json::json!({
-            "id": r.id, "status": r.status.to_string(),
-            "error_kind": r.error_kind.map(|k| k.to_string()),
-            "error": r.error, "problems": r.problems, "log_tail": r.log_tail,
-            "build": r.build_id,
-            "outdated": outdated(r, a.current_build_id),
-            "regrade": r.reason == RunReason::Regrade,
-        })),
-        "current_build": a.current_build_id,
-        "earlier": earlier.as_ref().map(|r| serde_json::json!({
-            "id": r.id, "status": r.status.to_string(), "build": r.build_id,
-            "outdated": outdated(r, a.current_build_id),
-            "error_kind": r.error_kind.map(|k| k.to_string()),
-            "stages": parsed(r).as_ref().map(|res| stages_json(&p, res)),
-        })),
-        "run_output": results.as_ref().and_then(|r| r.run.as_ref()).map(|r| r.output.clone()),
-        "run_output_sanitized": results.as_ref().and_then(|r| r.run_error_for_students()),
-        "warnings": results.as_ref().map(Results::warnings).unwrap_or_default(),
-        "stages": results.as_ref().map(|r| stages_json(&p, r)),
-        "student_is_told": told,
-        "tests": tests,
-    }))
-    .into_response())
+    let page = StaffStudentPage {
+        email: member.user.email.clone(),
+        name: member.user.name.clone(),
+        role: member.role.to_string(),
+        submission: s.id,
+        counts,
+        activated_by,
+        counted_at: s.counted_at.clone(),
+        created_at: s.created_at.clone(),
+        submitted_by: s.submitted_by.clone(),
+        late: lateness(&p.dates(), &s),
+        run: run.as_ref().map(|r| StaffRun {
+            id: r.id,
+            status: r.status.to_string(),
+            error_kind: r.error_kind.map(|k| k.to_string()),
+            error: r.error.clone(),
+            problems: r.problems.clone(),
+            log_tail: r.log_tail.clone(),
+            build: r.build_id,
+            outdated: outdated(r, a.current_build_id),
+            regrade: r.reason == RunReason::Regrade,
+        }),
+        current_build: a.current_build_id,
+        earlier: earlier.as_ref().map(|r| EarlierRun {
+            id: r.id,
+            status: r.status.to_string(),
+            build: r.build_id,
+            outdated: outdated(r, a.current_build_id),
+            error_kind: r.error_kind.map(|k| k.to_string()),
+            stages: parsed(r).as_ref().map(|res| stage_scores(&p, res)),
+        }),
+        run_output: results
+            .as_ref()
+            .and_then(|r| r.run.as_ref())
+            .map(|r| r.output.clone()),
+        run_output_sanitized: results
+            .as_ref()
+            .and_then(|r| r.run_error_for_students())
+            .map(str::to_owned),
+        warnings: results.as_ref().map(Results::warnings).unwrap_or_default(),
+        stages: results.as_ref().map(|r| stage_scores(&p, r)),
+        student_is_told: told,
+        tests,
+        rules: crate::student::rules(&state, &a).await?,
+    };
+    Ok(Json(page).into_response())
 }
 
 /// Your own results, as you may see them now.
@@ -1056,6 +1079,13 @@ mod tests {
             (Some(old), Some(true)),
             "the earlier results stay readable"
         );
+        let typed: pedagog_core::api::StaffStudentPage =
+            serde_json::from_value(show).expect("the typed page");
+        assert_eq!(
+            (typed.email.as_str(), typed.role.as_str()),
+            ("alice@ufl.edu", "student")
+        );
+        assert!(typed.rules.is_some(), "the rules, to submit for her");
 
         // The outdated: only Bob's now.
         let r = post(
@@ -1532,6 +1562,17 @@ mod tests {
             (Some("assert 3 == 4"), Some("stress ..."))
         );
         assert_eq!(full["student_is_told"], serde_json::json!(["release"]));
+        let typed: pedagog_core::api::StaffStudentPage =
+            serde_json::from_value(full).expect("the typed page");
+        let tests = typed.tests.expect("graded");
+        assert_eq!(
+            (
+                tests[1].shown.error.as_deref(),
+                tests[1].visibility.score.shown
+            ),
+            (Some("assert 3 == 4"), false),
+            "staff see the whole test, and that the student doesn't yet"
+        );
 
         let alice = login(&url, &outbox, "alice@ufl.edu").await;
         let mine = json(get(&format!("{url}{BASE}/my-results"), &alice).await).await;
