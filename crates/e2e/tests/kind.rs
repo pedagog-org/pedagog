@@ -76,12 +76,14 @@ fn require(cond: bool, why: impl FnOnce() -> String) -> Result<()> {
 }
 
 impl Env {
-    fn setup() -> Result<Self> {
+    /// A new course, or `reused` (the last run's) with `--reuse`.
+    fn setup(reused: Option<String>) -> Result<Self> {
         ok(std::process::Command::new("cargo")
             .args(["build", "-q", "-p", "hammer"])
             .current_dir(root()))?;
         let forwards = Forward::api_and_mail()?;
-        let course = format!("e2e-{}", time::OffsetDateTime::now_utc().unix_timestamp());
+        let course = reused
+            .unwrap_or_else(|| format!("e2e-{}", time::OffsetDateTime::now_utc().unix_timestamp()));
         let work = root().join(format!("target/kind-e2e-{}", std::process::id()));
         std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
         let env = Self {
@@ -1211,8 +1213,11 @@ async fn browser() -> Result<fantoccini::Client> {
     Err("couldn't reach chromedriver".into())
 }
 
+/// Where the browser checks open the web UI: the api's (the deployed bundle),
+/// or `cargo xtask web-dev`'s with `--web-dev`, so a web change needs no deploy.
 fn base() -> String {
-    format!("http://localhost:{}", pedagog_e2e::API_PORT)
+    std::env::var("PEDAGOG_E2E_WEB")
+        .unwrap_or_else(|_| format!("http://localhost:{}", pedagog_e2e::API_PORT))
 }
 
 fn cmd(x: fantoccini::error::CmdError) -> String {
@@ -2074,8 +2079,21 @@ const CHECKS: &[Spec] = &[
 ];
 
 /// Run the chosen checks, lanes side by side; print each with its time.
-fn run_checks(e: &Env, chosen: &[&str]) -> Vec<(&'static str, Outcome, Duration)> {
+fn run_checks(
+    e: &Env,
+    chosen: &[&str],
+    already: &[&'static str],
+) -> Vec<(&'static str, Outcome, Duration)> {
     let scheduler = Scheduler::default();
+    for name in already {
+        scheduler.finish(name, Outcome::Passed);
+    }
+    let chosen: Vec<&str> = chosen
+        .iter()
+        .copied()
+        .filter(|c| !already.contains(c))
+        .collect();
+    let chosen = chosen.as_slice();
     let mut lanes: Vec<&str> = Vec::new();
     for c in CHECKS.iter().filter(|c| chosen.contains(&c.name)) {
         if !lanes.contains(&c.lane) {
@@ -2128,6 +2146,25 @@ fn run_checks(e: &Env, chosen: &[&str]) -> Vec<(&'static str, Outcome, Duration)
     results.into_inner().unwrap_or_else(|p| p.into_inner())
 }
 
+/// The last run's course and the checks it passed, for `--reuse`.
+const LAST_RUN: &str = "target/e2e-last-run";
+
+/// `course` on the first line, then the checks that passed.
+fn last_run(text: &str) -> (String, Vec<String>) {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let course = lines.next().unwrap_or_default().to_owned();
+    (course, lines.map(str::to_owned).collect())
+}
+
+/// The checks a filter names (without what they build on).
+fn selected_by_name(filters: &[String]) -> Vec<&'static str> {
+    CHECKS
+        .iter()
+        .map(|c| c.name)
+        .filter(|name| filters.is_empty() || filters.iter().any(|f| name.contains(f.as_str())))
+        .collect()
+}
+
 /// The checks to run: those matching a filter (all without one), and what
 /// they build on.
 fn selected(filters: &[String]) -> Vec<&'static str> {
@@ -2162,7 +2199,26 @@ fn main() -> ExitCode {
         .filter(|a| !a.starts_with('-'))
         .collect();
     let chosen = selected(&filters);
-    let e = match Env::setup() {
+    // `--reuse`: the last run's course, and the checks it passed count as done
+    // unless a filter names them.
+    let reuse = std::env::var_os("PEDAGOG_E2E_REUSE").is_some();
+    let last = std::fs::read_to_string(root().join(LAST_RUN))
+        .ok()
+        .filter(|_| reuse);
+    let (course, before) = match last.as_deref().map(last_run) {
+        Some((c, passed)) => (Some(c), passed),
+        None => (None, vec![]),
+    };
+    let named = selected_by_name(&filters);
+    let already: Vec<&'static str> = CHECKS
+        .iter()
+        .map(|c| c.name)
+        .filter(|n| chosen.contains(n) && before.contains(&n.to_string()) && !named.contains(n))
+        .collect();
+    if !already.is_empty() {
+        println!("reusing {} passed check(s)", already.len());
+    }
+    let e = match Env::setup(course.clone()) {
         Ok(e) => e,
         Err(why) => {
             println!("FAIL  setup: {why}");
@@ -2170,14 +2226,27 @@ fn main() -> ExitCode {
         }
     };
     let started = Instant::now();
-    match personas(&e) {
-        Ok(what) => println!("PASS  personas: {what}"),
-        Err(why) => {
-            println!("FAIL  personas: {why}");
-            return ExitCode::FAILURE;
+    if course.is_none() {
+        match personas(&e) {
+            Ok(what) => println!("PASS  personas: {what}"),
+            Err(why) => {
+                println!("FAIL  personas: {why}");
+                return ExitCode::FAILURE;
+            }
         }
     }
-    let results = run_checks(&e, &chosen);
+    let results = run_checks(&e, &chosen, &already);
+    let mut passed: Vec<String> = before;
+    for (name, outcome, _) in &results {
+        passed.retain(|p| p != name);
+        if *outcome == Outcome::Passed {
+            passed.push((*name).to_owned());
+        }
+    }
+    let _ = std::fs::write(
+        root().join(LAST_RUN),
+        format!("{}\n{}\n", e.course, passed.join("\n")),
+    );
     let failed = results
         .iter()
         .filter(|(_, o, _)| *o == Outcome::Failed)

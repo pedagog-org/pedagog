@@ -31,8 +31,11 @@ enum Task {
     DbPrepare,
     /// Check `.sqlx/` against an empty, migrated database.
     DbPrepareCheck,
-    /// fmt, clippy, and (when a query or migration is staged) the sqlx cache.
+    /// What the pre-commit hook runs: fmt (seconds).
     Precommit,
+    /// What the pre-push hook runs: clippy (native and wasm) and, when a
+    /// query or migration changed since main, the sqlx cache.
+    Prepush,
     /// (Re)create the kind cluster with this checkout's recipes mounted.
     KindUp,
     /// Delete the kind cluster.
@@ -65,7 +68,17 @@ enum Task {
         wait: bool,
     },
     /// The end-to-end tests on kind (all, or those whose names contain FILTER).
-    E2e { filters: Vec<String> },
+    E2e {
+        /// Keep the last run's course: the checks it passed count as done
+        /// (unless a filter names them), so only what changed runs again.
+        #[arg(long)]
+        reuse: bool,
+        /// Browser checks open `cargo xtask web-dev` (http://localhost:3000)
+        /// instead of the deployed bundle: a web change needs no `kind-load`.
+        #[arg(long)]
+        web_dev: bool,
+        filters: Vec<String>,
+    },
     /// Point git at the tracked hooks in .githooks/ (once per clone).
     InstallHooks,
     /// A psql shell on the dev database.
@@ -210,6 +223,7 @@ fn run(task: Task) -> Result<()> {
         }
         Task::DbPrepareCheck => prepare_check(),
         Task::Precommit => precommit(),
+        Task::Prepush => prepush(),
         Task::KindUp => {
             let clusters = ok(&mut kind(&["get", "clusters"])).unwrap_or_default();
             if clusters.lines().any(|c| c == "pedagog") {
@@ -473,12 +487,22 @@ fn run(task: Task) -> Result<()> {
                 .args(&args);
             shown(&mut cmd)
         }
-        Task::E2e { filters } => {
+        Task::E2e {
+            reuse,
+            web_dev,
+            filters,
+        } => {
             let mut cmd = here(
                 "cargo",
                 &["test", "-q", "-p", "pedagog-e2e", "--test", "kind", "--"],
             );
             cmd.args(&filters).env("PEDAGOG_E2E", "1");
+            if reuse {
+                cmd.env("PEDAGOG_E2E_REUSE", "1");
+            }
+            if web_dev {
+                cmd.env("PEDAGOG_E2E_WEB", "http://localhost:3000");
+            }
             // For the browser checks.
             cmd.env("CHROMEDRIVER", find_chromedriver()?);
             shown(&mut cmd)
@@ -585,8 +609,11 @@ fn touches_queries(staged: &[String], read: impl Fn(&str) -> Option<String>) -> 
 
 fn precommit() -> Result<()> {
     println!("pre-commit: cargo fmt --check");
-    shown(&mut here("cargo", &["fmt", "--check"]))?;
-    println!("pre-commit: cargo clippy --workspace --all-targets --all-features -D warnings");
+    shown(&mut here("cargo", &["fmt", "--check"]))
+}
+
+fn prepush() -> Result<()> {
+    println!("pre-push: cargo clippy --workspace --all-targets --all-features -D warnings");
     shown(&mut here(
         "cargo",
         &[
@@ -599,7 +626,7 @@ fn precommit() -> Result<()> {
             "warnings",
         ],
     ))?;
-    println!("pre-commit: cargo clippy -p pedagog-web --target wasm32-unknown-unknown -D warnings");
+    println!("pre-push: cargo clippy -p pedagog-web --target wasm32-unknown-unknown -D warnings");
     shown(&mut here(
         "cargo",
         &[
@@ -613,13 +640,14 @@ fn precommit() -> Result<()> {
             "warnings",
         ],
     ))?;
-    let staged = ok(&mut here(
+    // What this branch changed since main (committed and not).
+    let changed = ok(&mut here(
         "git",
-        &["diff", "--cached", "--name-only", "--diff-filter=d"],
+        &["diff", "--name-only", "--diff-filter=d", "origin/main"],
     ))?;
-    let staged: Vec<String> = staged.lines().map(str::to_owned).collect();
-    if touches_queries(&staged, |f| std::fs::read_to_string(root().join(f)).ok()) {
-        println!("pre-commit: sqlx offline cache");
+    let changed: Vec<String> = changed.lines().map(str::to_owned).collect();
+    if touches_queries(&changed, |f| std::fs::read_to_string(root().join(f)).ok()) {
+        println!("pre-push: sqlx offline cache");
         prepare_check().map_err(|_| {
             "the .sqlx/ cache is stale, or the dev DB is down: `cargo xtask db-up`, then `cargo xtask db-prepare` and stage .sqlx/".to_owned()
         })?;
