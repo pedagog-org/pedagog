@@ -60,6 +60,9 @@ pub enum Command {
     /// Grade submissions again on the assignment's current build (course
     /// staff): one student's, or every result that's outdated.
     Regrade(RegradeArgs),
+    /// Change when a student's submission counts as sent (course staff), for
+    /// lateness; it then counts.
+    Retime(RetimeArgs),
 }
 
 #[derive(clap::Args)]
@@ -252,6 +255,11 @@ pub struct SubmitArgs {
     #[arg(long, requires = "for_", value_name = "WHEN")]
     pub at: Option<String>,
 
+    /// With --for: skip the assignment's required files and size limit (the
+    /// platform's own limit still applies).
+    #[arg(long, requires = "for_")]
+    pub skip_rules: bool,
+
     /// Wait for grading and print the outcome; fail if the run couldn't be graded.
     #[arg(short = 'w', long)]
     pub wait: bool,
@@ -282,6 +290,15 @@ pub enum SubmissionsCmd {
         /// Go back to the latest submission counting.
         #[arg(long)]
         clear: bool,
+        /// When it's outdated and so regraded first: who is told.
+        #[arg(
+            long,
+            default_value = "changed",
+            conflicts_with = "clear",
+            value_parser = clap::builder::PossibleValuesParser::new(["never", "changed", "always"])
+                .try_map(|s| s.parse::<Notify>()),
+        )]
+        tell: Notify,
         #[arg(short = 'c', long)]
         course: Option<String>,
     },
@@ -503,6 +520,16 @@ pub enum ResultsCmd {
         #[arg(long)]
         submission: Option<i64>,
     },
+    /// What happened to a student's submissions (staff): arrivals, counted-time
+    /// changes, activations and regrades, newest first.
+    History {
+        assignment: String,
+        /// The student, by email.
+        #[arg(long = "for", value_name = "EMAIL")]
+        for_: String,
+        #[arg(short = 'c', long)]
+        course: Option<String>,
+    },
     /// Release results: what's shown "after_publish" (and "after_end") shows now.
     Release {
         assignment: String,
@@ -566,6 +593,23 @@ pub struct RegradeArgs {
     /// With --for: wait for the regrade and print the score before and after.
     #[arg(long, requires = "for_")]
     pub wait: bool,
+    #[arg(short = 'c', long)]
+    pub course: Option<String>,
+}
+
+#[derive(clap::Args)]
+pub struct RetimeArgs {
+    /// The assignment's id.
+    pub assignment: String,
+    /// The student, by email; their counting submission unless --submission.
+    #[arg(long = "for", value_name = "EMAIL")]
+    pub for_: String,
+    /// A specific submission of theirs, by id.
+    #[arg(long)]
+    pub submission: Option<i64>,
+    /// An RFC 3339 time up to now, or `arrived` (back to when it arrived).
+    #[arg(long, value_name = "WHEN")]
+    pub at: String,
     #[arg(short = 'c', long)]
     pub course: Option<String>,
 }

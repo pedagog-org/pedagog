@@ -600,6 +600,110 @@ pub fn results_list(v: &serde_json::Value) -> Vec<String> {
     lines
 }
 
+/// `submissions activate`.
+pub fn activated(id: i64, clear: bool, reply: &serde_json::Value, tell: &str) -> Vec<String> {
+    let owner = reply["for"].as_str().unwrap_or("the student");
+    if clear {
+        return vec![match reply["cleared"].as_bool() {
+            Some(true) => format!("{owner}'s latest submission counts again"),
+            _ => format!("nothing was activated for {owner}"),
+        }];
+    }
+    let mut lines = vec![format!(
+        "#{id} now counts for {owner} (until they submit again)"
+    )];
+    if !reply["regrade_run"].is_null() {
+        lines.push(format!(
+            "its results were outdated, so it's being regraded on the current build ({})",
+            told(tell)
+        ));
+    }
+    lines
+}
+
+/// `retime`.
+pub fn retimed(who: &str, reply: &serde_json::Value) -> String {
+    let late = match reply["late"].as_str() {
+        Some(l) => format!("late by {l}"),
+        None => "on time".to_owned(),
+    };
+    format!(
+        "{who}'s #{} now counts at {} ({late}; was {}){}",
+        reply["submission"],
+        when(&reply["to"]),
+        when(&reply["from"]),
+        if reply["activated"].as_bool() == Some(true) {
+            "; it counts now (activated)"
+        } else {
+            ""
+        }
+    )
+}
+
+/// `results history`.
+pub fn history(v: &serde_json::Value) -> Vec<String> {
+    let lines: Vec<String> = v
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|h| {
+            let who = h["actor"].as_str().unwrap_or("");
+            let sub = h["submission"]
+                .as_i64()
+                .map(|s| format!("#{s}"))
+                .unwrap_or_default();
+            let d = &h["details"];
+            let what = match h["kind"].as_str() {
+                Some("arrived") if who.is_empty() => format!("{sub} arrived"),
+                Some("arrived") => format!("{sub} sent by {who}"),
+                Some("retimed") => format!(
+                    "{who} changed {sub}'s counted time {} → {}",
+                    when(&d["from"]),
+                    when(&d["to"])
+                ),
+                Some("activated") => match d["via"].as_str() {
+                    Some("undo") => format!("{who} undid an activation: {sub} counts again"),
+                    Some(via) => format!("{sub} counts (activated by {who}, {via})"),
+                    None => format!("{who} made {sub} count"),
+                },
+                Some("deactivated") => format!("{who} went back to the latest"),
+                Some("activation_ended") => {
+                    format!("{sub} arrived, so #{} stopped counting", d["ended"])
+                }
+                Some("regraded") => {
+                    let score = |s: &str, t: &str| match (d[s].as_f64(), d[t].as_f64()) {
+                        (Some(s), Some(t)) => format!("{s}/{t}"),
+                        _ => "-".to_owned(),
+                    };
+                    let after = if d["error_kind"].is_string() {
+                        format!("couldn't be graded ({})", str_of(d, "error_kind"))
+                    } else {
+                        score("score", "total")
+                    };
+                    format!(
+                        "{sub} regraded on build {}: {} → {after}{}{}",
+                        d["build"],
+                        score("before_score", "before_total"),
+                        if who.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", asked by {who}")
+                        },
+                        d["tell"]
+                            .as_str()
+                            .map(|t| format!(" ({})", told(t)))
+                            .unwrap_or_default()
+                    )
+                }
+                Some(other) => other.to_owned(),
+                None => String::new(),
+            };
+            format!("{}  {what}", when(&h["at"]))
+        })
+        .collect();
+    or_none(lines, "nothing yet")
+}
+
 /// "1 student's results", "12 students' results".
 pub fn results_of(n: i64) -> String {
     if n == 1 {
@@ -1290,6 +1394,49 @@ mod tests {
         part_lines(&deepest, 1, "  ", &[], &mut staff);
         assert_eq!(staff[0], "    Part B  1/2");
         assert!(staff[4].starts_with("          [Part B › "), "{}", staff[4]);
+    }
+
+    #[test]
+    fn counted_times_activations_and_history_read_well() {
+        assert_eq!(
+            retimed(
+                "linh@ufl.edu",
+                &json!({"submission": 4812, "from": "2026-10-21T14:02:00Z", "to": "2026-10-20T23:30:00Z",
+                        "activated": true, "late": null})
+            ),
+            "linh@ufl.edu's #4812 now counts at 2026-10-20 23:30 UTC (on time; was 2026-10-21 14:02 UTC); it counts now (activated)"
+        );
+        assert_eq!(
+            activated(
+                4790,
+                false,
+                &json!({"for": "linh@ufl.edu", "regrade_run": 9}),
+                "never"
+            ),
+            [
+                "#4790 now counts for linh@ufl.edu (until they submit again)",
+                "its results were outdated, so it's being regraded on the current build (students won't be told)"
+            ]
+        );
+        let h = json!([
+            {"at": "2026-10-22T15:10:00Z", "actor": null, "kind": "activation_ended", "submission": 9, "details": {"ended": 7}},
+            {"at": "2026-10-21T09:02:00Z", "actor": "sam@ufl.edu", "kind": "regraded", "submission": 8,
+             "details": {"build": 14, "before_score": 35.0, "before_total": 60.0, "score": 38.0, "total": 60.0,
+                         "error_kind": null, "tell": "changed"}},
+            {"at": "2026-10-20T18:10:00Z", "actor": "ruiz@ufl.edu", "kind": "retimed", "submission": 8,
+             "details": {"from": "2026-10-21T01:15:00Z", "to": "2026-10-20T18:10:00Z"}},
+            {"at": "2026-10-17T18:30:00Z", "actor": "ta@ufl.edu", "kind": "arrived", "submission": 7, "details": {}}
+        ]);
+        assert_eq!(
+            history(&h),
+            [
+                "2026-10-22 15:10 UTC  #9 arrived, so #7 stopped counting",
+                "2026-10-21 09:02 UTC  #8 regraded on build 14: 35/60 → 38/60, asked by sam@ufl.edu (students are told if their results change)",
+                "2026-10-20 18:10 UTC  ruiz@ufl.edu changed #8's counted time 2026-10-21 01:15 UTC → 2026-10-20 18:10 UTC",
+                "2026-10-17 18:30 UTC  #7 sent by ta@ufl.edu"
+            ]
+        );
+        assert_eq!(history(&json!([])), ["nothing yet"]);
     }
 
     #[test]

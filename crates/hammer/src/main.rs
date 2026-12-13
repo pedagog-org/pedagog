@@ -51,6 +51,7 @@ fn main() -> Result<()> {
         )),
         Command::Results(cmd) => run_results(cmd),
         Command::Regrade(args) => run_regrade(args),
+        Command::Retime(args) => run_retime(args),
     }
 }
 
@@ -283,21 +284,22 @@ fn course_here(flag: Option<String>) -> Result<(manage::Api, String)> {
 }
 
 fn run_submissions(args: SubmissionsArgs) -> Result<()> {
-    if let Some(cli::SubmissionsCmd::Activate { id, clear, course }) = args.action {
+    if let Some(cli::SubmissionsCmd::Activate {
+        id,
+        clear,
+        tell,
+        course,
+    }) = args.action
+    {
         let (api, c) = course_here(course)?;
         let path = format!("/courses/{c}/submissions/{id}/activate");
         let reply = if clear {
             api.delete(&path)
         } else {
-            api.post(&path, &serde_json::json!({}))
+            api.post(&path, &serde_json::json!({ "tell": tell.to_string() }))
         }
         .map_err(|e| miette!("{e}"))?;
-        let owner = reply["for"].as_str().unwrap_or("the student");
-        return print_lines(vec![match (clear, reply["cleared"].as_bool()) {
-            (false, _) => format!("#{id} now counts for {owner} (until they submit again)"),
-            (true, Some(true)) => format!("{owner}'s latest submission counts again"),
-            (true, _) => format!("nothing was activated for {owner}"),
-        }]);
+        return print_lines(manage::activated(id, clear, &reply, &tell.to_string()));
     }
     let Some(assignment) = args.assignment else {
         return Err(miette!("which assignment? hammer submissions ASSIGNMENT"));
@@ -425,6 +427,34 @@ fn run_regrade(args: cli::RegradeArgs) -> Result<()> {
     print_lines(lines)
 }
 
+fn run_retime(args: cli::RetimeArgs) -> Result<()> {
+    let (api, a) = assignment_path(args.course.clone(), &args.assignment)?;
+    let id = match args.submission {
+        Some(id) => id,
+        None => {
+            let v = api
+                .get(&format!("{a}/results/{}", segment(&args.for_)))
+                .map_err(|e| miette!("{e}"))?;
+            if v.get("matches").is_some() {
+                return Err(miette!(
+                    "more than one member matches; give their full email"
+                ));
+            }
+            v["submission"]
+                .as_i64()
+                .ok_or_else(|| miette!("they have no submission yet"))?
+        }
+    };
+    let (_, c) = course_here(args.course)?;
+    let reply = api
+        .put(
+            &format!("/courses/{c}/submissions/{id}/counted-at"),
+            &serde_json::json!({ "at": args.at }),
+        )
+        .map_err(|e| miette!("{e}"))?;
+    print_lines(vec![manage::retimed(&args.for_, &reply)])
+}
+
 fn run_results(cmd: ResultsCmd) -> Result<()> {
     let lines = match cmd {
         ResultsCmd::List {
@@ -463,6 +493,17 @@ fn run_results(cmd: ResultsCmd) -> Result<()> {
                         .map_err(|e| miette!("{e}"))?,
                 ),
             }
+        }
+        ResultsCmd::History {
+            assignment,
+            for_,
+            course,
+        } => {
+            let (api, a) = assignment_path(course, &assignment)?;
+            manage::history(
+                &api.get(&format!("{a}/results/{}/history", segment(&for_)))
+                    .map_err(|e| miette!("{e}"))?,
+            )
         }
         ResultsCmd::Release {
             assignment,
@@ -791,9 +832,19 @@ fn run_submit(args: SubmitArgs) -> Result<()> {
     if let Some(at) = &args.at {
         params.push(("at", at));
     }
+    if args.skip_rules {
+        params.push(("skip", "required,size"));
+    }
     let course_id = segment(&course.id);
     let submitted = submit::send(&to, &course_id, &segment(&args.assignment), &params, &files)
-        .map_err(|e| miette!("{e}"))?;
+        .map_err(|e| {
+            let skippable = e.contains("missing required files") || e.contains("the limit is");
+            if args.for_.is_some() && !args.skip_rules && skippable {
+                miette!("{e}\n  (staff can send it anyway with --skip-rules)")
+            } else {
+                miette!("{e}")
+            }
+        })?;
     for line in submit::describe(&submitted) {
         println!("{line}");
     }
