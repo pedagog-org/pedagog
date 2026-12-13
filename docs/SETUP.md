@@ -58,7 +58,7 @@ cargo xtask kind-api        # in one terminal: the api (and Mailpit, GlitchTip) 
 cargo xtask web-dev         # in another: http://localhost:3000, /api/ proxied to the api
 cargo xtask web-build       # the static files, into target/web
 cargo xtask web-test        # component tests in headless Chrome (fetches a matching chromedriver)
-cargo xtask web-budget      # the first load against its 520 KB (gzipped) budget
+cargo xtask web-budget      # the first load against its 650 KB (gzipped) budget; over it warns
 ```
 
 ### Local cluster (kind)
