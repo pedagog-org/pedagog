@@ -597,3 +597,206 @@ mod tests {
         assert_eq!(num(7.25), "7.25");
     }
 }
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod browser {
+    use leptos_router::components::Router;
+    use pedagog_core::api::RunState;
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_test::*;
+
+    use super::*;
+    use crate::staff::table::tests::row;
+    use crate::testing::{all, mount, settle, text};
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    fn class() -> ResultsPage {
+        let person = |user: i64, name: &str, email: &str, top: f64| {
+            let mut r = row(name, email);
+            r.user = user;
+            r.submission = Some(user);
+            r.stages.as_mut().unwrap()[3].score = top;
+            r
+        };
+        let farah = person(1, "Acosta, Farah", "f.acosta@ufl.edu", 50.0);
+        let mut linh = person(2, "Kowalski, Linh", "l.kowalski@ufl.edu", 20.0);
+        linh.late = Some("3 hours".into());
+        linh.late_minutes = Some(180);
+        let mut old = person(3, "Okafor, Ade", "a.okafor@ufl.edu", 30.0);
+        old.outdated = true;
+        let mut failed = person(4, "Brandt, Mia", "m.brandt@ufl.edu", 0.0);
+        failed.status = Some(RunState::Error);
+        failed.stages = None;
+        let mut busy = person(5, "Chen, Wei", "w.chen@ufl.edu", 0.0);
+        busy.status = Some(RunState::Grading);
+        busy.stages = None;
+        let mut none = person(6, "Diaz, Sol", "s.diaz@ufl.edu", 0.0);
+        none.submission = None;
+        none.status = None;
+        none.stages = None;
+        ResultsPage {
+            rows: vec![farah, linh, old, failed, busy, none],
+            submitted: 5,
+            students: 6,
+            student_stage: Stage::AfterDeadline,
+            current_build: Some(15),
+            outdated: 1,
+        }
+    }
+
+    fn table() -> (web_sys::HtmlElement, RwSignal<bool>) {
+        let dropped = RwSignal::new(false);
+        let page = mount(move || {
+            view! {
+                <Router>
+                    <Table page=class() course="c".into() base="/courses/c/assignments/a".into()
+                        dropped=dropped staff=RwSignal::new(false) only=None refresh=|| ()/>
+                </Router>
+            }
+        });
+        (page, dropped)
+    }
+
+    fn click(root: &web_sys::HtmlElement, css: &str) {
+        root.query_selector(css)
+            .unwrap()
+            .unwrap_or_else(|| panic!("no {css}"))
+            .unchecked_into::<web_sys::HtmlElement>()
+            .click();
+    }
+
+    fn names(root: &web_sys::HtmlElement) -> Vec<String> {
+        all(root, ".titem .tname .strong5")
+            .iter()
+            .filter_map(|e| e.text_content())
+            .collect()
+    }
+
+    fn search(root: &web_sys::HtmlElement, typed: &str) {
+        let input: web_sys::HtmlInputElement = root
+            .query_selector("input[type=search]")
+            .unwrap()
+            .unwrap()
+            .unchecked_into();
+        input.set_value(typed);
+        input
+            .dispatch_event(&web_sys::Event::new("input").unwrap())
+            .unwrap();
+    }
+
+    #[wasm_bindgen_test]
+    async fn rows_are_grouped_by_what_needs_a_look() {
+        let (page, _) = table();
+        settle(10).await;
+        let heads: Vec<String> = all(&page, ".gtoggle")
+            .iter()
+            .filter_map(|e| e.text_content())
+            .collect();
+        assert_eq!(
+            heads,
+            [
+                "Needs a look3",
+                "Couldn’t be graded1",
+                "Outdated1",
+                "Being graded1",
+                "Graded2",
+                "Not submitted1"
+            ]
+        );
+        assert_eq!(all(&page, ".ghead .mini").len(), 1, "regrade the outdated");
+        assert!(text(&page, ".tri-top").contains("5 of 6 submitted · average 35 / 60"));
+        click(&page, "button[aria-label='Switch to one list']");
+        settle(10).await;
+        assert_eq!(all(&page, ".titem").len(), 6);
+        assert_eq!(text(&page, ".flat-h"), "6 students");
+    }
+
+    #[wasm_bindgen_test]
+    async fn sort_score_and_filters_change_the_list() {
+        let (page, _) = table();
+        click(&page, "button[aria-label='Switch to one list']");
+        settle(10).await;
+        assert_eq!(names(&page)[0], "Acosta, Farah", "by name");
+        click(&page, "button[aria-label=Sort]");
+        settle(10).await;
+        click(&page, ".sp-menu .menu-item:nth-of-type(3)");
+        settle(10).await;
+        assert_eq!(
+            &names(&page)[..3],
+            ["Acosta, Farah", "Okafor, Ade", "Kowalski, Linh"],
+            "highest first"
+        );
+        assert_eq!(text(&page, ".titem .tscore"), "50/60");
+
+        click(&page, "button[aria-label='Score shown']");
+        settle(10).await;
+        click(&page, ".sp-menu .menu-item:nth-of-type(1)");
+        settle(10).await;
+        assert_eq!(text(&page, ".titem .tscore"), "10/60", "visible now");
+
+        click(&page, "button[aria-label=Filter]");
+        settle(10).await;
+        click(&page, ".pop-menu input[type=checkbox]");
+        settle(10).await;
+        assert_eq!(names(&page), ["Kowalski, Linh"], "only late");
+        assert_eq!(text(&page, "button[aria-label=Filter] .dot"), "1");
+    }
+
+    #[wasm_bindgen_test]
+    async fn search_forgives_order_and_a_typo() {
+        let (page, _) = table();
+        click(&page, "button[aria-label='Switch to one list']");
+        for typed in ["acosta farah", "acsota"] {
+            search(&page, typed);
+            settle(10).await;
+            assert_eq!(names(&page), ["Acosta, Farah"], "{typed}");
+        }
+    }
+
+    #[wasm_bindgen_test]
+    async fn the_eye_asks_for_dropped_students() {
+        let (page, dropped) = table();
+        let eye = || {
+            page.query_selector("button[aria-label='Who’s shown']")
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(
+            eye().get_attribute("data-tip").unwrap(),
+            "Showing active students only"
+        );
+        click(&page, "button[aria-label='Who’s shown']");
+        settle(10).await;
+        click(&page, ".pop-menu input[type=checkbox]");
+        settle(10).await;
+        assert!(dropped.get_untracked());
+        assert_eq!(
+            eye().get_attribute("data-tip").unwrap(),
+            "Also showing dropped students"
+        );
+    }
+
+    #[wasm_bindgen_test]
+    async fn narrow_screens_peek_under_the_row() {
+        let ctx = Ctx {
+            selected: RwSignal::new(Some(2)),
+            view: RwSignal::new(View::default()),
+            flat: RwSignal::new(false),
+            star: 1,
+            course: StoredValue::new("c".into()),
+            base: StoredValue::new("/courses/c/assignments/a".into()),
+            narrow: RwSignal::new(true),
+        };
+        let r = class().rows[1].clone();
+        let page = mount(move || view! { <Router><Row r=r ctx=ctx/></Router> });
+        settle(10).await;
+        assert!(text(&page, ".inpeek .card-head").contains("l.kowalski@ufl.edu"));
+        ctx.narrow.set(false);
+        settle(10).await;
+        assert!(
+            all(&page, ".inpeek").is_empty(),
+            "wide screens peek beside the list"
+        );
+    }
+}
