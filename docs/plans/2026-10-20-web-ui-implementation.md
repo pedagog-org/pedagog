@@ -104,7 +104,7 @@ which design-only features come with it, and the order of the work.
   the api uses `jiff` (new dependency) with the system's tzdata for emails and
   sentences.
 - **Budget:** first load (wasm, js, css, Plex) at most 400 KB gzipped, checked in CI
-  (since raised: 520 KB, then 650 KB as a CI warning in `2026-12-12-web-results.md`);
+  (since raised: 520 KB, then 650 KB as a CI warning in `2026-12-12-web-results.md`, then 1 MB on 2026-12-13);
   release profile for the web crate: opt-level z, LTO, wasm-opt -Oz, panic=abort.
 - **Support:** the last two versions of Chrome, Edge, Firefox and Safari (desktop and
   mobile); English only, copy kept per screen; locale-aware number and date formatting.
