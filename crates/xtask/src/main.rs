@@ -68,7 +68,17 @@ enum Task {
         wait: bool,
     },
     /// The end-to-end tests on kind (all, or those whose names contain FILTER).
-    E2e { filters: Vec<String> },
+    E2e {
+        /// Keep the last run's course: the checks it passed count as done
+        /// (unless a filter names them), so only what changed runs again.
+        #[arg(long)]
+        reuse: bool,
+        /// Browser checks open `cargo xtask web-dev` (http://localhost:3000)
+        /// instead of the deployed bundle: a web change needs no `kind-load`.
+        #[arg(long)]
+        web_dev: bool,
+        filters: Vec<String>,
+    },
     /// Point git at the tracked hooks in .githooks/ (once per clone).
     InstallHooks,
     /// A psql shell on the dev database.
@@ -477,12 +487,22 @@ fn run(task: Task) -> Result<()> {
                 .args(&args);
             shown(&mut cmd)
         }
-        Task::E2e { filters } => {
+        Task::E2e {
+            reuse,
+            web_dev,
+            filters,
+        } => {
             let mut cmd = here(
                 "cargo",
                 &["test", "-q", "-p", "pedagog-e2e", "--test", "kind", "--"],
             );
             cmd.args(&filters).env("PEDAGOG_E2E", "1");
+            if reuse {
+                cmd.env("PEDAGOG_E2E_REUSE", "1");
+            }
+            if web_dev {
+                cmd.env("PEDAGOG_E2E_WEB", "http://localhost:3000");
+            }
             // For the browser checks.
             cmd.env("CHROMEDRIVER", find_chromedriver()?);
             shown(&mut cmd)
