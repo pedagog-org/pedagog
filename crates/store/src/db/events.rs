@@ -22,13 +22,23 @@ mod tests {
     use crate::db::submissions::tests::{current_build, submit};
     use crate::db::submissions::{RunOutcome, finish_run, start_grading};
 
-    async fn next(listener: &mut PgListener) -> String {
+    async fn next_any(listener: &mut PgListener) -> String {
         tokio::time::timeout(Duration::from_secs(5), listener.recv())
             .await
             .expect("an event")
             .expect("a notification")
             .payload()
             .to_owned()
+    }
+
+    /// The next event that isn't about a student's History (runs, builds).
+    async fn next(listener: &mut PgListener) -> String {
+        loop {
+            let event = next_any(listener).await;
+            if !event.contains(r#""kind" : "student""#) {
+                return event;
+            }
+        }
     }
 
     #[sqlx::test]
@@ -45,7 +55,7 @@ mod tests {
         listener.listen(CHANNEL).await?;
 
         activate(&pool, &s, ta.id).await?;
-        let student = next(&mut listener).await;
+        let student = next_any(&mut listener).await;
         assert!(
             student.contains(r#""kind" : "student""#)
                 && student.contains(&format!(r#""user" : {}"#, s.user_id.unwrap()))
