@@ -1,6 +1,6 @@
 //! The staff pages: a course's assignments as a table, an assignment's
 //! overview (its builds, making one current), uploading a version, and a
-//! build's page, and the Results tab. Instructors change things; graders see the same pages.
+//! build's page, the Results tab and one student's page. Instructors change things; graders see the same pages.
 
 pub mod build;
 pub mod describe;
@@ -10,6 +10,8 @@ pub mod overview;
 mod peek;
 pub mod results;
 mod results_popups;
+pub mod student;
+mod student_popups;
 pub mod table;
 pub mod upload;
 

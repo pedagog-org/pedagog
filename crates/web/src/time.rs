@@ -16,6 +16,35 @@ pub fn now_millis() -> f64 {
     Date::now()
 }
 
+/// Now, as RFC 3339 (UTC).
+pub fn iso_now() -> String {
+    String::from(Date::new_0().to_iso_string())
+}
+
+/// A `datetime-local` input's value (`2026-10-20T23:59`), local time.
+pub fn local_input(year: u32, month: u32, day: u32, hour: u32, minute: u32) -> String {
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}")
+}
+
+/// An RFC 3339 time as a `datetime-local` value in the viewer's zone.
+pub fn to_input(rfc3339: &str) -> Option<String> {
+    let ms = millis(rfc3339)?;
+    let d = Date::new(&JsValue::from_f64(ms));
+    Some(local_input(
+        d.get_full_year(),
+        d.get_month() + 1,
+        d.get_date(),
+        d.get_hours(),
+        d.get_minutes(),
+    ))
+}
+
+/// A `datetime-local` value (the viewer's zone) as RFC 3339, UTC.
+pub fn from_input(value: &str) -> Option<String> {
+    let d = Date::new(&JsValue::from_str(value));
+    (!d.get_time().is_nan()).then(|| String::from(d.to_iso_string()))
+}
+
 fn formatted(ms: f64, options: &[(&str, &str)]) -> Option<String> {
     let o = Object::new();
     for (k, v) in options {
