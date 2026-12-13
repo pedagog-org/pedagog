@@ -358,7 +358,7 @@ pub fn StaffTestView(test: StaffTest, open: RwSignal<bool>) -> impl IntoView {
     view! {
         <details class="test" node_ref=details open=open.get_untracked()
             on:toggle=move |_| if let Some(d) = details.get_untracked() && d.open() != open.get_untracked() { open.set(d.open()); }>
-            <summary><Icon name="chev" small=true/>{label}</summary>
+            <summary><svg class="i i-sm chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>{label}</summary>
             <div class="test-body">
                 {(!feedback.is_empty()).then(|| view! {
                     <div class="part">
@@ -423,6 +423,31 @@ fn Copy(text: String) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staff_see_in_words_whether_a_part_reaches_the_student() {
+        let part = |value, shown| PartShown {
+            value,
+            shown,
+            why: String::new(),
+        };
+        assert_eq!(
+            seen_words(&part(Visibility::AfterEnd, true)),
+            (true, "student sees now")
+        );
+        assert_eq!(
+            seen_words(&part(Visibility::Hidden, false)),
+            (false, "staff only")
+        );
+        assert_eq!(
+            seen_words(&part(Visibility::AfterPublish, false)),
+            (false, "shown on release")
+        );
+        assert_eq!(
+            seen_words(&part(Visibility::AfterEnd, false)),
+            (false, "shown after the deadline")
+        );
+    }
 
     fn step(result: Option<StepResult>, points: f64, worth: Option<f64>) -> Step {
         Step {

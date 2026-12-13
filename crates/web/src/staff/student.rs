@@ -57,6 +57,9 @@ pub fn Student() -> impl IntoView {
         invalidate(&format!("{}/results", base()));
         invalidate(&format!("{}/submissions", base()));
     };
+    // Kept above the page, so a refetch after an action doesn't lose what it said.
+    let notice = RwSignal::new(None::<(String, Option<UndoActivation>)>);
+    let refused = RwSignal::new(None::<String>);
     let popup = RwSignal::new(
         query
             .with_untracked(|q| q.get("submit").is_some())
@@ -88,11 +91,21 @@ pub fn Student() -> impl IntoView {
                         <button class="btn btn-sm" type="button" style="margin-top: 12px" on:click=move |_| refresh()>"Try again"</button>
                     }.into_any(),
                     (Some(Ok(p)), Some(Ok(s)), Some(Ok(a))) => view! {
-                        <Page page=p subs=s assignment=a base=base() course=course.get_untracked() popup=popup refresh=refresh/>
+                        <Page page=p subs=s assignment=a base=base() course=course.get_untracked() popup=popup notice=notice refused=refused refresh=refresh/>
                     }.into_any(),
                     _ => view! { <Loading rows=6/> }.into_any(),
                 }}
             </div>
+            // Here, not in the page, and read untracked: the refetch after it acts
+            // mustn't rebuild it before it says what it did.
+            {move || popup.get().and_then(|p| match (page.get_untracked(), subs.get_untracked(), assignment.get_untracked()) {
+                (Some(Ok(pg)), Some(Ok(s)), Some(Ok(a))) => Some(view! {
+                    <StudentPopups which=p page=pg subs=s base=base() course=course.get_untracked()
+                        due=a.assignment.dates.due.clone() late_due=a.assignment.dates.late_due.clone()
+                        close=move || popup.set(None) done=refresh/>
+                }),
+                _ => None,
+            })}
         </Shell>
     }
 }
@@ -103,6 +116,15 @@ pub fn display(p: &StaffStudentPage) -> String {
         p.email.clone()
     } else {
         p.name.clone()
+    }
+}
+
+/// Under the name: the email (unless it's the name shown), role and assignment.
+pub fn subline(p: &StaffStudentPage, assignment: &str) -> String {
+    if display(p) == p.email {
+        format!("{} · {assignment}", p.role)
+    } else {
+        format!("{} · {} · {assignment}", p.email, p.role)
     }
 }
 
@@ -159,6 +181,9 @@ pub fn history_line(h: &HistoryEntry) -> String {
             Some(via) => format!("{s} counts (made to by {who}, {via})"),
             None => format!("{who} made {s} count"),
         },
+        "deactivated" if d["via"] == "undo" => {
+            format!("{who} undid an activation: the latest submission counts again")
+        }
         "deactivated" => format!("{who} went back to the latest submission"),
         "activation_ended" => format!("{s} arrived, so #{} stopped counting", d["ended"]),
         "regraded" => {
@@ -193,6 +218,8 @@ fn Page(
     base: String,
     course: String,
     popup: RwSignal<Option<Pop>>,
+    notice: RwSignal<Option<(String, Option<UndoActivation>)>>,
+    refused: RwSignal<Option<String>>,
     refresh: impl Fn() + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let navigate = use_navigate();
@@ -212,10 +239,7 @@ fn Page(
     let outdated = run.as_ref().is_some_and(|r| r.outdated);
     let current = page.current_build;
     let due = assignment.assignment.dates.due.clone();
-    let late_due = assignment.assignment.dates.late_due.clone();
     let menu = RwSignal::new(false);
-    let notice = RwSignal::new(None::<(String, Option<UndoActivation>)>);
-    let refused = RwSignal::new(None::<String>);
     let stages_open = RwSignal::new(false);
     let picking = RwSignal::new(false);
     let when = |s: &str| crate::time::moment(s).map_or(s.to_owned(), |m| m.text);
@@ -297,6 +321,7 @@ fn Page(
         let email = String::from(js_sys::encode_uri_component(&page.email));
         move |s: &SubmissionRow| {
             picking.set(false);
+            notice.set(None);
             let to = if s.counts {
                 format!("{base}/students/{email}")
             } else {
@@ -322,7 +347,10 @@ fn Page(
     );
     let all_open = move || openable.with_value(|o| o.iter().all(|s| s.get()));
     let set_all = move |to: bool| openable.with_value(|o| o.iter().for_each(|s| s.set(to)));
-    let passed = tests.iter().filter(|t| t.status == Status::Pass).count();
+    // Extra credit isn't owed, so it isn't counted as passed or not.
+    let owed = tests.iter().filter(|t| t.shown.extra_credit.is_none());
+    let passed = owed.clone().filter(|t| t.status == Status::Pass).count();
+    let owed_n = owed.count();
     let star = page
         .stages
         .as_ref()
@@ -381,7 +409,7 @@ fn Page(
         <div class="page-head" style="margin-bottom: 16px">
             <div class="stack g-1">
                 <h1 class="title">{name.clone()}</h1>
-                <span class="muted small">{format!("{} · {} · {}", page.email, page.role, assignment.assignment.name)}</span>
+                <span class="muted small">{subline(&page, &assignment.assignment.name)}</span>
             </div>
         </div>
         <div class="stack g-4">
@@ -505,7 +533,7 @@ fn Page(
                                     s.iter().enumerate().map(|(i, x)| view! {
                                         <div class="stg" class:on=i == star tabindex="0" data-tip=lost_at(&stage_tests, i)>
                                             <span class="small">{(i == star).then(|| view! { <Icon name="star" small=true/>" " })}{STAGES[i]}
-                                                <span class="xs faint">{match i { _ if i == star => " · they see now", 3 => " · staff only", 2 => " · on release", _ => "" }}</span>
+                                                {(i == 3).then(|| view! { <span class="xs faint">" · staff only"</span> })}
                                             </span>
                                             <span class="pbar"><span style=format!("width: {}%", pct(x.score, x.total))></span></span>
                                             <span class="num strong small">{num(x.score)}<span class="faint" style="font-weight: 400">{format!("/{}", num(x.total))}</span></span>
@@ -550,7 +578,7 @@ fn Page(
                 </div></div>
             })}
             {(!tests.is_empty()).then(|| {
-                let n = tests.len();
+                let n = owed_n;
                 view! {
                     <div class="tests">
                         <div class="tests-head">
@@ -585,10 +613,6 @@ fn Page(
             })}
             <History path=format!("{base}/results/{}/history", String::from(js_sys::encode_uri_component(&page.email)))/>
         </div>
-        {move || popup.get().map(|p| view! {
-            <StudentPopups which=p page=page.clone() subs=subs.clone() base=base.clone() course=course.clone()
-                due=due.clone() late_due=late_due.clone() close=move || popup.set(None) done=refresh/>
-        })}
     }
 }
 
@@ -691,11 +715,308 @@ mod tests {
         );
         assert_eq!(
             history_line(&entry(
+                "deactivated",
+                Some("ta@x"),
+                serde_json::json!({"via": "undo"})
+            )),
+            "ta@x undid an activation: the latest submission counts again"
+        );
+        assert_eq!(
+            history_line(&entry(
                 "activation_ended",
                 None,
                 serde_json::json!({"ended": 9})
             )),
             "#12 arrived, so #9 stopped counting"
+        );
+    }
+}
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod browser {
+    use leptos_router::components::Router;
+    use pedagog_core::api::{
+        AssignmentCounts, DatesView, PartShown, StaffAssignment, StaffRun, StaffVisibility,
+        StageScore, SubmitRules, Window,
+    };
+    use pedagog_core::view::{ShownTest, Stage};
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_test::*;
+
+    use super::*;
+    use crate::staff::student_popups::{Pop, StudentPopups};
+    use crate::testing::{all, mount, settle, text};
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    fn part(value: Visibility, shown: bool) -> PartShown {
+        PartShown {
+            value,
+            shown,
+            why: "because".into(),
+        }
+    }
+
+    fn test(name: &str, status: Status, error: &str, sanitized: &str) -> StaffTest {
+        let score = if status == Status::Pass { 2.0 } else { 0.0 };
+        StaffTest {
+            name: name.into(),
+            node: format!("tests/test_ll.py::{name}"),
+            id: Some(name.into()),
+            status,
+            score,
+            max: 2.0,
+            visibility: StaffVisibility {
+                score: part(Visibility::Visible, true),
+                feedback: part(Visibility::Visible, true),
+                stdout: part(Visibility::Visible, true),
+                error: part(Visibility::AfterPublish, false),
+            },
+            items: vec![],
+            feedback: String::new(),
+            stdout: String::new(),
+            error: error.into(),
+            trace: String::new(),
+            error_sanitized: sanitized.into(),
+            students_get: (!error.is_empty()).then(|| {
+                if sanitized.is_empty() {
+                    "raw"
+                } else {
+                    "sanitized"
+                }
+                .into()
+            }),
+            shown: ShownTest {
+                name: name.into(),
+                number: None,
+                status,
+                score,
+                max: 2.0,
+                extra_credit: None,
+                feedback: None,
+                stdout: None,
+                error: (!error.is_empty()).then(|| error.into()),
+                error_sanitized: !sanitized.is_empty(),
+            },
+        }
+    }
+
+    fn student() -> StaffStudentPage {
+        StaffStudentPage {
+            email: "l.nguyen@ufl.edu".into(),
+            name: "Nguyen, Linh".into(),
+            role: "student".into(),
+            submission: 7,
+            counts: true,
+            activated_by: None,
+            counted_at: "2026-10-20T22:00:00Z".into(),
+            created_at: "2026-10-20T22:00:00Z".into(),
+            submitted_by: None,
+            late: None,
+            run: Some(StaffRun {
+                id: 1,
+                status: "graded".into(),
+                error_kind: None,
+                error: None,
+                problems: vec![],
+                log_tail: Some("run 1 start".into()),
+                build: 14,
+                outdated: false,
+                regrade: false,
+            }),
+            current_build: Some(14),
+            earlier: None,
+            run_output: Some("collected 3 items".into()),
+            run_output_sanitized: None,
+            warnings: vec![],
+            stages: Some(
+                Stage::ALL
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| StageScore {
+                        stage: *s,
+                        score: 2.0,
+                        total: 6.0,
+                        passed: 1,
+                        tests: 3,
+                        student_sees: i == 0,
+                    })
+                    .collect(),
+            ),
+            student_is_told: None,
+            tests: Some(vec![
+                test("push", Status::Pass, "", ""),
+                test(
+                    "pop",
+                    Status::Fail,
+                    "AssertionError: assert 3 == 4\ntest source",
+                    "linked_list.py:9: AssertionError",
+                ),
+                test("len", Status::Fail, "IndexError", ""),
+            ]),
+            rules: Some(SubmitRules {
+                required: vec!["linked_list.py".into()],
+                max_bytes: Some(1 << 20),
+                unpack_archives: true,
+                strip_wrapper: true,
+            }),
+        }
+    }
+
+    fn assignment() -> StaffAssignmentPage {
+        StaffAssignmentPage {
+            course: "c".into(),
+            assignment: StaffAssignment {
+                slug: "ll".into(),
+                name: "Linked lists".into(),
+                dates: DatesView {
+                    open: None,
+                    due: Some("2026-10-20T23:59:00Z".into()),
+                    late_due: Some("2099-01-01T00:00:00Z".into()),
+                },
+                window: Window::Open,
+                status: "open".into(),
+                current_build: Some(14),
+                latest_build: None,
+                counts: AssignmentCounts::default(),
+            },
+            current_since: None,
+            released_at: None,
+            students_see_raw_errors: false,
+            builds: vec![],
+        }
+    }
+
+    fn click(root: &web_sys::HtmlElement, css: &str) {
+        root.query_selector(css)
+            .unwrap()
+            .unwrap_or_else(|| panic!("no {css}"))
+            .unchecked_into::<web_sys::HtmlElement>()
+            .click();
+    }
+
+    fn page() -> web_sys::HtmlElement {
+        mount(|| {
+            view! {
+                <Router>
+                    <Page page=student() subs=vec![] assignment=assignment() base="/courses/c/assignments/ll".into() course="c".into()
+                        popup=RwSignal::new(None) notice=RwSignal::new(None) refused=RwSignal::new(None) refresh=|| ()/>
+                </Router>
+            }
+        })
+    }
+
+    #[wasm_bindgen_test]
+    async fn tests_open_only_with_something_in_them() {
+        let page = page();
+        settle(10).await;
+        assert_eq!(
+            all(&page, ".test.flat").len(),
+            1,
+            "push passed with nothing to show"
+        );
+        assert_eq!(all(&page, "details.test").len(), 2);
+        assert_eq!(
+            all(&page, "details.test[open]").len(),
+            2,
+            "the failures open"
+        );
+        let pop = text(&page, "details.test:nth-of-type(1) .test-body");
+        assert!(
+            pop.contains("The error the student sees") && pop.contains("shown on release"),
+            "{pop}"
+        );
+        assert!(
+            pop.contains("The raw error") && pop.contains("staff only"),
+            "{pop}"
+        );
+        assert!(text(&page, ".tests-head").contains("1 of 3 passed"));
+    }
+
+    #[wasm_bindgen_test]
+    async fn one_button_closes_and_opens_every_test() {
+        let page = page();
+        settle(10).await;
+        click(&page, ".hbtn");
+        settle(10).await;
+        assert!(all(&page, "details.test[open]").is_empty(), "closed all");
+        assert_eq!(
+            page.query_selector(".hbtn")
+                .unwrap()
+                .unwrap()
+                .get_attribute("aria-label")
+                .unwrap(),
+            "Open all"
+        );
+        click(&page, ".hbtn");
+        settle(10).await;
+        assert_eq!(all(&page, "details.test[open]").len(), 2, "opened all");
+    }
+
+    #[wasm_bindgen_test]
+    async fn the_score_opens_into_stages_with_what_was_lost() {
+        let page = page();
+        settle(10).await;
+        assert!(
+            text(&page, ".stg-note").contains("Linh sees 2 / 6 now")
+                || text(&page, ".stg-note").contains("Nguyen sees 2 / 6 now")
+        );
+        click(&page, ".stg-h");
+        settle(10).await;
+        let rows = all(&page, ".stg:not(.stg-h)");
+        assert_eq!(rows.len(), 4);
+        assert_eq!(
+            rows[0].get_attribute("data-tip").unwrap(),
+            "Lost here: pop −2, len −2"
+        );
+        assert_eq!(
+            rows[1].get_attribute("data-tip").unwrap(),
+            "Nothing lost in this stage"
+        );
+    }
+
+    #[wasm_bindgen_test]
+    async fn submitting_for_them_offers_due_and_late_until_but_not_the_future() {
+        let popup = mount(|| {
+            view! {
+                <StudentPopups which=Pop::SubmitFor page=student() subs=vec![] base="/courses/c/assignments/ll".into() course="c".into()
+                    due=Some("2026-10-20T23:59:00Z".into()) late_due=Some("2099-01-01T00:00:00Z".into()) close=|| () done=|| ()/>
+            }
+        });
+        settle(10).await;
+        assert!(text(&popup, ".dialog-b").contains("must include linked_list.py"));
+        let send = popup
+            .query_selector(".dialog-f .btn-primary")
+            .unwrap()
+            .unwrap();
+        assert!(send.has_attribute("disabled"), "nothing picked yet");
+        let radios = all(&popup, "input[name=sf-at]");
+        radios
+            .last()
+            .unwrap()
+            .unchecked_ref::<web_sys::HtmlElement>()
+            .click();
+        settle(10).await;
+        let chips = all(&popup, ".chipbtn");
+        assert_eq!(chips.len(), 2);
+        assert!(
+            !chips[0].has_attribute("disabled"),
+            "the deadline has passed"
+        );
+        assert!(
+            chips[1].has_attribute("disabled"),
+            "late until is still ahead"
+        );
+        chips[0].unchecked_ref::<web_sys::HtmlElement>().click();
+        settle(10).await;
+        let input: web_sys::HtmlInputElement = popup
+            .query_selector("input[type=datetime-local]")
+            .unwrap()
+            .unwrap()
+            .unchecked_into();
+        assert_eq!(
+            Some(input.value()),
+            crate::time::to_input("2026-10-20T23:59:00Z")
         );
     }
 }

@@ -1735,6 +1735,76 @@ fn web_results(e: &Env) -> Result<String> {
     said
 }
 
+/// An instructor, on the late student's page: makes the earlier submission
+/// count, undoes it, puts the counting one's time back to its arrival, and
+/// reads both in the History.
+fn web_student(e: &Env) -> Result<String> {
+    let (course, prof) = (e.course.clone(), Persona::new("prof", &e.prof.email));
+    let late = student("late").email;
+    in_browser("web-student", |c| async move {
+        use fantoccini::Locator;
+        log_in(&c, &prof).await?;
+        let page = format!(
+            "{}/courses/{course}/assignments/{UPLOAD_ID}/students/{}",
+            base(),
+            late.replace('@', "%40")
+        );
+        c.goto(&page).await.map_err(cmd)?;
+        let click = |css: &'static str| {
+            let c = c.clone();
+            async move {
+                element(&c, Duration::from_secs(30), css)
+                    .await?
+                    .click()
+                    .await
+                    .map_err(cmd)
+            }
+        };
+        click(".picker").await?;
+        click(".pick-menu .srow:not(.on)").await?;
+        click("button[aria-label='Make this submission count']").await?;
+        let said = element(&c, Duration::from_secs(30), ".alert[role=status]")
+            .await?
+            .text()
+            .await
+            .map_err(cmd)?;
+        require(said.contains("It counts now"), || {
+            format!("activating said {said:?}")
+        })?;
+        click(".alert[role=status] button").await?;
+        c.wait()
+            .at_most(Duration::from_secs(30))
+            .for_element(Locator::XPath("//*[@role='status'][contains(., 'Undone')]"))
+            .await
+            .map_err(|x| format!("waiting for the undo: {x}"))?;
+
+        c.goto(&page).await.map_err(cmd)?;
+        click("button[aria-label='Change counted time']").await?;
+        click(".dialog-b .btn-ghost").await?;
+        let retimed = element(&c, Duration::from_secs(30), ".dialog-b [role=status]")
+            .await?
+            .text()
+            .await
+            .map_err(cmd)?;
+        require(retimed.contains("It counts at"), || {
+            format!("retiming said {retimed:?}")
+        })?;
+        click(".dialog-f .btn-primary").await?;
+
+        click(".staff-card:last-of-type > summary").await?;
+        for line in ["made #", "undid an activation", "counted time"] {
+            c.wait()
+                .at_most(Duration::from_secs(30))
+                .for_element(Locator::XPath(&format!(
+                    "//ul[@class='hist-list']/li[contains(., '{line}')]"
+                )))
+                .await
+                .map_err(|x| format!("waiting for {line:?} in the History: {x}"))?;
+        }
+        Ok("made an earlier submission count in the browser, undid it, moved a counted time back to its arrival; the History lists each".into())
+    })
+}
+
 type Check = fn(&Env) -> Result<String>;
 
 /// A check: what it builds on, its lane (checks in a lane share state, such as
@@ -1917,6 +1987,12 @@ const CHECKS: &[Spec] = &[
         "web_results",
         web_results,
         &["late_closed_and_on_behalf", "submissions_are_graded"],
+        UPLOAD,
+    ),
+    spec(
+        "web_student",
+        web_student,
+        &["late_closed_and_on_behalf", "web_results"],
         UPLOAD,
     ),
     spec(
