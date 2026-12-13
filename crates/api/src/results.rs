@@ -213,6 +213,8 @@ pub(crate) async fn page(
             user,
             email,
             name,
+            given: m.and_then(|m| m.user.given.clone()),
+            family: m.and_then(|m| m.user.family.clone()),
             role: m.map(|m| m.role.to_string()),
             dropped: m.is_some_and(|m| m.dropped_at.is_some()),
             submission: s.map(|s| s.id),
@@ -262,11 +264,8 @@ pub(crate) async fn page(
             rows.push(row(c.user_id, email, String::new(), None));
         }
     }
-    rows.sort_by(|x, y| {
-        let key = |r: &ResultRow| (r.name.to_lowercase(), r.email.clone());
-        let (kx, ky) = (key(x), key(y));
-        // Unnamed rows after named ones.
-        (kx.0.is_empty(), kx).cmp(&(ky.0.is_empty(), ky))
+    rows.sort_by_cached_key(|r| {
+        pedagog_core::names::sort_key(r.given.as_deref(), r.family.as_deref(), &r.email)
     });
     let submitted = members
         .iter()
@@ -958,6 +957,14 @@ mod tests {
         Ok(acc.submission_id)
     }
 
+    /// A results list's row for `email`.
+    fn row_of<'a>(list: &'a serde_json::Value, email: &str) -> &'a serde_json::Value {
+        list["rows"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|r| r["email"] == email))
+            .unwrap_or_else(|| panic!("no row for {email}"))
+    }
+
     const BASE: &str = "/courses/cop3502-f26/assignments/linked-list";
 
     #[sqlx::test(migrations = "../store/migrations")]
@@ -975,9 +982,18 @@ mod tests {
             (Some(2), Some(3))
         );
         let rows = list["rows"].as_array().unwrap();
-        assert_eq!(rows[0]["name"], "Alice Zed", "sorted by name");
-        assert_eq!(rows[1]["error_kind"], "load");
-        let stages = rows[0]["stages"].as_array().unwrap();
+        let names: Vec<&str> = rows.iter().map(|r| r["name"].as_str().unwrap()).collect();
+        assert_eq!(
+            names,
+            ["Bob Abel", "Carol", "Alice Zed"],
+            "by family name, else given"
+        );
+        assert_eq!(
+            (rows[2]["given"].as_str(), rows[2]["family"].as_str()),
+            (Some("Alice"), Some("Zed"))
+        );
+        assert_eq!(rows[0]["error_kind"], "load");
+        let stages = rows[2]["stages"].as_array().unwrap();
         assert_eq!(
             (stages[0]["score"].as_f64(), stages[0]["total"].as_f64()),
             (Some(2.0), Some(2.0))
@@ -989,12 +1005,12 @@ mod tests {
         );
         assert_eq!(rows.len(), 3, "carol hasn't submitted but is listed");
         assert_eq!(
-            (rows[2]["email"].as_str(), rows[2]["submission"].is_null()),
+            (rows[1]["email"].as_str(), rows[1]["submission"].is_null()),
             (Some("carol@ufl.edu"), true)
         );
         let one = json(get(&format!("{url}{BASE}/results?search=bob"), &ta).await).await;
         assert_eq!(one["rows"].as_array().unwrap().len(), 1);
-        let bob_id = rows[1]["user"].as_i64().unwrap();
+        let bob_id = rows[0]["user"].as_i64().unwrap();
         let by_id = json(get(&format!("{url}{BASE}/results?users={bob_id}"), &ta).await).await;
         assert_eq!(by_id["rows"][0]["email"], "bob@ufl.edu");
 
@@ -1043,8 +1059,8 @@ mod tests {
         assert_eq!(list["current_build"], new);
         assert_eq!(
             (
-                list["rows"][0]["outdated"].as_bool(),
-                list["rows"][0]["build"].as_i64()
+                row_of(&list, "alice@ufl.edu")["outdated"].as_bool(),
+                row_of(&list, "alice@ufl.edu")["build"].as_i64()
             ),
             (Some(true), Some(old))
         );
@@ -1059,7 +1075,7 @@ mod tests {
         assert_eq!(r.status(), 202);
         assert_eq!(json(r).await["build"], new);
         let list = json(get(&format!("{url}{BASE}/results"), &ta).await).await;
-        let alice = &list["rows"][0];
+        let alice = row_of(&list, "alice@ufl.edu");
         assert_eq!(alice["email"], "alice@ufl.edu");
         assert_eq!(
             (
@@ -1213,7 +1229,8 @@ mod tests {
         assert_eq!(undo.status(), 200);
         let list = json(get(&format!("{url}{BASE}/results"), &ta).await).await;
         assert_eq!(
-            list["rows"][0]["submission"], latest,
+            row_of(&list, "alice@ufl.edu")["submission"],
+            latest,
             "the latest counts again"
         );
 
@@ -1278,7 +1295,7 @@ mod tests {
         let mut lines = text.lines();
         let header = lines.next().unwrap();
         assert!(
-            header.starts_with("email,name,kind,status,visible_now (2),after_deadline (")
+            header.starts_with("email,name,family_name,given_name,kind,status,visible_now (2),after_deadline (")
                 && header.contains(",counted_at,arrived_at,late_minutes,submission,build,outdated,activated_by,sent_by,failure,"),
             "{header}"
         );
@@ -1286,11 +1303,13 @@ mod tests {
             header.contains(",failure,push (2)"),
             "a column per test: {header}"
         );
-        let rows: Vec<&str> = lines.collect();
+        let mut rows: Vec<&str> = lines.collect();
         assert_eq!(rows.len(), 3, "carol too, though she hasn't submitted");
+        // By family name (Abel, Carol, Zed); checked here by email.
+        rows.sort();
         assert!(rows[0].contains(",,,2"), "her points per test: {}", rows[0]);
         assert!(
-            rows[0].starts_with("alice@ufl.edu,Alice Zed,student,graded,2,"),
+            rows[0].starts_with("alice@ufl.edu,Alice Zed,Zed,Alice,student,graded,2,"),
             "{}",
             rows[0]
         );
@@ -1300,14 +1319,14 @@ mod tests {
             rows[0]
         );
         assert!(
-            rows[1].starts_with("bob@ufl.edu,Bob Abel,student,couldn't be graded,,,,,")
+            rows[1].starts_with("bob@ufl.edu,Bob Abel,Abel,Bob,student,couldn't be graded,,,,,")
                 && rows[1].contains(&format!(",{bob},"))
                 && rows[1].contains("the tests couldn't run with your code"),
             "{}",
             rows[1]
         );
         assert!(
-            rows[2].starts_with("carol@ufl.edu,Carol,student,not submitted,,,,,,,,,"),
+            rows[2].starts_with("carol@ufl.edu,Carol,,Carol,student,not submitted,,,,,,,,,"),
             "{}",
             rows[2]
         );
@@ -1333,8 +1352,8 @@ mod tests {
         assert_eq!(
             asked,
             serde_json::json!({"items": [
-                {"submission": alice, "folder": "alice@ufl.edu"},
-                {"submission": bob, "folder": "bob@ufl.edu"}
+                {"submission": bob, "folder": "bob@ufl.edu"},
+                {"submission": alice, "folder": "alice@ufl.edu"}
             ], "results": true}),
             "a folder per email for those who submitted, results included"
         );

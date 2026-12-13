@@ -38,7 +38,8 @@ pub fn sort_key(
     let lower = |s: Option<&str>| part(s).unwrap_or_default().to_lowercase();
     (
         part(family).is_none() && part(given).is_none(),
-        lower(family),
+        // One-word names (no family name) sort by that word.
+        lower(part(family).or(part(given))),
         lower(given),
         email.to_lowercase(),
     )
@@ -104,9 +105,10 @@ mod tests {
             sort_key(None, None, "a@x"),
             sort_key(Some("Amy"), Some("adams"), "y@x"),
             sort_key(Some("Bo"), Some("Brown"), "b@x"),
+            sort_key(Some("Cher"), None, "c@x"),
         ];
         people.sort();
         let emails: Vec<&str> = people.iter().map(|p| p.3.as_str()).collect();
-        assert_eq!(emails, ["y@x", "z@x", "b@x", "a@x"]);
+        assert_eq!(emails, ["y@x", "z@x", "b@x", "c@x", "a@x"]);
     }
 }

@@ -93,6 +93,9 @@ pub fn view(u: &User) -> UserView {
     UserView {
         email: u.email.clone(),
         name: u.name.clone(),
+        given: u.given.clone(),
+        family: u.family.clone(),
+        preferred: u.preferred.clone(),
         role: u.role.to_string(),
     }
 }

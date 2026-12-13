@@ -45,6 +45,7 @@ fn api(state: AppState) -> Router {
         .route("/auth/finish", post(finish))
         .route("/auth/logout", post(logout))
         .route("/me", get(me))
+        .route("/me/name", axum::routing::put(my_name))
         .route("/me/courses", get(crate::student::home))
         .route(
             "/client-errors",
@@ -162,6 +163,10 @@ fn api(state: AppState) -> Router {
         .route("/courses/{course}/members", get(members::list))
         .route("/courses/{course}/members/import", post(members::import))
         .route(
+            "/courses/{course}/members/{query}/name",
+            axum::routing::put(members::rename),
+        )
+        .route(
             "/courses/{course}/members/{query}",
             get(members::show).put(members::add).delete(members::remove),
         )
@@ -269,6 +274,22 @@ async fn logout(State(state): State<AppState>, current: CurrentUser) -> Result<R
         .map_err(|e| internal("ending the session", e))?;
     let clear = format!("{COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
     Ok((StatusCode::NO_CONTENT, AppendHeaders([(SET_COOKIE, clear)])).into_response())
+}
+
+/// Your preferred name: only you set it.
+async fn my_name(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Json(body): Json<pedagog_core::api::PreferredName>,
+) -> Result<Response, ApiError> {
+    db::set_preferred(&state.pool, current.user.id, body.preferred.as_deref())
+        .await
+        .map_err(|e| internal("setting your name", e))?;
+    let user = db::user_by_email(&state.pool, &current.user.email)
+        .await
+        .map_err(|e| internal("reading you", e))?
+        .ok_or_else(|| internal("reading you", "gone"))?;
+    Ok(Json(crate::users::view(&user)).into_response())
 }
 
 async fn me(State(state): State<AppState>, current: CurrentUser) -> Result<Response, ApiError> {

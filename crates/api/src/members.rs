@@ -25,28 +25,20 @@ use crate::users::{CANDIDATES, Pick, forbidden, parse_role, pick, valid_email};
 
 const ROLES: &str = "instructor, grader or student";
 
-#[derive(Serialize)]
-pub struct MemberView {
-    email: String,
-    name: String,
-    role: String,
-    source: String,
-    added_by: Option<String>,
-    joined_at: String,
-    dropped_at: Option<String>,
-}
+pub use pedagog_core::api::Member as MemberView;
 
-impl From<&Membership> for MemberView {
-    fn from(m: &Membership) -> Self {
-        Self {
-            email: m.user.email.clone(),
-            name: m.user.name.clone(),
-            role: m.role.to_string(),
-            source: m.source.to_string(),
-            added_by: m.added_by.clone(),
-            joined_at: m.joined_at.clone(),
-            dropped_at: m.dropped_at.clone(),
-        }
+fn member_view(m: &Membership) -> MemberView {
+    MemberView {
+        email: m.user.email.clone(),
+        name: m.user.name.clone(),
+        given: m.user.given.clone(),
+        family: m.user.family.clone(),
+        preferred: m.user.preferred.clone(),
+        role: m.role.to_string(),
+        source: m.source.to_string(),
+        added_by: m.added_by.clone(),
+        joined_at: m.joined_at.clone(),
+        dropped_at: m.dropped_at.clone(),
     }
 }
 
@@ -92,7 +84,7 @@ pub async fn list(
     let members = db::members(&state.pool, &course, role, q.dropped)
         .await
         .map_err(|e| internal("reading the members", e))?;
-    Ok(Json(members.iter().map(MemberView::from).collect::<Vec<_>>()).into_response())
+    Ok(Json(members.iter().map(member_view).collect::<Vec<_>>()).into_response())
 }
 
 /// One member, found by part of their email or name.
@@ -107,11 +99,9 @@ pub async fn show(
         .map_err(|e| internal("finding members", e))?;
     let wanted = query.trim().to_lowercase();
     match pick(found, |m| m.user.email == wanted) {
-        Pick::One(m) => {
-            Ok(Json(serde_json::json!({ "member": MemberView::from(&m) })).into_response())
-        }
+        Pick::One(m) => Ok(Json(serde_json::json!({ "member": member_view(&m) })).into_response()),
         Pick::Many(ms, more) => Ok(Json(serde_json::json!({
-            "matches": ms.iter().map(MemberView::from).collect::<Vec<_>>(),
+            "matches": ms.iter().map(member_view).collect::<Vec<_>>(),
             "more": more,
         }))
         .into_response()),
@@ -125,8 +115,12 @@ pub async fn show(
 #[derive(Deserialize)]
 pub struct AddBody {
     role: Option<String>,
+    /// One string, split into given and family (as imports do)…
     #[serde(default)]
     name: String,
+    /// …or the two parts; either part replaces the split one.
+    given: Option<String>,
+    family: Option<String>,
 }
 
 /// Add someone (creating the user if needed), restore them if dropped, or
@@ -146,6 +140,13 @@ pub async fn add(
     let user = db::upsert_user(&state.pool, &email, &body.name)
         .await
         .map_err(|e| internal("adding the user", e))?;
+    if body.given.is_some() || body.family.is_some() {
+        let given = body.given.as_deref().or(user.given.as_deref());
+        let family = body.family.as_deref().or(user.family.as_deref());
+        db::set_names(&state.pool, user.id, given, family)
+            .await
+            .map_err(|e| internal("setting the names", e))?;
+    }
     let joined = db::add_member(
         &state.pool,
         &course,
@@ -166,6 +167,47 @@ pub async fn add(
     tracing::info!(by = current.user.id, %course, user = user.id, %role, change, "member added");
     Ok(Json(serde_json::json!({ "email": email, "role": role.to_string(), "change": change, "from": from }))
         .into_response())
+}
+
+#[derive(Deserialize)]
+pub struct NameBody {
+    given: Option<String>,
+    family: Option<String>,
+}
+
+/// Set a member's given and family names (instructors and admins); their
+/// preferred name is theirs alone (`PUT /me/name`).
+pub async fn rename(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path((course, email)): Path<(String, String)>,
+    Json(body): Json<NameBody>,
+) -> Result<Response, ApiError> {
+    require(&state, &course, &current, Need::Manage).await?;
+    let email = valid_email(&email)?;
+    let found = db::find_members(&state.pool, &course, &email, 1)
+        .await
+        .map_err(|e| internal("finding the member", e))?;
+    let Some(m) = found.into_iter().find(|m| m.user.email == email) else {
+        return Err(refused(
+            StatusCode::NOT_FOUND,
+            format!("{email} isn't a member of {course}"),
+        ));
+    };
+    db::set_names(
+        &state.pool,
+        m.user.id,
+        body.given.as_deref(),
+        body.family.as_deref(),
+    )
+    .await
+    .map_err(|e| internal("setting the names", e))?;
+    tracing::info!(by = current.user.id, %course, user = m.user.id, "member renamed");
+    let again = db::find_members(&state.pool, &course, &email, 1)
+        .await
+        .map_err(|e| internal("reading the member", e))?;
+    let m = again.iter().find(|m| m.user.email == email).unwrap_or(&m);
+    Ok(Json(serde_json::json!({ "member": member_view(m) })).into_response())
 }
 
 /// Drop a member: instructors drop anyone (the instructor rules apply);
@@ -503,6 +545,77 @@ mod tests {
                 .status(),
             404
         );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn instructors_set_given_and_family_names_and_only_you_your_preferred(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let (url, outbox, prof) = course(&pool).await;
+        let member = |email: &'static str| {
+            let (url, prof) = (url.clone(), prof.clone());
+            async move {
+                json(get(&format!("{url}/courses/cop3502-f26/members/{email}"), &prof).await).await
+                    ["member"]
+                    .clone()
+            }
+        };
+        put_json(
+            &format!("{url}/courses/cop3502-f26/members/linh@ufl.edu"),
+            serde_json::json!({ "given": "Linh", "family": "Nguyen" }),
+            &prof,
+        )
+        .await;
+        let m = member("linh@ufl.edu").await;
+        assert_eq!(
+            (m["name"].as_str(), m["family"].as_str()),
+            (Some("Linh Nguyen"), Some("Nguyen"))
+        );
+
+        let linh = login(&url, &outbox, "linh@ufl.edu").await;
+        let me = put_json(
+            &format!("{url}/me/name"),
+            serde_json::json!({ "preferred": "Lin" }),
+            &linh,
+        )
+        .await;
+        assert_eq!(json(me).await["name"], "Lin Nguyen");
+        // An import's name sets given and family, never the preferred name.
+        put_json(
+            &format!("{url}/courses/cop3502-f26/members/linh@ufl.edu"),
+            serde_json::json!({ "name": "Nguyen, Linh Thi" }),
+            &prof,
+        )
+        .await;
+        let m = member("linh@ufl.edu").await;
+        assert_eq!(
+            (
+                m["given"].as_str(),
+                m["preferred"].as_str(),
+                m["name"].as_str()
+            ),
+            (Some("Linh Thi"), Some("Lin"), Some("Lin Nguyen"))
+        );
+        let r = put_json(
+            &format!("{url}/courses/cop3502-f26/members/linh@ufl.edu/name"),
+            serde_json::json!({ "given": "Linh", "family": "Tran" }),
+            &prof,
+        )
+        .await;
+        let m = json(r).await["member"].clone();
+        assert_eq!(
+            (m["name"].as_str(), m["role"].as_str()),
+            (Some("Lin Tran"), Some("student")),
+            "a name edit leaves the role alone"
+        );
+        let r = put_json(
+            &format!("{url}/courses/cop3502-f26/members/prof@ufl.edu/name"),
+            serde_json::json!({ "given": "X" }),
+            &linh,
+        )
+        .await;
+        assert_eq!(r.status(), 403, "students don't edit names");
         Ok(())
     }
 
