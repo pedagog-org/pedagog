@@ -63,6 +63,9 @@ pub enum Command {
     /// Change when a student's submission counts as sent (course staff), for
     /// lateness; it then counts.
     Retime(RetimeArgs),
+    /// Save a submission's files as a .zip (yours, or a student's for staff,
+    /// with its results file), or every student's (--all, staff).
+    Download(DownloadArgs),
 }
 
 #[derive(clap::Args)]
@@ -520,6 +523,25 @@ pub enum ResultsCmd {
         #[arg(long)]
         submission: Option<i64>,
     },
+    /// The class's results as a CSV (staff): a row per student, with the four
+    /// stage scores, times, lateness and what happened.
+    Export {
+        assignment: String,
+        #[arg(short = 'c', long)]
+        course: Option<String>,
+        /// Include dropped students.
+        #[arg(long)]
+        dropped: bool,
+        /// Include instructors' and graders' own submissions.
+        #[arg(long)]
+        staff: bool,
+        /// Add a points column per test of the current build.
+        #[arg(long)]
+        tests: bool,
+        /// Where to write it (`-`: standard output) [default: its name, here].
+        #[arg(short = 'o', long, value_name = "FILE")]
+        out: Option<String>,
+    },
     /// What happened to a student's submissions (staff): arrivals, counted-time
     /// changes, activations and regrades, newest first.
     History {
@@ -610,6 +632,35 @@ pub struct RetimeArgs {
     /// An RFC 3339 time up to now, or `arrived` (back to when it arrived).
     #[arg(long, value_name = "WHEN")]
     pub at: String,
+    #[arg(short = 'c', long)]
+    pub course: Option<String>,
+}
+
+#[derive(clap::Args)]
+pub struct DownloadArgs {
+    /// The assignment's id.
+    pub assignment: String,
+    /// A student's counting submission, by email (staff).
+    #[arg(long = "for", value_name = "EMAIL", conflicts_with = "all")]
+    pub for_: Option<String>,
+    /// A specific submission, by id.
+    #[arg(long, conflicts_with = "all")]
+    pub submission: Option<i64>,
+    /// Every student's counting submission, a folder each (staff).
+    #[arg(long)]
+    pub all: bool,
+    /// With --all: include dropped students.
+    #[arg(long, requires = "all")]
+    pub dropped: bool,
+    /// With --all: include instructors' and graders' own submissions.
+    #[arg(long, requires = "all")]
+    pub staff: bool,
+    /// The folder to save into [default: here].
+    #[arg(short = 'o', long, value_name = "DIR")]
+    pub out: Option<PathBuf>,
+    /// Unpack it into a folder named after it instead of saving the .zip.
+    #[arg(long)]
+    pub extract: bool,
     #[arg(short = 'c', long)]
     pub course: Option<String>,
 }

@@ -556,9 +556,59 @@ fn errors_are_sanitized(e: &Env) -> Result<String> {
     ))
 }
 
+/// Staff take the whole class: `hammer download --all --extract` makes a
+/// folder per student with the results file beside graded files, and
+/// `hammer results export --tests` has the student's row.
+fn class_download_and_export(e: &Env) -> Result<String> {
+    let good = student("good");
+    let dir = e.file("class");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (_, out) = e.prof.says(&[
+        "download",
+        UPLOAD_ID,
+        "--all",
+        "--extract",
+        "-o",
+        &dir.display().to_string(),
+        "-c",
+        &e.course,
+    ])?;
+    require(out.starts_with("unpacked "), || {
+        format!("download --all: {out}")
+    })?;
+    let folder = std::fs::read_dir(&dir)
+        .map_err(|x| x.to_string())?
+        .filter_map(|d| d.ok())
+        .map(|d| d.path().join(&good.email))
+        .find(|p| p.is_dir())
+        .ok_or_else(|| format!("no folder for {} in {}", good.email, dir.display()))?;
+    require(folder.join(".pedagog/results.yaml").is_file(), || {
+        format!("no results file in {}", folder.display())
+    })?;
+    let csv = e.file("class.csv");
+    let (_, saved) = e.prof.says(&[
+        "results",
+        "export",
+        UPLOAD_ID,
+        "--tests",
+        "-o",
+        &csv.display().to_string(),
+        "-c",
+        &e.course,
+    ])?;
+    let text = std::fs::read_to_string(&csv).map_err(|x| x.to_string())?;
+    require(
+        text.lines()
+            .next()
+            .is_some_and(|h| h.starts_with("email,name,kind,status,visible_now"))
+            && text.lines().any(|l| l.starts_with(&good.email)),
+        || format!("export ({saved}): {text}"),
+    )?;
+    Ok(format!("{}; {saved}", out.trim()))
+}
+
 /// A downloaded submission's files are dated when they were uploaded.
 fn downloads_are_dated(e: &Env) -> Result<String> {
-    use std::io::Read as _;
     let submission = e
         .good_first
         .lock()
@@ -580,20 +630,38 @@ fn downloads_are_dated(e: &Env) -> Result<String> {
         .and_then(reqwest::blocking::Response::error_for_status)
         .and_then(reqwest::blocking::Response::bytes)
         .map_err(|x| x.to_string())?;
-    let mut tar = Vec::new();
-    flate2::read::GzDecoder::new(bytes.as_ref())
-        .read_to_end(&mut tar)
-        .map_err(|x| x.to_string())?;
-    // The first entry's header: mtime is 12 octal digits at offset 136.
-    let field = String::from_utf8_lossy(tar.get(136..148).unwrap_or_default());
-    let mtime = i64::from_str_radix(field.trim_matches(|c: char| c == '\0' || c == ' '), 8)
-        .map_err(|x| format!("no mtime in {field:?}: {x}"))?;
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_ref()))
+        .map_err(|x| format!("not a zip: {x}"))?;
+    let names: Vec<String> = zip
+        .file_names()
+        .filter_map(|n| n.ok().map(|n| n.to_string()))
+        .collect();
+    require(!names.iter().any(|n| n.contains(".pedagog/")), || {
+        format!("a student's own download has no results file: {names:?}")
+    })?;
+    let stamp = zip
+        .by_index(0)
+        .map_err(|x| x.to_string())?
+        .last_modified()
+        .ok_or("no date on the first file")?;
+    let mtime = time::PrimitiveDateTime::new(
+        time::Date::from_calendar_date(
+            i32::from(stamp.year()),
+            time::Month::try_from(stamp.month()).map_err(|x| x.to_string())?,
+            stamp.day(),
+        )
+        .map_err(|x| x.to_string())?,
+        time::Time::from_hms(stamp.hour(), stamp.minute(), stamp.second())
+            .map_err(|x| x.to_string())?,
+    )
+    .assume_utc()
+    .unix_timestamp();
     let age = time::OffsetDateTime::now_utc().unix_timestamp() - mtime;
-    require((0..3600).contains(&age), || {
+    require((-2..3600).contains(&age), || {
         format!("the files are dated {mtime}, {age}s ago")
     })?;
     Ok(format!(
-        "submission {submission}'s files are dated {age}s ago (its upload)"
+        "submission {submission}'s zip is dated {age}s ago (its upload), without a results file"
     ))
 }
 
@@ -1682,6 +1750,12 @@ const CHECKS: &[Spec] = &[
     spec(
         "activation",
         activation,
+        &["submissions_are_graded"],
+        UPLOAD,
+    ),
+    spec(
+        "class_download_and_export",
+        class_download_and_export,
         &["submissions_are_graded"],
         UPLOAD,
     ),

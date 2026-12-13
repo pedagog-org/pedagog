@@ -11,6 +11,7 @@ mod config;
 mod courses;
 mod error;
 mod events;
+mod exports;
 mod http;
 mod mail;
 mod members;

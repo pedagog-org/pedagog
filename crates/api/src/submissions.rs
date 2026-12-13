@@ -429,14 +429,19 @@ pub async fn show(
 }
 
 /// `linked-list-2026-10-21-0322.tgz`: the assignment and when it counts (UTC).
-fn archive_name(slug: &str, counted_at: &str) -> String {
+/// `<assignment>-<email before @>-<counted time>.zip`.
+pub(crate) fn archive_name(slug: &str, owner: Option<&str>, counted_at: &str) -> String {
     let when: String = counted_at
         .chars()
         .take(16)
         .filter(|c| *c != ':')
         .map(|c| if c == 'T' { '-' } else { c })
         .collect();
-    format!("{slug}-{when}.tgz")
+    let who = owner
+        .and_then(|e| e.split('@').next())
+        .map(|w| format!("{w}-"))
+        .unwrap_or_default();
+    format!("{slug}-{who}{when}.zip")
 }
 
 /// A submission's files as graded (yours, or any in the course for staff).
@@ -445,11 +450,13 @@ pub async fn download(
     current: CurrentUser,
     Path((course, id)): Path<(String, i64)>,
 ) -> Result<Response, ApiError> {
-    let (_, s, a) = visible(&state, &current, &course, id).await?;
+    let (access, s, a) = visible(&state, &current, &course, id).await?;
+    // Staff get the results file beside the files; students never do.
+    let results = if is_staff(&access) { "?results=1" } else { "" };
     let reply = state
         .jobs
         .get(format!(
-            "{}/internal/submissions/{}/archive",
+            "{}/internal/submissions/{}/archive{results}",
             state.config.jobs_url, s.id
         ))
         .send()
@@ -472,10 +479,10 @@ pub async fn download(
         .bytes()
         .await
         .map_err(|e| internal("reading the submission's files", e))?;
-    let name = archive_name(&a.slug, &s.counted_at);
+    let name = archive_name(&a.slug, s.user_email.as_deref(), &s.counted_at);
     Ok((
         [
-            (header::CONTENT_TYPE, "application/gzip".to_owned()),
+            (header::CONTENT_TYPE, "application/zip".to_owned()),
             (
                 header::CONTENT_DISPOSITION,
                 format!("attachment; filename=\"{name}\""),
@@ -787,11 +794,21 @@ mod tests {
         assert_eq!(got.status(), 200);
         assert_eq!(
             got.headers()["content-disposition"],
-            r#"attachment; filename="linked-list-2020-02-01-0214.tgz""#
+            r#"attachment; filename="linked-list-alice-2020-02-01-0214.zip""#
         );
-        assert_eq!(got.bytes().await.unwrap().as_ref(), b"tgz");
+        assert_eq!(
+            got.bytes().await.unwrap().as_ref(),
+            b"zip ",
+            "no results file for her"
+        );
         let ta = login(&url, &outbox, "ta@ufl.edu").await;
-        assert_eq!(download(ta).await.status(), 200);
+        let got = download(ta).await;
+        assert_eq!(got.status(), 200);
+        assert_eq!(
+            got.bytes().await.unwrap().as_ref(),
+            b"zip results=1",
+            "staff get the results file"
+        );
         let bob = login(&url, &outbox, "bob@ufl.edu").await;
         assert_eq!(download(bob).await.status(), 404, "someone else's");
 
