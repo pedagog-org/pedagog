@@ -56,6 +56,9 @@ pub struct Uploaded {
     #[serde(default)]
     pub date_diff: Vec<DateDiff>,
     pub dates_note: Option<String>,
+    /// Without a regrade: results that will be outdated once it's current.
+    #[serde(default)]
+    pub outdated_after: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]

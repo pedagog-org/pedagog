@@ -454,27 +454,52 @@ pub async fn finish_validation(
         .execute(&mut *tx)
         .await?;
         if let Some(notify) = row.regrade_notify {
-            queue_regrades(&mut tx, row.assignment_id, build, &notify).await?;
+            queue_regrades(
+                &mut tx,
+                row.assignment_id,
+                build,
+                &notify,
+                RegradeScope::All,
+                None,
+            )
+            .await?;
         }
     }
     tx.commit().await?;
     Ok(true)
 }
 
-/// A regrade batch: a new run against `build` for each student's latest
-/// submission, queued behind new submissions.
-async fn queue_regrades(
+/// Which counting submissions a regrade batch covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum_macros::Display, strum_macros::EnumString)]
+#[strum(serialize_all = "lowercase")]
+pub enum RegradeScope {
+    /// Everyone's, when a build becomes current.
+    All,
+    /// Those whose results came from another build than `build`.
+    Outdated,
+    /// One submission (see `submissions::regrade_one`).
+    One,
+}
+
+/// A regrade batch: a new run against `build` for each owner's counting
+/// submission (`All`), or only those graded on another build (`Outdated`),
+/// queued behind new submissions. Returns how many runs it queued.
+pub(crate) async fn queue_regrades(
     tx: &mut sqlx::PgConnection,
     assignment_id: i64,
     build: i64,
     notify: &str,
-) -> sqlx::Result<()> {
+    scope: RegradeScope,
+    requested_by: Option<i64>,
+) -> sqlx::Result<i64> {
     let batch = sqlx::query!(
-        "INSERT INTO regrade_batches (assignment_id, build_id, notify, runs)
-         VALUES ($1, $2, $3, 0) RETURNING id",
+        "INSERT INTO regrade_batches (assignment_id, build_id, notify, runs, scope, requested_by)
+         VALUES ($1, $2, $3, 0, $4, $5) RETURNING id",
         assignment_id,
         build,
-        notify
+        notify,
+        scope.to_string(),
+        requested_by
     )
     .fetch_one(&mut *tx)
     .await?
@@ -490,14 +515,21 @@ async fn queue_regrades(
               WHERE a.assignment_id = $1
                 AND NOT EXISTS (SELECT 1 FROM submissions s
                                  WHERE s.assignment_id = a.assignment_id AND s.user_id = a.user_id
-                                   AND s.created_at > a.activated_at))
+                                   AND s.created_at > a.activated_at)),
+         counting AS (
+             SELECT COALESCE(ac.submission_id, l.id) AS id
+               FROM latest l LEFT JOIN active ac ON ac.user_id = l.user_id)
          INSERT INTO grading_runs (submission_id, build_id, reason, regrade_batch_id)
-         SELECT COALESCE(ac.submission_id, l.id), $2, $3, $4
-           FROM latest l LEFT JOIN active ac ON ac.user_id = l.user_id",
+         SELECT c.id, $2, $3, $4 FROM counting c
+          WHERE NOT $5 OR EXISTS (
+                SELECT 1 FROM grading_runs g
+                 WHERE g.id = (SELECT max(id) FROM grading_runs WHERE submission_id = c.id)
+                   AND g.build_id <> $2 AND g.status IN ('graded', 'error'))",
         assignment_id,
         build,
         RunReason::Regrade.to_string(),
-        batch
+        batch,
+        scope == RegradeScope::Outdated
     )
     .execute(&mut *tx)
     .await?
@@ -518,7 +550,83 @@ async fn queue_regrades(
     )
     .execute(&mut *tx)
     .await?;
-    Ok(())
+    Ok(i64::try_from(runs).unwrap_or(i64::MAX))
+}
+
+/// Regrade every counting submission whose results came from another build
+/// than the current one (`requested_by` asked). `None` without a current build.
+pub async fn regrade_outdated(
+    pool: &PgPool,
+    assignment_id: i64,
+    notify: Notify,
+    requested_by: i64,
+) -> sqlx::Result<Option<i64>> {
+    let mut tx = pool.begin().await?;
+    let current = sqlx::query_scalar!(
+        "SELECT current_build_id FROM assignments WHERE id = $1 FOR UPDATE",
+        assignment_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten();
+    let Some(build) = current else {
+        return Ok(None);
+    };
+    let runs = queue_regrades(
+        &mut tx,
+        assignment_id,
+        build,
+        &notify.to_string(),
+        RegradeScope::Outdated,
+        Some(requested_by),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Some(runs))
+}
+
+/// How many counting submissions have results from another build than the
+/// current one (the same set a regrade covers: staff and dropped included).
+pub async fn outdated_count(pool: &PgPool, assignment_id: i64) -> sqlx::Result<i64> {
+    let current = current_build_id(pool, assignment_id).await?;
+    outdated_if_current(pool, assignment_id, current).await
+}
+
+/// How many counting submissions would have outdated results with `build`
+/// current: those last graded on another build (`None`: a build not made
+/// yet, so every graded or failed one).
+pub async fn outdated_if_current(
+    pool: &PgPool,
+    assignment_id: i64,
+    build: Option<i64>,
+) -> sqlx::Result<i64> {
+    let n = sqlx::query_scalar!(
+        r#"WITH latest AS (
+               SELECT DISTINCT ON (owner) id, user_id
+                 FROM (SELECT id, user_id, counted_at, COALESCE('u' || user_id, 's' || student_id) AS owner
+                         FROM submissions WHERE assignment_id = $1) owned
+                ORDER BY owner, counted_at DESC, id DESC),
+           active AS (
+               SELECT a.user_id, a.submission_id FROM submission_activations a
+                WHERE a.assignment_id = $1
+                  AND NOT EXISTS (SELECT 1 FROM submissions s
+                                   WHERE s.assignment_id = a.assignment_id AND s.user_id = a.user_id
+                                     AND s.created_at > a.activated_at)),
+           counting AS (
+               SELECT COALESCE(ac.submission_id, l.id) AS id
+                 FROM latest l LEFT JOIN active ac ON ac.user_id = l.user_id)
+           SELECT count(*) AS "n!" FROM counting c
+            WHERE EXISTS (
+                  SELECT 1 FROM grading_runs g
+                   WHERE g.id = (SELECT max(id) FROM grading_runs WHERE submission_id = c.id)
+                     AND g.build_id IS DISTINCT FROM $2
+                     AND g.status IN ('graded', 'error'))"#,
+        assignment_id,
+        build
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(n)
 }
 
 /// Ask for every student's latest submission to be regraded once this build
@@ -630,7 +738,15 @@ pub async fn make_current(
     .execute(&mut *tx)
     .await?;
     if let Some(notify) = regrade {
-        queue_regrades(&mut tx, assignment_id, build, &notify.to_string()).await?;
+        queue_regrades(
+            &mut tx,
+            assignment_id,
+            build,
+            &notify.to_string(),
+            RegradeScope::All,
+            None,
+        )
+        .await?;
     }
     tx.commit().await?;
     Ok(Some(MadeCurrent::Current { cancelled }))
@@ -821,7 +937,7 @@ pub async fn regrading(pool: &PgPool, assignment_id: i64) -> sqlx::Result<Option
         r#"SELECT b.runs::bigint AS "total!",
                   (SELECT count(*) FROM grading_runs g
                     WHERE g.regrade_batch_id = b.id AND g.status IN ('graded', 'error')) AS "done!"
-             FROM regrade_batches b WHERE b.assignment_id = $1
+             FROM regrade_batches b WHERE b.assignment_id = $1 AND b.scope <> 'one'
             ORDER BY b.id DESC LIMIT 1"#,
         assignment_id
     )

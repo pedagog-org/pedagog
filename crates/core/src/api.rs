@@ -4,6 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::changes::Notify;
+use crate::view::Stage;
+
 /// A person, as listings show them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserView {
@@ -316,7 +319,12 @@ mod tests {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum MadeCurrent {
     /// It's current now; `cancelled` is the build that was in flight.
-    Current { cancelled: Option<i64> },
+    Current {
+        cancelled: Option<i64>,
+        /// Without a regrade: how many students' results are outdated now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outdated: Option<i64>,
+    },
     /// Its image was cleaned up, so it's building again as `build`, which
     /// becomes current once it validates.
     Rebuilding { build: i64, cancelled: Option<i64> },
@@ -355,6 +363,10 @@ pub struct AssignmentCounts {
     pub not_graded: i64,
     /// The latest regrade, while it runs.
     pub regrading: Option<Progress>,
+    /// Counting submissions (staff and dropped included) last graded on
+    /// another build than the current one.
+    #[serde(default)]
+    pub outdated: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -457,4 +469,103 @@ pub struct Uploaded {
     pub date_diff: Vec<DateDiff>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dates_note: Option<String>,
+    /// Without a regrade: how many students' results will be outdated once
+    /// this build is current.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outdated_after: Option<i64>,
+}
+
+/// One stage's score in a staff results row: cumulative over the tests shown
+/// by then.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StageScore {
+    pub stage: Stage,
+    pub score: f64,
+    pub total: f64,
+    pub passed: usize,
+    pub tests: usize,
+    /// It's the stage the student sees now.
+    pub student_sees: bool,
+}
+
+/// A course member's row in an assignment's staff results.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ResultRow {
+    pub user: i64,
+    pub email: String,
+    pub name: String,
+    /// Their course role (`None` for an admin who isn't a member).
+    pub role: Option<String>,
+    pub dropped: bool,
+    /// The submission that counts (`None`: not submitted).
+    pub submission: Option<i64>,
+    pub counted_at: Option<String>,
+    pub arrived_at: Option<String>,
+    /// Staff who sent it for them.
+    pub submitted_by: Option<String>,
+    /// Staff who made it count, when it isn't the latest.
+    pub activated_by: Option<String>,
+    /// "3 hours", for students.
+    pub late: Option<String>,
+    pub late_minutes: Option<i64>,
+    /// The shown run's state (`None`: no run).
+    pub status: Option<RunState>,
+    /// The shown run is a regrade still queued or grading.
+    pub regrading: bool,
+    pub error_kind: Option<String>,
+    /// The build the shown run grades on.
+    pub build: Option<i64>,
+    /// Its results come from another build than the current one.
+    pub outdated: bool,
+    /// Per stage, when the shown run is graded.
+    pub stages: Option<Vec<StageScore>>,
+}
+
+/// `GET /api/courses/{c}/assignments/{a}/results` (staff): one row per course
+/// member asked for, sorted by name then email.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ResultsPage {
+    pub rows: Vec<ResultRow>,
+    /// Active students with a submission.
+    pub submitted: usize,
+    /// Active students.
+    pub students: usize,
+    /// What students see now.
+    pub student_stage: Stage,
+    pub current_build: Option<i64>,
+    /// Counting submissions last graded on another build (see
+    /// [`AssignmentCounts::outdated`]).
+    pub outdated: i64,
+}
+
+/// `POST /api/courses/{c}/submissions/{id}/regrade`, and `POST
+/// …/assignments/{a}/regrade` with `scope: "outdated"`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegradeRequest {
+    /// When students are told about their new results.
+    #[serde(default = "changed")]
+    pub tell: Notify,
+    /// For an assignment: which submissions (only `outdated` for now).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+}
+
+fn changed() -> Notify {
+    Notify::Changed
+}
+
+/// A regrade of one submission, queued.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegradeQueued {
+    pub run: i64,
+    /// A still-queued run of it that this one replaced.
+    pub replaced: Option<i64>,
+    pub build: i64,
+}
+
+/// A regrade of an assignment's outdated results, queued.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegradesQueued {
+    pub runs: i64,
+    pub build: i64,
 }

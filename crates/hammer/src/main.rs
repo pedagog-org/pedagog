@@ -50,6 +50,7 @@ fn main() -> Result<()> {
              (@visibility on each test); change it there and upload a new version"
         )),
         Command::Results(cmd) => run_results(cmd),
+        Command::Regrade(args) => run_regrade(args),
     }
 }
 
@@ -362,6 +363,65 @@ fn run_dates(cmd: DatesCmd) -> Result<()> {
             )
         }
     };
+    print_lines(lines)
+}
+
+fn run_regrade(args: cli::RegradeArgs) -> Result<()> {
+    let (api, a) = assignment_path(args.course.clone(), &args.assignment)?;
+    let tell = args.tell.to_string();
+    if args.outdated {
+        let reply = api
+            .post(
+                &format!("{a}/regrade"),
+                &serde_json::json!({ "scope": "outdated", "tell": tell }),
+            )
+            .map_err(|e| miette!("{e}"))?;
+        return print_lines(vec![manage::regrades_queued(&reply, &tell)]);
+    }
+    let (_, c) = course_here(args.course)?;
+    let shown = |q: String| -> Result<serde_json::Value> {
+        let who = args.for_.as_deref().map(segment).unwrap_or_default();
+        api.get(&format!("{a}/results/{who}{q}"))
+            .map_err(|e| miette!("{e}"))
+    };
+    let id = match (args.submission, &args.for_) {
+        (Some(id), _) => id,
+        (None, Some(_)) => {
+            let v = shown(String::new())?;
+            if v.get("matches").is_some() {
+                return Err(miette!(
+                    "more than one member matches; give their full email"
+                ));
+            }
+            v["submission"]
+                .as_i64()
+                .ok_or_else(|| miette!("they have no submission yet"))?
+        }
+        (None, None) => unreachable!("clap requires one"),
+    };
+    let reply = api
+        .post(
+            &format!("/courses/{c}/submissions/{id}/regrade"),
+            &serde_json::json!({ "tell": tell }),
+        )
+        .map_err(|e| miette!("{e}"))?;
+    let mut lines = vec![manage::regrade_queued(id, &reply, &tell)];
+    if args.wait && args.for_.is_some() {
+        let before = shown(manage::query(&[("submission", Some(id.to_string()))]))
+            .ok()
+            .and_then(|v| manage::everything(&v["earlier"]));
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let v = shown(manage::query(&[("submission", Some(id.to_string()))]))?;
+            match v["run"]["status"].as_str() {
+                Some("queued" | "grading") => continue,
+                _ => {
+                    lines.push(manage::regraded(before.as_deref(), &v));
+                    break;
+                }
+            }
+        }
+    }
     print_lines(lines)
 }
 
@@ -822,6 +882,14 @@ fn run_upload(args: UploadArgs) -> Result<()> {
     if let Some(notify) = regrade {
         println!(
             "every student's latest submission will be regraded once it's current (notify: {notify})"
+        );
+    } else if let Some(n) = uploaded.outdated_after.filter(|n| *n > 0) {
+        println!(
+            "without a regrade, {} will be outdated once build {} is current; regrade them later \
+             with: hammer regrade {} --outdated",
+            manage::results_of(n),
+            uploaded.build.build_id,
+            uploaded.assignment
         );
     }
     if !uploaded.date_diff.is_empty() {

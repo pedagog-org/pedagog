@@ -868,6 +868,48 @@ def test_pop_shrinks(score: Score):
     ))
 }
 
+/// An identical re-upload without a regrade makes results outdated (they
+/// still count); regrading one student brings theirs back on the current build.
+fn outdated_and_regrade_one(e: &Env) -> Result<String> {
+    let good = student("good");
+    let (_, out) = e.upload(&e.file("v3").display().to_string(), &["--wait"])?;
+    require(out.contains("will be outdated once build"), || {
+        format!("upload without --regrade: {out}")
+    })?;
+    let list = || {
+        e.prof.says(&[
+            "results", "list", UPLOAD_ID, "--search", "e2e-good", "-c", &e.course,
+        ])
+    };
+    let (_, before) = list()?;
+    require(before.contains("outdated (build "), || {
+        format!("after the upload: {before}")
+    })?;
+    let (_, regraded) = e.prof.says(&[
+        "regrade",
+        UPLOAD_ID,
+        "--for",
+        &good.email,
+        "--tell",
+        "never",
+        "--wait",
+        "-c",
+        &e.course,
+    ])?;
+    require(
+        regraded.contains("queued a regrade") && regraded.contains("(build "),
+        || format!("regrade: {regraded}"),
+    )?;
+    let (_, after) = list()?;
+    require(!after.contains("outdated (build "), || {
+        format!("after the regrade: {after}")
+    })?;
+    Ok(format!(
+        "outdated after an identical upload; {}",
+        regraded.lines().last().unwrap_or_default()
+    ))
+}
+
 /// What students see is the tests' own: a new version whose `many` test
 /// waits for release hides it (and its points) until then.
 fn visibility_and_release(e: &Env) -> Result<String> {
@@ -1596,6 +1638,12 @@ const CHECKS: &[Spec] = &[
         "activation",
         activation,
         &["submissions_are_graded"],
+        UPLOAD,
+    ),
+    spec(
+        "outdated_and_regrade_one",
+        outdated_and_regrade_one,
+        &["visibility_and_release", "activation"],
         UPLOAD,
     ),
     spec(

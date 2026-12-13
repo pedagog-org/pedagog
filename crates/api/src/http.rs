@@ -98,6 +98,14 @@ fn api(state: AppState) -> Router {
             get(submissions::download),
         )
         .route(
+            "/courses/{course}/submissions/{id}/regrade",
+            post(results::regrade_one),
+        )
+        .route(
+            "/courses/{course}/assignments/{slug}/regrade",
+            post(results::regrade_assignment),
+        )
+        .route(
             "/courses/{course}/submissions/{id}/activate",
             post(results::activate).delete(results::deactivate),
         )

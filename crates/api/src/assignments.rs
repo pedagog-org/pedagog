@@ -73,6 +73,7 @@ pub async fn upload(
 ) -> Result<Response, ApiError> {
     let access = require(&state, &course, &current, Need::Manage).await?;
     let mut params = vec![format!("by={}", current.user.id)];
+    let regrade = q.regrade.is_some();
     if let Some(r) = q.regrade {
         check_regrade(&r)?;
         params.push(format!("regrade={r}"));
@@ -110,6 +111,12 @@ pub async fn upload(
     }
     let mut reply: Uploaded = serde_json::from_str(&text)
         .map_err(|e| internal("reading the build service's reply", e))?;
+    if !regrade && let Ok(a) = find(&state, &access.course.id, &reply.assignment).await {
+        reply.outdated_after = db::outdated_if_current(&state.pool, a.id, None)
+            .await
+            .map_err(|e| internal("counting outdated results", e))?
+            .into();
+    }
     // The course's date edits against the file's, right away (the build comes later).
     // (An upload that went through but can't be read back just goes without it.)
     if let Ok(a) = find(&state, &access.course.id, &reply.assignment).await {
@@ -196,11 +203,15 @@ pub async fn counts(state: &AppState, a: &Assignment) -> Result<AssignmentCounts
         .await
         .map_err(|e| internal("reading the regrade", e))?
         .map(|(done, total)| Progress { done, total });
+    let outdated = db::outdated_count(&state.pool, a.id)
+        .await
+        .map_err(|e| internal("counting outdated results", e))?;
     Ok(AssignmentCounts {
         students: students.len() as i64,
         submitted: counting.len() as i64,
         not_graded: not_graded as i64,
         regrading,
+        outdated,
     })
 }
 
@@ -441,6 +452,7 @@ pub async fn make_current(
     let access = require(&state, &course, &current, Need::Manage).await?;
     let a = find(&state, &access.course.id, &slug).await?;
     let mut params = vec![format!("by={}", current.user.id)];
+    let regrade = body.regrade.is_some();
     if let Some(r) = body.regrade {
         check_regrade(&r)?;
         params.push(format!("regrade={r}"));
@@ -462,8 +474,16 @@ pub async fn make_current(
     if !status.is_success() {
         return Ok((status, [(header::CONTENT_TYPE, "application/json")], text).into_response());
     }
-    let made: MadeCurrent = serde_json::from_str(&text)
+    let mut made: MadeCurrent = serde_json::from_str(&text)
         .map_err(|e| internal("reading the build service's reply", e))?;
+    if let MadeCurrent::Current { outdated, .. } = &mut made
+        && !regrade
+    {
+        *outdated = db::outdated_count(&state.pool, a.id)
+            .await
+            .map_err(|e| internal("counting outdated results", e))?
+            .into();
+    }
     Ok(Json(made).into_response())
 }
 
@@ -777,7 +797,21 @@ mod tests {
         let prof_token = login(&url, &outbox, "prof@ufl.edu").await;
         let made = make(prof_token.clone(), ids[0]).await;
         assert_eq!(made.status(), 200);
-        assert_eq!(json(made).await["status"], "current");
+        let made = json(made).await;
+        assert_eq!(made["status"], "current");
+        assert!(made.get("outdated").is_none(), "a regrade was asked for");
+        let without = reqwest::Client::new()
+            .post(format!("{base}/builds/{}/current", ids[0]))
+            .bearer_auth(prof_token.clone())
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            json(without).await["outdated"],
+            0,
+            "without a regrade it says how many are outdated"
+        );
         assert!(jobs.lock().unwrap().iter().any(|(path, _)| path
             == &format!(
                 "/internal/courses/cop3502-f26/assignments/linked-list/builds/{}/current?by={}&regrade=changed",

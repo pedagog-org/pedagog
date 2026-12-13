@@ -438,6 +438,123 @@ pub async fn previous_graded_run(
     .transpose()
 }
 
+/// The submission's latest finished run before `run`: what staff see below a
+/// run that's still queued or grading.
+pub async fn earlier_finished_run(
+    pool: &PgPool,
+    submission: i64,
+    run: i64,
+) -> sqlx::Result<Option<GradingRun>> {
+    select_runs!(
+        "WHERE submission_id = $1 AND id < $2 AND status IN ('graded', 'error')
+         ORDER BY id DESC LIMIT 1",
+        submission,
+        run
+    )
+    .fetch_optional(pool)
+    .await?
+    .map(GradingRun::try_from)
+    .transpose()
+}
+
+/// What asking to regrade one submission did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegradeOne {
+    /// Queued as `run`; `replaced` is a still-queued run of the same
+    /// submission it took the place of.
+    Queued { run: i64, replaced: Option<i64> },
+    /// It's being graded right now.
+    BeingGraded,
+    /// The assignment has no current build.
+    NoCurrentBuild,
+}
+
+/// Regrade one submission on its assignment's current build, at the priority
+/// of new submissions (`by` asked). A still-queued run of the same submission
+/// (from a batch, or its first) is dropped and its batch counts one fewer.
+pub async fn regrade_one(
+    pool: &PgPool,
+    submission: &Submission,
+    notify: Notify,
+    by: i64,
+) -> sqlx::Result<RegradeOne> {
+    let mut tx = pool.begin().await?;
+    let current = sqlx::query_scalar!(
+        "SELECT current_build_id FROM assignments WHERE id = $1 FOR UPDATE",
+        submission.assignment_id
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let Some(build) = current else {
+        return Ok(RegradeOne::NoCurrentBuild);
+    };
+    let grading = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM grading_runs WHERE submission_id = $1 AND status = 'grading') AS "b!""#,
+        submission.id
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if grading {
+        return Ok(RegradeOne::BeingGraded);
+    }
+    let replaced = sqlx::query!(
+        "SELECT g.id, g.regrade_batch_id FROM grading_runs g
+          WHERE g.submission_id = $1 AND g.status = 'queued' ORDER BY g.id DESC LIMIT 1",
+        submission.id
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(r) = &replaced {
+        sqlx::query!("DELETE FROM run_queue WHERE grading_run_id = $1", r.id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query!("DELETE FROM grading_runs WHERE id = $1", r.id)
+            .execute(&mut *tx)
+            .await?;
+        if let Some(batch) = r.regrade_batch_id {
+            sqlx::query!(
+                "UPDATE regrade_batches SET runs = runs - 1 WHERE id = $1",
+                batch
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    let batch = sqlx::query_scalar!(
+        "INSERT INTO regrade_batches (assignment_id, build_id, notify, runs, scope, requested_by)
+         VALUES ($1, $2, $3, 1, 'one', $4) RETURNING id",
+        submission.assignment_id,
+        build,
+        notify.to_string(),
+        by
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let run = sqlx::query_scalar!(
+        "INSERT INTO grading_runs (submission_id, build_id, reason, regrade_batch_id)
+         VALUES ($1, $2, $3, $4) RETURNING id",
+        submission.id,
+        build,
+        RunReason::Regrade.to_string(),
+        batch
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query!(
+        "INSERT INTO run_queue (grading_run_id, priority) VALUES ($1, $2)",
+        run,
+        SUBMISSION_PRIORITY
+    )
+    .execute(&mut *tx)
+    .await?;
+    crate::db::queue::wake(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(RegradeOne::Queued {
+        run,
+        replaced: replaced.map(|r| r.id),
+    })
+}
+
 /// Every run grading in a Job: what reconcile adopts after a restart.
 pub async fn grading_in_flight(pool: &PgPool) -> sqlx::Result<Vec<GradingRun>> {
     select_runs!("WHERE status = 'grading' ORDER BY id")
@@ -556,6 +673,108 @@ pub(crate) mod tests {
     use crate::{QueuedRun, ValidationStatus};
 
     /// An assignment with a current (validated) build; returns the build.
+    /// Grade `run` (queued) with a score of `score` out of 10.
+    async fn graded(pool: &PgPool, run: i64, score: f64) -> sqlx::Result<()> {
+        let mut conn = pool.acquire().await?;
+        start_grading(&mut conn, run, "job", Isolation::Process).await?;
+        finish_run(
+            pool,
+            run,
+            &RunOutcome {
+                score: Some((score, 10.0)),
+                results: Some("{}"),
+                ..Default::default()
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn outdated_results_are_regraded_and_one_regrade_replaces_its_queued_run(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        use crate::db::assignments::{outdated_count, regrade_outdated};
+
+        let old = current_build(&pool, "ll", "img-a").await?;
+        let s1 = submit(&pool, "s1", old).await?;
+        let s2 = submit(&pool, "s2", old).await?;
+        graded(&pool, s1.run_id, 7.0).await?;
+        graded(&pool, s2.run_id, 9.0).await?;
+        let a = sqlx::query_scalar!(
+            "SELECT assignment_id FROM assignment_builds WHERE id = $1",
+            old
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            outdated_count(&pool, a).await?,
+            0,
+            "graded on the current build"
+        );
+
+        // An identical rebuild still makes everyone's results outdated.
+        let new = current_build(&pool, "ll", "img-a").await?;
+        assert_ne!(new, old);
+        assert_eq!(outdated_count(&pool, a).await?, 2);
+
+        let prof = crate::db::accounts::upsert_user(&pool, "prof@ufl.edu", "").await?;
+        assert_eq!(
+            regrade_outdated(&pool, a, Notify::Changed, prof.id).await?,
+            Some(2)
+        );
+        assert_eq!(
+            outdated_count(&pool, a).await?,
+            0,
+            "queued on the current build"
+        );
+
+        let s1_sub = get_submission(&pool, s1.submission_id).await?.unwrap();
+        let batch_run = latest_runs(&pool, &[s1_sub.id]).await?[0].id;
+        let RegradeOne::Queued { run, replaced } =
+            regrade_one(&pool, &s1_sub, Notify::Always, prof.id).await?
+        else {
+            panic!("expected a queued regrade");
+        };
+        assert_eq!(replaced, Some(batch_run), "its batch run is dropped");
+        let runs: Vec<(String, i32)> = sqlx::query!(
+            "SELECT scope, runs FROM regrade_batches WHERE assignment_id = $1 ORDER BY id",
+            a
+        )
+        .fetch_all(&pool)
+        .await?
+        .into_iter()
+        .map(|b| (b.scope, b.runs))
+        .collect();
+        assert_eq!(runs, [("outdated".into(), 1), ("one".into(), 1)]);
+        let priority = sqlx::query_scalar!(
+            "SELECT priority FROM run_queue WHERE grading_run_id = $1",
+            run
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(priority, SUBMISSION_PRIORITY, "ahead of batch regrades");
+
+        let earlier = earlier_finished_run(&pool, s1_sub.id, run).await?.unwrap();
+        assert_eq!((earlier.id, earlier.build_id), (s1.run_id, old));
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn a_submission_being_graded_isnt_regraded(pool: PgPool) -> sqlx::Result<()> {
+        let build = current_build(&pool, "ll", "img-a").await?;
+        let s1 = submit(&pool, "s1", build).await?;
+        let mut conn = pool.acquire().await?;
+        start_grading(&mut conn, s1.run_id, "job", Isolation::Process).await?;
+        let prof = crate::db::accounts::upsert_user(&pool, "prof@ufl.edu", "").await?;
+        let sub = get_submission(&pool, s1.submission_id).await?.unwrap();
+        assert_eq!(
+            regrade_one(&pool, &sub, Notify::Never, prof.id).await?,
+            RegradeOne::BeingGraded
+        );
+        Ok(())
+    }
+
     pub(crate) async fn current_build(pool: &PgPool, slug: &str, image: &str) -> sqlx::Result<i64> {
         let a = crate::db::test_assignment(pool, slug).await?;
         let up = record_upload(
