@@ -8,11 +8,11 @@ See [docs/SETUP.md](docs/SETUP.md) for infrastructure setup instructions.
 
 ## Development
 
-Run once per clone to enable the git hooks (a pre-commit hook runs `cargo fmt --check`
-and `cargo clippy --workspace --all-targets --all-features -- -D warnings`, rejecting
-unformatted code or any warning, and, when a query or migration is staged, checks the
-`.sqlx/` cache against an empty database (`cargo xtask db-prepare-check`; needs `cargo xtask db-up`).
-Bypass with `git commit --no-verify`):
+Run once per clone to enable the git hooks. The pre-commit hook runs `cargo fmt --check`
+(seconds). The pre-push hook runs `cargo clippy` for the workspace and for wasm (warnings
+are errors) and, when a query or migration changed since main, checks the `.sqlx/` cache
+against an empty database (`cargo xtask db-prepare-check`; needs `cargo xtask db-up`).
+Bypass with `--no-verify`):
 
 ```sh
 cargo xtask install-hooks
@@ -46,7 +46,7 @@ scripts): `cargo xtask --help` lists them. The main ones:
 | --- | --- |
 | `db-up`, `db-down`, `db-shell` | The dev Postgres in podman |
 | `db-prepare`, `db-prepare-check` | Refresh or check `.sqlx/` against an empty, migrated database |
-| `precommit` | What the git hook runs: fmt, clippy, and the sqlx cache when queries change |
+| `precommit`, `prepush` | What the git hooks run: fmt; then clippy (native and wasm) and the sqlx cache when queries changed |
 | `web-dev`, `web-build` | The web UI with trunk (http://localhost:3000) |
 | `kind-up`, `kind-load all`, `kind-deploy`, `kind-down` | The local kind cluster |
 | `kind-api` | Port-forward the api, Mailpit and GlitchTip |

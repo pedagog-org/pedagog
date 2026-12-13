@@ -31,8 +31,11 @@ enum Task {
     DbPrepare,
     /// Check `.sqlx/` against an empty, migrated database.
     DbPrepareCheck,
-    /// fmt, clippy, and (when a query or migration is staged) the sqlx cache.
+    /// What the pre-commit hook runs: fmt (seconds).
     Precommit,
+    /// What the pre-push hook runs: clippy (native and wasm) and, when a
+    /// query or migration changed since main, the sqlx cache.
+    Prepush,
     /// (Re)create the kind cluster with this checkout's recipes mounted.
     KindUp,
     /// Delete the kind cluster.
@@ -210,6 +213,7 @@ fn run(task: Task) -> Result<()> {
         }
         Task::DbPrepareCheck => prepare_check(),
         Task::Precommit => precommit(),
+        Task::Prepush => prepush(),
         Task::KindUp => {
             let clusters = ok(&mut kind(&["get", "clusters"])).unwrap_or_default();
             if clusters.lines().any(|c| c == "pedagog") {
@@ -585,8 +589,11 @@ fn touches_queries(staged: &[String], read: impl Fn(&str) -> Option<String>) -> 
 
 fn precommit() -> Result<()> {
     println!("pre-commit: cargo fmt --check");
-    shown(&mut here("cargo", &["fmt", "--check"]))?;
-    println!("pre-commit: cargo clippy --workspace --all-targets --all-features -D warnings");
+    shown(&mut here("cargo", &["fmt", "--check"]))
+}
+
+fn prepush() -> Result<()> {
+    println!("pre-push: cargo clippy --workspace --all-targets --all-features -D warnings");
     shown(&mut here(
         "cargo",
         &[
@@ -599,7 +606,7 @@ fn precommit() -> Result<()> {
             "warnings",
         ],
     ))?;
-    println!("pre-commit: cargo clippy -p pedagog-web --target wasm32-unknown-unknown -D warnings");
+    println!("pre-push: cargo clippy -p pedagog-web --target wasm32-unknown-unknown -D warnings");
     shown(&mut here(
         "cargo",
         &[
@@ -613,13 +620,14 @@ fn precommit() -> Result<()> {
             "warnings",
         ],
     ))?;
-    let staged = ok(&mut here(
+    // What this branch changed since main (committed and not).
+    let changed = ok(&mut here(
         "git",
-        &["diff", "--cached", "--name-only", "--diff-filter=d"],
+        &["diff", "--name-only", "--diff-filter=d", "origin/main"],
     ))?;
-    let staged: Vec<String> = staged.lines().map(str::to_owned).collect();
-    if touches_queries(&staged, |f| std::fs::read_to_string(root().join(f)).ok()) {
-        println!("pre-commit: sqlx offline cache");
+    let changed: Vec<String> = changed.lines().map(str::to_owned).collect();
+    if touches_queries(&changed, |f| std::fs::read_to_string(root().join(f)).ok()) {
+        println!("pre-push: sqlx offline cache");
         prepare_check().map_err(|_| {
             "the .sqlx/ cache is stale, or the dev DB is down: `cargo xtask db-up`, then `cargo xtask db-prepare` and stage .sqlx/".to_owned()
         })?;

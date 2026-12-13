@@ -1,5 +1,5 @@
 #!/bin/sh
-# fmt, clippy (warnings are errors) and, when a query or migration is staged,
-# the sqlx offline cache: `cargo xtask precommit`. CI runs the same checks.
+# fmt only, so commits stay quick: `cargo xtask precommit`. clippy and the
+# sqlx cache run before a push (pre-push) and in CI.
 # Bypass with `git commit --no-verify` when you know what you're doing.
 exec cargo xtask precommit

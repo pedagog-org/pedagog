@@ -1,0 +1,5 @@
+#!/bin/sh
+# clippy (native and wasm) and, when a query or migration changed since main,
+# the sqlx offline cache: `cargo xtask prepush`. CI runs the same checks.
+# Bypass with `git push --no-verify` when you know what you're doing.
+exec cargo xtask prepush
