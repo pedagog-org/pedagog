@@ -55,7 +55,8 @@ mod tests {
         set_released(&pool, s.assignment_id, true).await?;
         let released = next(&mut listener).await;
         assert!(
-            released.contains(r#""kind" : "assignment""#) && released.contains(r#""released" : true"#),
+            released.contains(r#""kind" : "assignment""#)
+                && released.contains(r#""released" : true"#),
             "{released}"
         );
         Ok(())
