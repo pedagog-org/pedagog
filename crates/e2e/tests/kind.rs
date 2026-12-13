@@ -1740,6 +1740,11 @@ fn web_results(e: &Env) -> Result<String> {
 /// reads both in the History.
 fn web_student(e: &Env) -> Result<String> {
     let (course, prof) = (e.course.clone(), Persona::new("prof", &e.prof.email));
+    // Two fresh submissions on the current build, so the earlier one isn't outdated.
+    let sol = solution(e);
+    for _ in 0..2 {
+        e.submit(&student("late"), UPLOAD_ID, &[&sol, "--wait"])?;
+    }
     let late = student("late").email;
     in_browser("web-student", |c| async move {
         use fantoccini::Locator;
