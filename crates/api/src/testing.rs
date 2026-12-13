@@ -129,6 +129,15 @@ pub async fn serve_full(pool: PgPool) -> (String, Arc<Mutex<Vec<Mail>>>, JobsSee
     let (jobs_url, seen) = stub_jobs().await;
     let (mailer, outbox) = Mailer::memory();
     let config = config(jobs_url);
+    // Its own pool on the test's database: sqlx draws every test's pool from
+    // one shared set of 20 connections, and a connection the server still
+    // holds when a test ends isn't handed back, which starved later tests.
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .idle_timeout(std::time::Duration::from_secs(1))
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("connecting the test server's pool");
     let state = AppState {
         pool,
         config: Arc::new(config),
