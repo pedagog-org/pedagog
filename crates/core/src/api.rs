@@ -320,6 +320,9 @@ mod tests {
             user: UserView {
                 email: "a@ufl.edu".into(),
                 name: "Ana".into(),
+                given: Some("Ana".into()),
+                family: None,
+                preferred: None,
                 role: "student".into(),
             },
             courses: vec![MyCourse {
