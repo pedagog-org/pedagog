@@ -10,9 +10,12 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use pedagog_core::api::{
-    MyResults, RegradeQueued, RegradeRequest, RegradesQueued, ResultRow, ResultsPage, RunState,
-    Shown, StageScore,
+    ActivateRequest, Activated, HistoryEntry, MyResults, RegradeQueued, RegradeRequest,
+    RegradesQueued, ResultRow, ResultsPage, RetimeRequest, Retimed, RunState, Shown, StageScore,
+    UndoActivation,
 };
+use pedagog_core::changes::Notify;
+use pedagog_core::recipe::policy::spoken;
 use pedagog_core::results::Results;
 use pedagog_core::view::{Stage, student_view, tallies};
 use pedagog_store::db::{accounts, assignments as builds_db, submissions as db};
@@ -472,10 +475,16 @@ pub async fn mine(
         }
         _ => None,
     };
+    let retimed_by = pedagog_store::db::history::retimed_by(&state.pool, &[s.id])
+        .await
+        .map_err(|e| internal("reading counted-time changes", e))?
+        .remove(&s.id);
     Ok(Json(MyResults {
         submission: s.id,
         counts,
         activated: activated_by.is_some(),
+        activated_by: activated_by.clone(),
+        retimed_by,
         late: lateness(&p.dates(), &s),
         counted_at: s.counted_at,
         submitted_by: s.submitted_by,
@@ -604,22 +613,93 @@ pub async fn regrade_assignment(
         .into_response())
 }
 
-/// Make an earlier submission count (until a newer one arrives).
+/// Make a submission count (until a newer one arrives). One graded on
+/// another build is regraded on the current one first (`tell` says who
+/// hears), counting at once with no score until that finishes.
 pub async fn activate(
     State(state): State<AppState>,
     current: CurrentUser,
     Path((course, id)): Path<(String, i64)>,
+    body: Option<Json<ActivateRequest>>,
 ) -> Result<Response, ApiError> {
     let s = owned(&state, &current, &course, id).await?;
+    let user = s.user_id.unwrap_or_default();
+    let tell = body.map_or(Notify::Changed, |b| b.tell);
+    let previous = db::counting_for(&state.pool, s.assignment_id, user)
+        .await
+        .map_err(|e| internal("reading what counts", e))?
+        .filter(|c| c.activated_by.is_some())
+        .map(|c| c.submission_id);
     db::activate(&state.pool, &s, current.user.id)
         .await
         .map_err(|e| internal("activating the submission", e))?;
+    let current_build = builds_db::current_build_id(&state.pool, s.assignment_id)
+        .await
+        .map_err(|e| internal("reading the current build", e))?;
+    let shown = latest_run(&state, &s).await?;
+    let regrade_run = match shown {
+        Some(r) if outdated(&r, current_build) => {
+            match db::regrade_one(&state.pool, &s, tell, current.user.id)
+                .await
+                .map_err(|e| internal("queuing the regrade", e))?
+            {
+                db::RegradeOne::Queued { run, .. } => Some(run),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
     tracing::info!(
         by = current.user.id,
         submission = id,
+        ?regrade_run,
         "submission activated"
     );
-    Ok(Json(serde_json::json!({ "submission": id, "for": s.user_email })).into_response())
+    Ok(Json(Activated {
+        submission: id,
+        for_: s.user_email.clone(),
+        previous,
+        regrade_run,
+    })
+    .into_response())
+}
+
+/// `POST …/submissions/{id}/activate/undo`: put back what activating it
+/// replaced, dropping its regrade if that hasn't started.
+pub async fn undo_activation(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path((course, id)): Path<(String, i64)>,
+    Json(body): Json<UndoActivation>,
+) -> Result<Response, ApiError> {
+    let s = owned(&state, &current, &course, id).await?;
+    let user = s.user_id.unwrap_or_default();
+    if let Some(p) = body.previous {
+        let theirs = db::get_submission(&state.pool, p)
+            .await
+            .map_err(|e| internal("reading the submission", e))?
+            .is_some_and(|o| o.assignment_id == s.assignment_id && o.user_id == s.user_id);
+        if !theirs {
+            return Err(refused(
+                StatusCode::BAD_REQUEST,
+                format!("submission {p} isn't another of theirs here"),
+            ));
+        }
+    }
+    let dropped = db::undo_activation(
+        &state.pool,
+        s.assignment_id,
+        user,
+        body.previous,
+        body.regrade_run,
+        current.user.id,
+    )
+    .await
+    .map_err(|e| internal("undoing the activation", e))?;
+    Ok(
+        Json(serde_json::json!({ "for": s.user_email, "regrade_dropped": dropped }))
+            .into_response(),
+    )
 }
 
 /// Back to the latest submission counting.
@@ -629,10 +709,95 @@ pub async fn deactivate(
     Path((course, id)): Path<(String, i64)>,
 ) -> Result<Response, ApiError> {
     let s = owned(&state, &current, &course, id).await?;
-    let cleared = db::deactivate(&state.pool, s.assignment_id, s.user_id.unwrap_or_default())
-        .await
-        .map_err(|e| internal("clearing the activation", e))?;
+    let cleared = db::deactivate(
+        &state.pool,
+        s.assignment_id,
+        s.user_id.unwrap_or_default(),
+        current.user.id,
+    )
+    .await
+    .map_err(|e| internal("clearing the activation", e))?;
     Ok(Json(serde_json::json!({ "cleared": cleared, "for": s.user_email })).into_response())
+}
+
+/// `PUT …/submissions/{id}/counted-at` (staff): change when it counts as
+/// sent (any time up to now, or back to when it arrived); it then counts.
+pub async fn retime(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path((course, id)): Path<(String, i64)>,
+    Json(body): Json<RetimeRequest>,
+) -> Result<Response, ApiError> {
+    let s = owned(&state, &current, &course, id).await?;
+    if s.staff {
+        return Err(refused(
+            StatusCode::CONFLICT,
+            "staff's own submissions aren't late, so their counted time doesn't change",
+        ));
+    }
+    let to = match body.at.trim() {
+        "arrived" => None,
+        t => {
+            let when = pedagog_core::recipe::policy::Instant::try_from(t.to_owned())
+                .map_err(|e| refused(StatusCode::BAD_REQUEST, e))?;
+            if when.0 > OffsetDateTime::now_utc() {
+                return Err(refused(
+                    StatusCode::BAD_REQUEST,
+                    format!("{t} is in the future; pick a time up to now"),
+                ));
+            }
+            Some(t.to_owned())
+        }
+    };
+    let done = db::retime(&state.pool, &s, to.as_deref(), current.user.id)
+        .await
+        .map_err(|e| internal("changing the counted time", e))?;
+    let a = builds_db::assignment_by_id(&state.pool, s.assignment_id)
+        .await
+        .map_err(|e| internal("reading the assignment", e))?
+        .ok_or_else(|| refused(StatusCode::NOT_FOUND, "no such assignment"))?;
+    let dates = policy_of(&state, &a).await?.dates();
+    let late = OffsetDateTime::parse(&done.to, &Rfc3339)
+        .ok()
+        .and_then(|at| dates.late_by(at))
+        .map(spoken);
+    tracing::info!(by = current.user.id, submission = id, to = %done.to, "counted time changed");
+    Ok(Json(Retimed {
+        submission: id,
+        from: done.from,
+        to: done.to,
+        activated: done.activated,
+        late,
+    })
+    .into_response())
+}
+
+/// `GET …/results/{email}/history` (staff): what happened to a student's
+/// submissions, newest first.
+pub async fn history(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path((course, slug, email)): Path<(String, String, String)>,
+) -> Result<Response, ApiError> {
+    let access = require(&state, &course, &current, Need::See).await?;
+    let a = find(&state, &access.course.id, &slug).await?;
+    let user = accounts::user_by_email(&state.pool, &email.trim().to_lowercase())
+        .await
+        .map_err(|e| internal("reading the student", e))?
+        .ok_or_else(|| refused(StatusCode::NOT_FOUND, format!("no user {email}")))?;
+    let entries = pedagog_store::db::history::for_student(&state.pool, a.id, user.id)
+        .await
+        .map_err(|e| internal("reading the history", e))?
+        .into_iter()
+        .map(|h| HistoryEntry {
+            at: h.at,
+            actor: h.actor,
+            kind: h.kind.to_string(),
+            submission: h.submission_id,
+            details: serde_json::from_str(&h.details).unwrap_or_default(),
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(entries).into_response())
 }
 
 #[cfg(test)]
@@ -737,6 +902,7 @@ mod tests {
                 object_key: "k",
                 size_bytes: 1,
                 receipt: "{}",
+                activate: false,
             },
         )
         .await?;
@@ -911,6 +1077,142 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../store/migrations")]
+    async fn staff_change_counted_times_activate_undo_and_read_the_history(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let (a, old) = course(&pool).await?;
+        let first = graded(&pool, a, old, "alice@ufl.edu", None).await?;
+        let latest = graded(&pool, a, old, "alice@ufl.edu", None).await?;
+        let (url, outbox) = serve(pool.clone()).await;
+        let ta = login(&url, &outbox, "ta@ufl.edu").await;
+        let sub =
+            |id: i64, what: &str| format!("{url}/courses/cop3502-f26/submissions/{id}/{what}");
+        let put = |u: String, body: serde_json::Value| {
+            let ta = ta.clone();
+            async move {
+                reqwest::Client::new()
+                    .put(u)
+                    .bearer_auth(ta)
+                    .json(&body)
+                    .send()
+                    .await
+                    .unwrap()
+            }
+        };
+
+        // An earlier counted time: it counts, by activation.
+        let r = put(
+            sub(first, "counted-at"),
+            serde_json::json!({"at": "2026-01-01T09:00:00Z"}),
+        )
+        .await;
+        assert_eq!(r.status(), 200);
+        let r = json(r).await;
+        assert_eq!(
+            (r["to"].as_str(), r["activated"].as_bool()),
+            (Some("2026-01-01T09:00:00Z"), Some(true))
+        );
+        let future = put(
+            sub(first, "counted-at"),
+            serde_json::json!({"at": "2999-01-01T00:00:00Z"}),
+        )
+        .await;
+        assert_eq!(future.status(), 400);
+        let mine_list = |who: String| {
+            let url = url.clone();
+            async move { json(get(&format!("{url}{BASE}/submissions"), &who).await).await }
+        };
+        let alice = login(&url, &outbox, "alice@ufl.edu").await;
+        let rows = mine_list(alice.clone()).await;
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == first)
+            .unwrap()
+            .clone();
+        assert_eq!(
+            (
+                row["retimed_by"].as_str(),
+                row["activated_by"].as_str(),
+                row["counts"].as_bool()
+            ),
+            (Some("ta@ufl.edu"), Some("ta@ufl.edu"), Some(true)),
+            "the student sees who changed it and who chose it"
+        );
+
+        // Going back to the latest, then activating the first again and undoing it.
+        let r = reqwest::Client::new()
+            .delete(sub(first, "activate"))
+            .bearer_auth(&ta)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(json(r).await["cleared"], true);
+        let act = json(
+            post(
+                &sub(first, "activate"),
+                serde_json::json!({"tell": "never"}),
+                Some(&ta),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(act["previous"], serde_json::Value::Null);
+        assert_eq!(
+            act["regrade_run"],
+            serde_json::Value::Null,
+            "graded on the current build"
+        );
+        let undo = post(
+            &sub(first, "activate/undo"),
+            serde_json::json!({"previous": null, "regrade_run": null}),
+            Some(&ta),
+        )
+        .await;
+        assert_eq!(undo.status(), 200);
+        let list = json(get(&format!("{url}{BASE}/results"), &ta).await).await;
+        assert_eq!(
+            list["rows"][0]["submission"], latest,
+            "the latest counts again"
+        );
+
+        let history =
+            json(get(&format!("{url}{BASE}/results/alice@ufl.edu/history"), &ta).await).await;
+        let kinds: Vec<&str> = history
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .map(|h| h["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "arrived",
+                "arrived",
+                "retimed",
+                "activated",
+                "deactivated",
+                "activated",
+                "deactivated"
+            ]
+        );
+        assert_eq!(history[0]["actor"], "ta@ufl.edu");
+        assert_eq!(
+            get(
+                &format!("{url}{BASE}/results/alice@ufl.edu/history"),
+                &alice
+            )
+            .await
+            .status(),
+            403,
+            "History is staff only"
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
     async fn students_see_their_results_filtered(pool: PgPool) -> sqlx::Result<()> {
         let (a, b) = course(&pool).await?;
         graded(&pool, a, b, "alice@ufl.edu", None).await?;
@@ -1061,6 +1363,7 @@ mod tests {
                 object_key: "k",
                 size_bytes: 1,
                 receipt: "{}",
+                activate: false,
             },
         )
         .await?;

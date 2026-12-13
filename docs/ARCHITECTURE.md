@@ -222,7 +222,22 @@ Each test's result has four parts, each with its own visibility: `visible`, `hid
   the list marks it `regrading`, and one student's results show the earlier finished
   run below it. A regrade that can't be graded counts, whatever an older build gave.
 - **What counts:** a student's latest submission by counted time, unless staff activate
-  an earlier one (`hammer submissions activate <id>`), until the student submits again.
+  another (`hammer submissions activate <id>`), until the student submits again (a newer
+  arrival ends it). Activating one graded on an outdated build regrades it first
+  (`--tell` says who hears); it counts at once, with no score until then. Undo
+  (`POST …/activate/undo`) puts back what counted and drops that regrade if it hasn't
+  started. The student sees "Staff chose this submission to count".
+- **Counted time:** when a submission counts as sent, for lateness and for which is
+  latest; its arrival time never changes. Staff change it to any time up to now, or
+  back to when it arrived (`PUT …/submissions/<id>/counted-at`, `hammer retime`); the
+  submission then counts (activated if needed), and the student sees who changed it.
+  Results aren't regraded.
+- **History:** a staff-only audit log per student per assignment
+  (`submission_history`, `GET …/results/<email>/history`, `hammer results history`):
+  arrivals and who sent them, counted-time changes, activations made, undone or ended
+  by a newer arrival, and finished regrades (score before and after, who asked, who's
+  told). Each entry is written in the same transaction as the change; it starts with
+  migration 0020 (earlier submissions have none).
 - **Notices:** students are emailed what they see now, from an outbox in Postgres
   (`notices`):
   - **Regrade:** a finished regrade run marked to tell (above) mails its student (active
@@ -581,7 +596,7 @@ On submission (from a `workspace` session or an `upload`):
 Students submit with `hammer submit <assignment> <files>` through the api (`POST /courses/<course>/assignments/<slug>/submissions`), which decides who may submit what and passes the files to `jobs`' internal endpoint. Only `upload` assignments take them; `workspace` assignments will submit from sessions.
 
 - **Who and when:** a submission belongs to a user (`user_id`; a few early rows keep an opaque `student_id` from before the api, read-only), records who sent it when someone else did (`submitted_by`), and counts at `counted_at` (lateness, and which is latest), apart from when it really arrived (`created_at`).
-- **Acceptance:** a student's own submission is accepted from the assignment's `open` until its `late_due` (or `due`), by the dates of its current build; refusals say why (not open yet, deadline passed, no dates set). Instructors', graders' and admins' own submissions are marked `staff` and accepted whatever the dates (graded and regraded, never notified). Staff may also submit for a student (`--for`), accepted whatever the dates, counted `--at now`, `last` (the student's latest counted time) or a given time; the student sees who submitted it.
+- **Acceptance:** a student's own submission is accepted from the assignment's `open` until its `late_due` (or `due`), by the dates of its current build; refusals say why (not open yet, deadline passed, no dates set). Instructors', graders' and admins' own submissions are marked `staff` and accepted whatever the dates (graded and regraded, never notified). Staff may also submit for a student (`--for`), accepted whatever the dates, counted `--at now`, `last` (the student's latest counted time) or a given time; it always counts (activated when its counted time isn't the latest), and the student sees who submitted it. `--skip-rules` (`?skip=required,size`) skips the assignment's required files and size limit for it (the platform's own limit stays), noted on the receipt.
 - **Late** isn't stored: it's computed when shown, from the counted time and the dates in effect then ("late by 2 hours 14 minutes"), so moving a deadline changes it.
 - **What students see:** their submissions, receipts, statuses, lateness and who submitted them (`hammer submissions <assignment>`; the api adds the score each one shows them now), and their results as visibility allows (`hammer results show <assignment>`; see Result Visibility). Staff see everything, including both times and raw scores (`--for <email>`).
 - **A student's assignments:** the assignment list and one assignment give students the dates in effect, the window as a value (`open`, `open_late`, `upcoming`, `closed`, `no_dates`) beside its sentence, whether a submission now would be taken, and their submission that counts (status and shown score); one assignment adds what a submission must be (required paths, the size limit: the assignment's, capped by the api's upload limit; whether an archive is unpacked and a wrapping folder stripped), so the UI can check files before sending. `GET /api/me/courses` gives Home every course with what needs you: for students, what's open and due within a week, open late, or opening within a week, soonest first; for staff, a latest build that failed (instructors), students whose submission that counts couldn't be graded, builds and regrades under way, and what's due within a week with how many active students have submitted.

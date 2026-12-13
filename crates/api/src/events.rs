@@ -434,6 +434,7 @@ mod tests {
                     object_key: "k",
                     size_bytes: 1,
                     receipt: "{}",
+                    activate: false,
                 },
             )
             .await?;

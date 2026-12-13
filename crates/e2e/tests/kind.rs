@@ -868,6 +868,51 @@ def test_pop_shrinks(score: Score):
     ))
 }
 
+/// Staff send a student's submission at a time before the student's own
+/// latest: it counts all the same (by activation), and the History says so.
+fn sent_for_earlier_counts(e: &Env) -> Result<String> {
+    let good = student("good");
+    let earlier = at(-1);
+    let (_, out) = e.submit(
+        &e.prof,
+        UPLOAD_ID,
+        &[
+            &solution(e),
+            "--for",
+            &good.email,
+            "--at",
+            &earlier,
+            "--wait",
+        ],
+    )?;
+    let sent = first_number_after(&out, "submission ")
+        .ok_or_else(|| out.clone())?
+        .to_owned();
+    let (_, list) = e.prof.says(&[
+        "results", "list", UPLOAD_ID, "--search", "e2e-good", "-c", &e.course,
+    ])?;
+    require(list.contains(&format!("#{sent} (activated)")), || {
+        format!("sent at {earlier}, it should count: {list}")
+    })?;
+    let (_, history) = e.prof.says(&[
+        "results",
+        "history",
+        UPLOAD_ID,
+        "--for",
+        &good.email,
+        "-c",
+        &e.course,
+    ])?;
+    require(
+        history.contains(&format!("#{sent} sent by"))
+            && history.contains(&format!("#{sent} counts (activated by")),
+        || format!("history: {history}"),
+    )?;
+    Ok(format!(
+        "#{sent}, sent at {earlier}, counts; the History lists it"
+    ))
+}
+
 /// An identical re-upload without a regrade makes results outdated (they
 /// still count); regrading one student brings theirs back on the current build.
 fn outdated_and_regrade_one(e: &Env) -> Result<String> {
@@ -1644,6 +1689,12 @@ const CHECKS: &[Spec] = &[
         "outdated_and_regrade_one",
         outdated_and_regrade_one,
         &["visibility_and_release", "activation"],
+        UPLOAD,
+    ),
+    spec(
+        "sent_for_earlier_counts",
+        sent_for_earlier_counts,
+        &["outdated_and_regrade_one"],
         UPLOAD,
     ),
     spec(

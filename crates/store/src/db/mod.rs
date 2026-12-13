@@ -10,6 +10,7 @@ pub mod accounts;
 pub mod assignments;
 pub mod builds;
 pub mod events;
+pub mod history;
 pub mod maintenance;
 pub mod notices;
 pub mod queue;

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.submission_id FROM submission_activations a\n          WHERE a.assignment_id = $1 AND a.user_id = $2\n            AND NOT EXISTS (SELECT 1 FROM submissions s\n                             WHERE s.assignment_id = a.assignment_id AND s.user_id = a.user_id\n                               AND s.created_at > a.activated_at)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "submission_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "submission_activations",
+            "name": "submission_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "35043241375636229021e95c0ac713830c032bef32b044dea63453210f89366c"
+}
