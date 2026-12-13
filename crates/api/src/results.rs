@@ -422,6 +422,7 @@ pub async fn show(
         .as_ref()
         .map(|r| student_view(r, &r.visibilities(), p.dates().ended(now), released).hidden_until);
     let page = StaffStudentPage {
+        user: member.user.id,
         email: member.user.email.clone(),
         name: member.user.name.clone(),
         role: member.role.to_string(),
