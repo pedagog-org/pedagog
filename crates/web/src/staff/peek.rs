@@ -6,7 +6,7 @@ use leptos_router::components::A;
 use pedagog_core::api::ResultRow;
 
 use super::results::{Ctx, STAGES, badges, kind_chip, num};
-use super::table::{Category, score};
+use super::table::{Category, display_name, score};
 use crate::cache::{Kind, use_cached};
 use crate::components::icons::Icon;
 
@@ -30,18 +30,16 @@ pub fn Peek(row: ResultRow, ctx: Ctx) -> impl IntoView {
     let download = row
         .submission
         .map(|s| crate::api::url(&format!("/courses/{course}/submissions/{s}/download")));
-    let first = row
-        .name
-        .split_whitespace()
-        .next()
-        .unwrap_or(&row.name)
-        .to_owned();
+    let first = display_name(&row).to_owned();
     let r = row.clone();
     let chosen =
         move || score(&r, ctx.view.with(|v| v.stage)).map(|s| (ctx.view.with(|v| v.stage), s));
     view! {
         <div class="card-head">
-            <span class="stack"><span class="strong">{row.name.clone()}</span><span class="xs faint">{row.email.clone()}</span></span>
+            <span class="stack">
+                <span class="strong">{display_name(&row).to_owned()}</span>
+                {(!row.name.trim().is_empty()).then(|| view! { <span class="xs faint">{row.email.clone()}</span> })}
+            </span>
             <span class="row g-1 nw">
                 {kind_chip(&row)}
                 <A href=format!("{student}?submit") attr:class="btn btn-sm btn-ghost icon-btn"
@@ -123,7 +121,8 @@ pub fn missed_tests(v: &serde_json::Value) -> Vec<(usize, Vec<String>, f64)> {
             t["score"].as_f64().unwrap_or(0.0),
             t["max"].as_f64().unwrap_or(0.0),
         );
-        if score < max {
+        // As the stage tallies count them: anything but a pass is missed.
+        if t["status"].as_str() != Some("pass") {
             let i = stage(t);
             let name = t["name"]
                 .as_str()
@@ -131,10 +130,19 @@ pub fn missed_tests(v: &serde_json::Value) -> Vec<(usize, Vec<String>, f64)> {
                 .unwrap_or("?")
                 .to_owned();
             by[i].1.push(name);
-            by[i].2 += max - score;
+            by[i].2 += (max - score).max(0.0);
         }
     }
     by.into_iter().filter(|b| !b.1.is_empty()).collect()
+}
+
+/// "Missed 2 of 5 tests (−4 points)"; no points when none were lost.
+pub fn missed_line(n: usize, tests: usize, lost: f64) -> String {
+    if lost > 0.0 {
+        format!("Missed {n} of {tests} tests (−{} points)", num(lost))
+    } else {
+        format!("Missed {n} of {tests} tests")
+    }
 }
 
 fn missed_list(v: &serde_json::Value, star: usize) -> Option<AnyView> {
@@ -150,13 +158,13 @@ fn missed_list(v: &serde_json::Value, star: usize) -> Option<AnyView> {
     let lost: f64 = by.iter().map(|b| b.2).sum();
     Some(view! {
         <div class="stack g-2">
-            <span class="small strong">{format!("Missed {n} of {tests} tests (−{} points)", num(lost))}</span>
+            <span class="small strong">{missed_line(n, tests, lost)}</span>
             <ul class="missed">
                 {by.into_iter().map(|(i, names, pts)| view! {
                     <li>
                         <span class="xs">{STAGES[i]}{(i > star).then(|| view! { " · "<Icon name="eyeoff" small=true/>" not shown to them yet" })}</span>
                         <span class="mono small">{names.join(", ")}</span>
-                        <span class="num small c-fail">{format!("−{}", num(pts))}</span>
+                        {(pts > 0.0).then(|| view! { <span class="num small c-fail">{format!("−{}", num(pts))}</span> })}
                     </li>
                 }).collect_view()}
             </ul>
@@ -171,10 +179,10 @@ mod tests {
     #[test]
     fn what_they_missed_is_grouped_by_stage() {
         let v = serde_json::json!({"tests": [
-            {"name": "push", "score": 2.0, "max": 2.0, "visibility": {"score": {"value": "visible"}}},
-            {"name": "pop", "score": 0.0, "max": 3.0, "visibility": {"score": {"value": "visible"}}},
-            {"name": "len", "score": 1.0, "max": 2.0, "visibility": {"score": {"value": "after_end"}}},
-            {"name": "big", "score": 0.0, "max": 4.0, "visibility": {"score": {"value": "hidden"}}}
+            {"name": "push", "status": "pass", "score": 2.0, "max": 2.0, "visibility": {"score": {"value": "visible"}}},
+            {"name": "pop", "status": "fail", "score": 0.0, "max": 3.0, "visibility": {"score": {"value": "visible"}}},
+            {"name": "len", "status": "fail", "score": 1.0, "max": 2.0, "visibility": {"score": {"value": "after_end"}}},
+            {"name": "big", "status": "error", "score": 0.0, "max": 4.0, "visibility": {"score": {"value": "hidden"}}}
         ]});
         assert_eq!(
             missed_tests(&v),
@@ -185,6 +193,14 @@ mod tests {
             ]
         );
         assert!(missed_tests(&serde_json::json!({"tests": null})).is_empty());
+        let skipped = serde_json::json!({"tests": [{"name": "s", "status": "skip", "score": 0.0, "max": 0.0}]});
+        assert_eq!(
+            missed_tests(&skipped),
+            [(3, vec!["s".to_owned()], 0.0)],
+            "not passed, no points lost"
+        );
         assert_eq!(failure(Some("timeout")), "It ran out of time.");
+        assert_eq!(missed_line(1, 5, 0.0), "Missed 1 of 5 tests");
+        assert_eq!(missed_line(2, 5, 4.5), "Missed 2 of 5 tests (−4.5 points)");
     }
 }

@@ -12,7 +12,7 @@ use pedagog_core::view::Stage;
 
 use super::peek::Peek;
 use super::results_popups::{Popup, Popups};
-use super::table::{Category, SortBy, View, arrange, score, spread};
+use super::table::{Category, SortBy, View, arrange, display_name, score, spread};
 use crate::cache::{Kind, invalidate, use_cached};
 use crate::components::icons::Icon;
 use crate::components::{Failed, Loading};
@@ -96,7 +96,7 @@ pub fn Results() -> impl IntoView {
             </nav>
             <div class="page-head" style="margin-bottom: 16px"><h1 class="title">{title}</h1></div>
             <nav class="tabs" aria-label="Assignment">
-                <A href=base attr:class="tab">"Overview"</A>
+                <A href=base exact=true attr:class="tab">"Overview"</A>
                 <A href=move || format!("{}/results", base()) attr:class="tab" attr:aria-current="page">
                     "Results "
                     <span class="count">{move || match page.get() { Some(Ok(p)) => p.submitted.to_string(), _ => String::new() }}</span>
@@ -220,14 +220,16 @@ fn Table(
         let stage = v.with(|v| v.stage);
         let bins = arranged.with(|a| spread(&a.iter().collect::<Vec<_>>(), stage));
         let most = bins.iter().copied().max().unwrap_or(0).max(1) as f64;
+        let total = arranged.with(|a| average(a, stage)).map_or(0.0, |(_, t)| t);
+        let bin = |i: usize| num((total * i as f64 / 10.0).round());
         view! {
             <svg viewBox="0 0 184 40" class="hist" role="img" aria-label="Spread of scores">
                 {bins.iter().enumerate().map(|(i, b)| {
                     let h = (28.0 * *b as f64 / most).max(1.0);
-                    view! { <rect x=(i * 16 + 12).to_string() y=(30.0 - h).to_string() width="13" height=h.to_string() rx="1.5" class="bar"><title>{format!("{b} students")}</title></rect> }
+                    view! { <rect x=(i * 16 + 12).to_string() y=(30.0 - h).to_string() width="13" height=h.to_string() rx="1.5" class="bar"><title>{format!("{}–{}: {b} students", bin(i), bin(i + 1))}</title></rect> }
                 }).collect_view()}
                 <text x="12" y="39" class="tl">"0"</text>
-                <text x="171" y="39" class="tl" text-anchor="end">"max"</text>
+                <text x="171" y="39" class="tl" text-anchor="end">{num(total)}</text>
             </svg>
         }
     };
@@ -304,7 +306,7 @@ fn Table(
         <div class="tri-top" on:click=move |_| menu.set(None)>
             <div class="stack g-2">
                 <span class="strong num">{format!("{} of {} submitted · average ", page.submitted, page.students)}{avg}{move || format!(" ({})", STAGES[v.with(|v| v.stage)].to_lowercase())}</span>
-                <span class="small muted">{format!("★ Students see “{}” now.", STAGES[star].to_lowercase())}</span>
+                <span class="small muted">{format!("★ Students currently see the “{}” score.", STAGES[star])}</span>
             </div>
             {chart}
         </div>
@@ -492,8 +494,8 @@ fn Row(r: ResultRow, ctx: Ctx) -> impl IntoView {
             aria-expanded=move || (ctx.selected.get() == Some(id)).to_string()
             on:click=move |_| ctx.selected.update(|s| *s = if *s == Some(id) { None } else { Some(id) })>
             <span class="stack tname">
-                <span class="row g-2 nw"><span class="strong5 ell">{row.name.clone()}</span>{kind_chip(&row)}{marks(&row)}</span>
-                <span class="xs faint ell">{row.email.clone()}</span>
+                <span class="row g-2 nw"><span class="strong5 ell">{display_name(&row).to_owned()}</span>{kind_chip(&row)}{marks(&row)}</span>
+                {(!row.name.trim().is_empty()).then(|| view! { <span class="xs faint ell">{row.email.clone()}</span> })}
             </span>
             <span class="tbadges">{badges(&row, cat, flat)}</span>
             {move || match sc() {

@@ -35,6 +35,15 @@ impl Category {
     }
 }
 
+/// The name shown and sorted by: the email when the account has no name.
+pub fn display_name(r: &ResultRow) -> &str {
+    if r.name.trim().is_empty() {
+        &r.email
+    } else {
+        &r.name
+    }
+}
+
 /// What to sort by; each has a natural direction (`reverse` flips it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SortBy {
@@ -208,7 +217,7 @@ fn key(r: &ResultRow, v: &View) -> Option<(i64, String)> {
 /// The rows that pass the search and filters, in the chosen order.
 pub fn arrange<'a>(rows: &'a [ResultRow], v: &View) -> Vec<&'a ResultRow> {
     let mut out: Vec<&ResultRow> = rows.iter().filter(|r| passes(r, v)).collect();
-    let name = |r: &ResultRow| (r.name.to_lowercase(), r.email.clone());
+    let name = |r: &ResultRow| (display_name(r).to_lowercase(), r.email.clone());
     out.sort_by(|a, b| match v.sort {
         SortBy::Name => {
             let o = name(a).cmp(&name(b));
@@ -313,6 +322,12 @@ pub(crate) mod tests {
             &row("Kowalski, Linh", "l.kowalski@ufl.edu"),
             "kowalsky linh"
         ));
+    }
+
+    #[test]
+    fn a_nameless_account_goes_by_its_email() {
+        assert_eq!(display_name(&row("Acosta, Farah", "f@x")), "Acosta, Farah");
+        assert_eq!(display_name(&row(" ", "f@x")), "f@x");
     }
 
     #[test]

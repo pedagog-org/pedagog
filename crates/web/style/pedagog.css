@@ -503,7 +503,7 @@ svg.i-xs { width: 12px; height: 12px; vertical-align: -1px; }
 }
 .rtools > :last-child[data-tip]::after { left: auto; right: 0; transform: none; }
 [aria-expanded="true"][data-tip]::after { display: none; }
-.rtools { gap: 6px; }
+.rtools { gap: 6px; position: relative; }
 .rtools .search { flex: 1 1 260px; max-width: none; }
 .icon-btn { position: relative; justify-content: center; }
 .icon-btn.is-on { color: var(--accent-text); background: var(--accent-soft); }
@@ -560,6 +560,8 @@ svg.i-xs { width: 12px; height: 12px; vertical-align: -1px; }
   .tri { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
+  .rtools .search { flex-basis: 100%; }
+  .rtools .pop-wrap { position: static; }
   .titem { grid-template-columns: minmax(0, 1fr) auto 44px; }
   .tbadges { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; }
   .titem .pbar { width: 56px; }
