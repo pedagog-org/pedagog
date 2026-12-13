@@ -37,7 +37,8 @@ enum Task {
     KindUp,
     /// Delete the kind cluster.
     KindDown,
-    /// Build an image with podman and load it into the kind node.
+    /// Build an image with podman, load it into the kind node, and restart its
+    /// deployment onto it (once deployed).
     KindLoad {
         #[arg(value_parser = ["jobs", "api", "all"])]
         image: String,
@@ -254,6 +255,13 @@ fn run(task: Task) -> Result<()> {
                     "localhost/pedagog/api:dev",
                     "api-image.tar",
                 )?;
+            }
+            // The tags don't change, so running pods keep the old image until restarted.
+            if image == "jobs" || image == "all" {
+                restart("pedagog-builds", "pedagog-jobs")?;
+            }
+            if image == "api" || image == "all" {
+                restart("pedagog-system", "pedagog-api")?;
             }
             Ok(())
         }
@@ -675,6 +683,31 @@ fn keep_build_cache() {
             "note: podman's build cache is in /var/tmp, cleaned after 30 unused days. To keep it:\n  echo '{CACHE_RULE}' | sudo tee {CACHE_RULE_FILE}"
         ),
     }
+}
+
+/// Restart a deployment onto the image just loaded and wait for it, if it's
+/// deployed yet (before `kind-deploy` there's nothing to restart).
+fn restart(namespace: &str, deployment: &str) -> Result<()> {
+    let target = format!("deploy/{deployment}");
+    let exists = kubectl(&["-n", namespace, "get", &target])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !exists {
+        return Ok(());
+    }
+    shown(&mut kubectl(&[
+        "-n", namespace, "rollout", "restart", &target,
+    ]))?;
+    shown(&mut kubectl(&[
+        "-n",
+        namespace,
+        "rollout",
+        "status",
+        &target,
+        "--timeout=300s",
+    ]))
 }
 
 fn load(containerfile: &str, target: Option<&str>, tag: &str, archive: &str) -> Result<()> {
