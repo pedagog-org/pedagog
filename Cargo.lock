@@ -3188,6 +3188,7 @@ dependencies = [
  "axum",
  "blake3",
  "flate2",
+ "futures",
  "kube",
  "pedagog-core",
  "pedagog-k8s",

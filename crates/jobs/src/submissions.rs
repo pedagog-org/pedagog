@@ -485,32 +485,175 @@ pub async fn submission_status(
     Ok(Json(status_of(&state, submission).await?).into_response())
 }
 
-/// A submission's files as graded, dated when they were uploaded: a gzipped tar.
+#[derive(Deserialize)]
+pub struct ArchiveQuery {
+    /// Add `.pedagog/results.yaml` when its run was graded (staff).
+    #[serde(default)]
+    results: bool,
+}
+
+/// A submission's files as a `.zip`, dated when they arrived.
 pub async fn submission_archive(
     State(state): State<AppState>,
     UrlPath(id): UrlPath<i64>,
+    Query(q): Query<ArchiveQuery>,
 ) -> Result<Response, Refused> {
+    let folder = folder_of(&state, id, String::new(), q.results).await?;
+    let bytes = tokio::task::spawn_blocking(move || crate::zipped::single(&folder))
+        .await
+        .map_err(|e| internal("zipping the submission", e))?
+        .map_err(|e| internal("zipping the submission", e))?;
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "application/zip")],
+        bytes,
+    )
+        .into_response())
+}
+
+/// A submission's stored files and, when asked and graded, its results.
+async fn folder_of(
+    state: &AppState,
+    id: i64,
+    prefix: String,
+    results: bool,
+) -> Result<crate::zipped::Folder, Refused> {
     let submission = db::get_submission(&state.pool, id)
         .await
         .map_err(|e| internal("reading the submission", e))?
         .ok_or_else(|| refused(StatusCode::NOT_FOUND, format!("no submission {id}")))?;
-    let bytes = state
+    let tgz = state
         .objects
         .get(&submission.object_key)
         .await
         .map_err(|e| internal("reading the submission's files", e))?;
-    // Dated when they were uploaded (stored archives have no times).
-    let uploaded = time::OffsetDateTime::parse(
+    let arrived = time::OffsetDateTime::parse(
         &submission.created_at,
         &time::format_description::well_known::Rfc3339,
     )
-    .map(|t| u64::try_from(t.unix_timestamp()).unwrap_or(0))
+    .map(|t| t.unix_timestamp())
     .unwrap_or(0);
-    let bytes = crate::archive::restamp(&bytes, uploaded)
-        .map_err(|e| internal("dating the submission's files", e))?;
+    let results_yaml = if results {
+        db::latest_runs(&state.pool, &[id])
+            .await
+            .map_err(|e| internal("reading the run", e))?
+            .into_iter()
+            .next()
+            .filter(|r| r.status == pedagog_store::RunStatus::Graded)
+            .and_then(|r| r.results)
+            .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok())
+            .and_then(|v| serde_yaml::to_string(&v).ok())
+    } else {
+        None
+    };
+    Ok(crate::zipped::Folder {
+        prefix,
+        tgz: tgz.to_vec(),
+        arrived,
+        results_yaml,
+    })
+}
+
+/// One submission in a class's zip, under `folder/`.
+#[derive(Deserialize)]
+pub struct ArchiveItem {
+    submission: i64,
+    folder: String,
+}
+
+#[derive(Deserialize)]
+pub struct ClassArchive {
+    items: Vec<ArchiveItem>,
+    #[serde(default)]
+    results: bool,
+}
+
+/// Writes into a channel in chunks, for a zip built in a blocking task.
+struct ChannelWriter {
+    tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+    buf: Vec<u8>,
+}
+
+impl ChannelWriter {
+    const CHUNK: usize = 64 * 1024;
+
+    fn send(&mut self) -> std::io::Result<()> {
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        let chunk = std::mem::take(&mut self.buf);
+        self.tx.blocking_send(chunk).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::BrokenPipe, "the download stopped")
+        })
+    }
+}
+
+impl std::io::Write for ChannelWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(data);
+        if self.buf.len() >= Self::CHUNK {
+            self.send()?;
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.send()
+    }
+}
+
+/// `POST /internal/archives`: several submissions as one `.zip`, streamed as
+/// it's built, each under its folder.
+pub async fn class_archive(
+    State(state): State<AppState>,
+    axum::Json(body): axum::Json<ClassArchive>,
+) -> Result<Response, Refused> {
+    let (folders_tx, folders_rx) = std::sync::mpsc::sync_channel::<crate::zipped::Folder>(2);
+    let (chunks_tx, chunks_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
+    tokio::task::spawn_blocking(move || {
+        let mut zip = zip::ZipWriter::new_stream(ChannelWriter {
+            tx: chunks_tx,
+            buf: Vec::new(),
+        });
+        for folder in folders_rx {
+            if let Err(e) = crate::zipped::add(&mut zip, &folder) {
+                tracing::warn!(error = %e, "a class zip stopped");
+                return;
+            }
+        }
+        match zip.finish() {
+            Ok(mut w) => {
+                let _ = std::io::Write::flush(w.get_mut());
+            }
+            Err(e) => tracing::warn!(error = %e, "finishing a class zip"),
+        }
+    });
+    tokio::spawn(async move {
+        for item in body.items {
+            let prefix = format!("{}/", item.folder.trim_matches('/'));
+            match folder_of(&state, item.submission, prefix, body.results).await {
+                Ok(folder) => {
+                    let tx = folders_tx.clone();
+                    let sent = tokio::task::spawn_blocking(move || tx.send(folder).is_ok())
+                        .await
+                        .unwrap_or(false);
+                    if !sent {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(submission = item.submission, error = ?e, "left out of a class zip");
+                }
+            }
+        }
+    });
+    let stream = futures::stream::unfold(chunks_rx, |mut rx| async move {
+        rx.recv()
+            .await
+            .map(|chunk| (Ok::<_, std::io::Error>(chunk), rx))
+    });
     Ok((
-        [(axum::http::header::CONTENT_TYPE, "application/gzip")],
-        bytes,
+        [(axum::http::header::CONTENT_TYPE, "application/zip")],
+        axum::body::Body::from_stream(stream),
     )
         .into_response())
 }

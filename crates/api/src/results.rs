@@ -51,7 +51,7 @@ pub fn sentence(kind: Option<ErrorKind>) -> &'static str {
 pub const NEXT_STEP: &str =
     "check your files and submit again; if problems persist, contact course staff";
 
-fn parsed(run: &GradingRun) -> Option<Results> {
+pub(crate) fn parsed(run: &GradingRun) -> Option<Results> {
     run.results
         .as_deref()
         .and_then(|r| serde_json::from_str(r).ok())
@@ -111,15 +111,15 @@ fn stages_json(p: &Policy, results: &Results) -> serde_json::Value {
     serde_json::to_value(stage_scores(p, results)).unwrap_or_default()
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub struct ListQuery {
-    search: Option<String>,
+    pub(crate) search: Option<String>,
     #[serde(default)]
-    dropped: bool,
+    pub(crate) dropped: bool,
     #[serde(default)]
-    staff: bool,
+    pub(crate) staff: bool,
     /// Only these users (ids, comma-separated).
-    users: Option<String>,
+    pub(crate) users: Option<String>,
 }
 
 /// Minutes late of a student's submission (`None` for staff's own).
@@ -148,6 +148,16 @@ pub async fn list(
     let access = require(&state, &course, &current, Need::See).await?;
     let a = find(&state, &access.course.id, &slug).await?;
     let p = policy_of(&state, &a).await?;
+    Ok(Json(page(&state, &a, &p, &q).await?).into_response())
+}
+
+/// The rows `q` asks for (see [`list`]).
+pub(crate) async fn page(
+    state: &AppState,
+    a: &pedagog_store::Assignment,
+    p: &Policy,
+    q: &ListQuery,
+) -> Result<ResultsPage, ApiError> {
     let dates = p.dates();
     let members = accounts::members(&state.pool, &a.course_id, None, true)
         .await
@@ -224,7 +234,7 @@ pub async fn list(
             error_kind: run.and_then(|r| r.error_kind).map(|k| k.to_string()),
             build: run.map(|r| r.build_id),
             outdated: run.is_some_and(|r| outdated(r, a.current_build_id)),
-            stages: results.as_ref().map(|r| stage_scores(&p, r)),
+            stages: results.as_ref().map(|r| stage_scores(p, r)),
         }
     };
     let mut rows: Vec<ResultRow> = members
@@ -270,15 +280,14 @@ pub async fn list(
     let outdated = builds_db::outdated_count(&state.pool, a.id)
         .await
         .map_err(|e| internal("counting outdated results", e))?;
-    Ok(Json(ResultsPage {
+    Ok(ResultsPage {
         rows,
         submitted,
         students: active_students,
-        student_stage: stage_now(&p),
+        student_stage: stage_now(p),
         current_build: a.current_build_id,
         outdated,
     })
-    .into_response())
 }
 
 #[derive(Deserialize)]
@@ -1208,6 +1217,108 @@ mod tests {
             .status(),
             403,
             "History is staff only"
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn staff_export_the_class_and_download_it_all(pool: PgPool) -> sqlx::Result<()> {
+        let (a, b) = course(&pool).await?;
+        let alice = graded(&pool, a, b, "alice@ufl.edu", None).await?;
+        let bob = graded(&pool, a, b, "bob@ufl.edu", Some(ErrorKind::Load)).await?;
+        // The current build's reference run sets the maxima and test columns.
+        sqlx::query("UPDATE assignment_builds SET results = $1::jsonb WHERE id = $2")
+            .bind(RESULTS)
+            .bind(b)
+            .execute(&pool)
+            .await?;
+        let (url, outbox) = serve(pool.clone()).await;
+        let ta = login(&url, &outbox, "ta@ufl.edu").await;
+
+        let csv = get(&format!("{url}{BASE}/export.csv?tests=true"), &ta).await;
+        assert_eq!(csv.status(), 200);
+        assert!(
+            csv.headers()["content-disposition"]
+                .to_str()
+                .unwrap()
+                .starts_with(r#"attachment; filename="linked-list-results-"#)
+        );
+        let text = csv.text().await.unwrap();
+        let mut lines = text.lines();
+        let header = lines.next().unwrap();
+        assert!(
+            header.starts_with("email,name,kind,status,visible_now (2),after_deadline (")
+                && header.contains(",counted_at,arrived_at,late_minutes,submission,build,outdated,activated_by,sent_by,failure,"),
+            "{header}"
+        );
+        assert!(
+            header.contains(",failure,push (2)"),
+            "a column per test: {header}"
+        );
+        let rows: Vec<&str> = lines.collect();
+        assert_eq!(rows.len(), 3, "carol too, though she hasn't submitted");
+        assert!(rows[0].contains(",,,2"), "her points per test: {}", rows[0]);
+        assert!(
+            rows[0].starts_with("alice@ufl.edu,Alice Zed,student,graded,2,"),
+            "{}",
+            rows[0]
+        );
+        assert!(
+            rows[0].contains(&format!(",{alice},{b},no,,,")),
+            "{}",
+            rows[0]
+        );
+        assert!(
+            rows[1].starts_with("bob@ufl.edu,Bob Abel,student,couldn't be graded,,,,,")
+                && rows[1].contains(&format!(",{bob},"))
+                && rows[1].contains("the tests couldn't run with your code"),
+            "{}",
+            rows[1]
+        );
+        assert!(
+            rows[2].starts_with("carol@ufl.edu,Carol,student,not submitted,,,,,,,,,"),
+            "{}",
+            rows[2]
+        );
+        let without = get(&format!("{url}{BASE}/export.csv"), &ta)
+            .await
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            without.lines().next().unwrap().ends_with(",failure"),
+            "no test columns"
+        );
+
+        let all = get(&format!("{url}{BASE}/download"), &ta).await;
+        assert_eq!(all.status(), 200);
+        assert!(
+            all.headers()["content-disposition"]
+                .to_str()
+                .unwrap()
+                .contains("linked-list-submissions-")
+        );
+        let asked: serde_json::Value = serde_json::from_slice(&all.bytes().await.unwrap()).unwrap();
+        assert_eq!(
+            asked,
+            serde_json::json!({"items": [
+                {"submission": alice, "folder": "alice@ufl.edu"},
+                {"submission": bob, "folder": "bob@ufl.edu"}
+            ], "results": true}),
+            "a folder per email for those who submitted, results included"
+        );
+        let student = login(&url, &outbox, "carol@ufl.edu").await;
+        assert_eq!(
+            get(&format!("{url}{BASE}/download"), &student)
+                .await
+                .status(),
+            403
+        );
+        assert_eq!(
+            get(&format!("{url}{BASE}/export.csv"), &student)
+                .await
+                .status(),
+            403
         );
         Ok(())
     }

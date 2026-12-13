@@ -55,6 +55,7 @@ pub fn router(state: AppState) -> Router {
             "/internal/submissions/{id}/archive",
             get(submissions::submission_archive),
         )
+        .route("/internal/archives", post(submissions::class_archive))
         .with_state(state)
 }
 

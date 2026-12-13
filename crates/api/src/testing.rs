@@ -113,7 +113,14 @@ async fn stub_jobs() -> (String, JobsSeen) {
         )
         .route(
             "/internal/submissions/{id}/archive",
-            axum::routing::get(|| async { b"tgz".to_vec() }),
+            axum::routing::get(|RawQuery(q): RawQuery| async move {
+                format!("zip {}", q.unwrap_or_default()).into_bytes()
+            }),
+        )
+        .route(
+            "/internal/archives",
+            // What it was asked for, as the zip's bytes.
+            axum::routing::post(|body: String| async move { body.into_bytes() }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());

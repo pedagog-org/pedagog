@@ -102,6 +102,14 @@ fn api(state: AppState) -> Router {
             post(results::regrade_one),
         )
         .route(
+            "/courses/{course}/assignments/{slug}/export.csv",
+            get(crate::exports::export_csv),
+        )
+        .route(
+            "/courses/{course}/assignments/{slug}/download",
+            get(crate::exports::download_all),
+        )
+        .route(
             "/courses/{course}/assignments/{slug}/regrade",
             post(results::regrade_assignment),
         )

@@ -22,6 +22,7 @@ mod runs;
 mod settings;
 mod state;
 mod submissions;
+mod zipped;
 
 use std::sync::Arc;
 
