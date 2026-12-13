@@ -141,18 +141,10 @@ pub async fn post<T: DeserializeOwned>(path: &str, body: &impl Serialize) -> Res
     send_json(Request::post(&url(path)), body).await
 }
 
-#[expect(
-    dead_code,
-    reason = "used by the assignment screens (the student slice)"
-)]
 pub async fn put<T: DeserializeOwned>(path: &str, body: &impl Serialize) -> Result<T, Problem> {
     send_json(Request::put(&url(path)), body).await
 }
 
-#[expect(
-    dead_code,
-    reason = "used by the assignment screens (the student slice)"
-)]
 pub async fn delete<T: DeserializeOwned>(path: &str) -> Result<T, Problem> {
     finish(change(Request::delete(&url(path))).send().await).await
 }

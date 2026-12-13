@@ -566,3 +566,50 @@ svg.i-xs { width: 12px; height: 12px; vertical-align: -1px; }
   .tbadges { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; }
   .titem .pbar { width: 56px; }
 }
+
+/* ---------- one student's page ---------- */
+.sp-col { max-width: 920px; }
+.picker { height: auto; padding: 6px 10px; gap: 8px; }
+.chev-d svg { transform: rotate(90deg); color: var(--text-3); }
+.pick-menu { left: 0; right: auto; min-width: 340px; padding: 6px; max-height: 60vh; overflow: auto; }
+.srow { all: unset; box-sizing: border-box; cursor: pointer; display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: var(--r-md); }
+.srow:hover { background: var(--row-hover); } .srow.on { background: var(--row-selected); }
+.srow:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.srow .sb { flex-wrap: wrap; gap: 4px; }
+.info2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 300px); gap: 20px; align-items: start; }
+.stg-list { display: flex; flex-direction: column; gap: 2px; }
+.stg { display: grid; grid-template-columns: minmax(0, 1fr) 70px 52px; gap: 10px; align-items: center; padding: 7px 10px; border-radius: var(--r-md); }
+.stg:hover, .stg:focus-visible { background: var(--surface-2); outline: none; }
+.stg.on { background: var(--accent-soft); } .stg.on .small { color: var(--accent-text); }
+.stg .pbar { width: 70px; } .stg .num { text-align: right; }
+.stg-h { all: unset; box-sizing: border-box; display: grid; grid-template-columns: 16px minmax(0, 1fr) 70px 52px; gap: 10px; align-items: center; padding: 7px 10px; border-radius: var(--r-md); cursor: pointer; }
+.stg-h:hover { background: var(--surface-2); } .stg-h:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.stg-h .num { text-align: right; } .stg-h .pbar { width: 70px; }
+.stg-list .stg:not(.stg-h) { margin-left: 26px; }
+.stg-note { padding: 0 10px 0 36px; display: inline-flex; align-items: center; gap: 2px; }
+.chev-r { display: inline-flex; color: var(--text-3); transition: transform .15s; }
+.chev-r.rot, .staff-card[open] > summary .chev-r { transform: rotate(90deg); }
+.test.flat .tsum { display: grid; grid-template-columns: 20px minmax(0, 1fr) 110px 70px; gap: 12px; align-items: center; padding: 11px 16px; }
+.test.flat .badge { justify-self: start; }
+.tid { font: 12px var(--font-mono); color: var(--text-3); }
+.hbtn { all: unset; cursor: pointer; width: 20px; height: 20px; display: grid; place-items: center; border-radius: var(--r-sm); color: var(--text-3); }
+.hbtn:hover { background: var(--surface-3); color: var(--text); }
+.hbtn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.staff-card > summary { list-style: none; cursor: pointer; justify-content: flex-start; gap: 10px; }
+.staff-card > summary::-webkit-details-marker { display: none; }
+.staff-card:not([open]) > summary { border-bottom: 0; }
+.trace > summary { cursor: pointer; }
+pre.out { max-height: 360px; overflow: auto; }
+.hist-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; color: var(--text-2); }
+.fs { border: 0; padding: 0; margin: 0; }
+.choose { margin-left: 26px; }
+.chips { flex-wrap: wrap; }
+.chipbtn { all: unset; cursor: pointer; font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
+.chipbtn:hover { background: var(--surface-3); }
+.chipbtn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
+.chipbtn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.chipbtn[disabled] { opacity: .45; cursor: not-allowed; }
+@media (max-width: 760px) {
+  .info2 { grid-template-columns: minmax(0, 1fr); }
+  .card-head .acts { width: 100%; justify-content: flex-end; }
+}

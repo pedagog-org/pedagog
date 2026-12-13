@@ -3,12 +3,14 @@
 //! note on what's still hidden.
 
 use leptos::prelude::*;
-use pedagog_core::results::{Status, Step, StepResult};
+use pedagog_core::api::{PartShown, StaffTest};
+use pedagog_core::results::{Status, Step, StepResult, Visibility};
 use pedagog_core::view::{ShownItem, ShownTest, StudentView};
 
 use crate::describe::{Badge as Words, points};
 
 use super::Badge;
+use super::icons::Icon;
 
 /// A test's outcome as a badge.
 pub fn status_badge(s: Status) -> Words {
@@ -280,6 +282,128 @@ pub fn Test(
     }
 }
 
+/// Whether a part of a test reaches the student, in a few words: `(yes, words)`.
+pub fn seen_words(part: &PartShown) -> (bool, &'static str) {
+    match (part.shown, part.value) {
+        (true, _) => (true, "student sees now"),
+        (false, Visibility::Hidden) => (false, "staff only"),
+        (false, Visibility::AfterPublish) => (false, "shown on release"),
+        (false, _) => (false, "shown after the deadline"),
+    }
+}
+
+/// The label staff see beside a part, with why on hover.
+pub fn seen(part: &PartShown) -> AnyView {
+    let (yes, words) = seen_words(part);
+    view! {
+        <span class=if yes { "seen yes" } else { "seen no" } data-tip=part.why.clone()>
+            <Icon name=if yes { "eye" } else { "eyeoff" } small=true/>{words}
+        </span>
+    }
+    .into_any()
+}
+
+fn staff_only() -> AnyView {
+    view! { <span class="seen no"><Icon name="eyeoff" small=true/>"staff only"</span> }.into_any()
+}
+
+/// A staff test has something to open: parts, printed output, an error or a score trace.
+pub fn opens(t: &StaffTest) -> bool {
+    t.shown.feedback.as_ref().is_some_and(|f| !f.is_empty())
+        || !t.stdout.is_empty()
+        || !t.error.is_empty()
+        || !t.error_sanitized.is_empty()
+        || !t.trace.is_empty()
+}
+
+/// A test as staff see it: everything, each part labelled with whether the
+/// student sees it; `open` is controlled by the page (open all / close all).
+#[component]
+pub fn StaffTestView(test: StaffTest, open: RwSignal<bool>) -> impl IntoView {
+    let shown = test.shown.clone();
+    let badge = test_badge(&shown);
+    let pts = match shown.extra_credit {
+        Some(worth) => extra_points(shown.score, worth),
+        None => format!("{} / {}", points(shown.score), points(shown.max)),
+    };
+    let label = view! {
+        <span class="stack" style="min-width: 0">
+            <span class="tname">{shown.name.clone()}</span>
+            <span class="row g-2"><span class="tid">{test.id.clone().unwrap_or_else(|| test.node.clone())}</span>{seen(&test.visibility.score)}</span>
+        </span>
+        <Badge words=badge/>
+        <span class="pts">{pts}</span>
+    };
+    if !opens(&test) {
+        return view! { <div class="test flat"><div class="tsum"><span></span>{label}</div></div> }
+            .into_any();
+    }
+    let feedback = shown.feedback.clone().unwrap_or_default();
+    // What the student gets when they may see an error: the helper's version, else the raw one.
+    let theirs = if test.error_sanitized.is_empty() {
+        test.error.clone()
+    } else {
+        test.error_sanitized.clone()
+    };
+    let raw =
+        (!test.error_sanitized.is_empty() && !test.error.is_empty()).then(|| test.error.clone());
+    let v = test.visibility.clone();
+    let details = NodeRef::<leptos::html::Details>::new();
+    Effect::new(move || {
+        let want = open.get();
+        if let Some(d) = details.get() {
+            d.set_open(want);
+        }
+    });
+    view! {
+        <details class="test" node_ref=details open=open.get_untracked()
+            on:toggle=move |_| if let Some(d) = details.get_untracked() && d.open() != open.get_untracked() { open.set(d.open()); }>
+            <summary><svg class="i i-sm chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>{label}</summary>
+            <div class="test-body">
+                {(!feedback.is_empty()).then(|| view! {
+                    <div class="part">
+                        <div class="part-h">"Feedback "{seen(&v.feedback)}</div>
+                        <ul class="items">
+                            {feedback.into_iter().map(|item| {
+                                let path = vec![item.name.clone()];
+                                view! {
+                                    <li class="item">
+                                        <div class="item-h"><span>{item.name.clone()}</span><span class="pts">{item_points(&item)}</span></div>
+                                        {(!item.text.is_empty()).then(|| view! { <p class="small">{item.text.clone()}</p> })}
+                                        {steps_view(item.steps)}
+                                        {(!item.parts.is_empty()).then(|| parts_view(item.parts, 2, path))}
+                                    </li>
+                                }
+                            }).collect_view()}
+                        </ul>
+                    </div>
+                })}
+                {(!test.stdout.is_empty()).then(|| view! {
+                    <div class="part"><div class="part-h">"Printed output "{seen(&v.stdout)}</div><div class="codewrap"><pre class="code">{test.stdout.clone()}</pre><Copy text=test.stdout.clone()/></div></div>
+                })}
+                {(!theirs.is_empty()).then(|| view! {
+                    <div class="part">
+                        <div class="part-h">"The error the student sees "{seen(&v.error)}
+                            {(test.students_get.as_deref() == Some("raw")).then(|| view! { <span class="xs c-warn">"the framework’s report, test source included"</span> })}
+                        </div>
+                        <pre class="code" style="color: var(--fail)">{theirs.clone()}</pre>
+                    </div>
+                })}
+                {raw.map(|r| view! {
+                    <div class="part"><div class="part-h">"The raw error "{staff_only()}</div><pre class="code">{r}</pre></div>
+                })}
+                {(!test.trace.is_empty()).then(|| view! {
+                    <details class="part trace">
+                        <summary class="part-h">"How the score was calculated "{staff_only()}</summary>
+                        <pre class="code">{test.trace.clone()}</pre>
+                    </details>
+                })}
+            </div>
+        </details>
+    }
+    .into_any()
+}
+
 #[component]
 fn Copy(text: String) -> impl IntoView {
     let copied = RwSignal::new(false);
@@ -299,6 +423,31 @@ fn Copy(text: String) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staff_see_in_words_whether_a_part_reaches_the_student() {
+        let part = |value, shown| PartShown {
+            value,
+            shown,
+            why: String::new(),
+        };
+        assert_eq!(
+            seen_words(&part(Visibility::AfterEnd, true)),
+            (true, "student sees now")
+        );
+        assert_eq!(
+            seen_words(&part(Visibility::Hidden, false)),
+            (false, "staff only")
+        );
+        assert_eq!(
+            seen_words(&part(Visibility::AfterPublish, false)),
+            (false, "shown on release")
+        );
+        assert_eq!(
+            seen_words(&part(Visibility::AfterEnd, false)),
+            (false, "shown after the deadline")
+        );
+    }
 
     fn step(result: Option<StepResult>, points: f64, worth: Option<f64>) -> Step {
         Step {
