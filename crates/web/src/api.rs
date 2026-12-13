@@ -137,6 +137,19 @@ async fn send_json<T: DeserializeOwned>(
     finish(request.send().await).await
 }
 
+/// Post a file as the body (a roster CSV), as `content_type`.
+pub async fn post_file<T: DeserializeOwned>(
+    path: &str,
+    content_type: &str,
+    file: &web_sys::File,
+) -> Result<T, Problem> {
+    let request = change(Request::post(&url(path)))
+        .header("content-type", content_type)
+        .body(wasm_bindgen::JsValue::from(file.clone()))
+        .map_err(|_| Problem::unreachable())?;
+    finish(request.send().await).await
+}
+
 pub async fn post<T: DeserializeOwned>(path: &str, body: &impl Serialize) -> Result<T, Problem> {
     send_json(Request::post(&url(path)), body).await
 }

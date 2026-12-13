@@ -613,3 +613,6 @@ pre.out { max-height: 360px; overflow: auto; }
   .info2 { grid-template-columns: minmax(0, 1fr); }
   .card-head .acts { width: 100%; justify-content: flex-end; }
 }
+
+/* ---------- members ---------- */
+.titem.mitem { grid-template-columns: minmax(0, 1fr) auto; }

@@ -91,6 +91,71 @@ fn Switcher(course: Signal<String>) -> impl IntoView {
     }
 }
 
+/// Your preferred name; given and family names are your instructors'.
+#[component]
+fn YourName(close: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
+    let session = use_session();
+    let user = session.me().map(|m| m.user);
+    let preferred = RwSignal::new(
+        user.as_ref()
+            .and_then(|u| u.preferred.clone())
+            .unwrap_or_default(),
+    );
+    let given = user
+        .as_ref()
+        .and_then(|u| u.given.clone())
+        .unwrap_or_else(|| "—".into());
+    let family = user
+        .as_ref()
+        .and_then(|u| u.family.clone())
+        .unwrap_or_else(|| "—".into());
+    let busy = RwSignal::new(false);
+    let refused = RwSignal::new(None::<String>);
+    let save = move |_| {
+        busy.set(true);
+        refused.set(None);
+        let body = pedagog_core::api::PreferredName {
+            preferred: Some(preferred.get_untracked()),
+        };
+        leptos::task::spawn_local(async move {
+            match crate::api::put::<pedagog_core::api::UserView>("/me/name", &body).await {
+                Ok(_) => {
+                    session.reload();
+                    close();
+                }
+                Err(p) => refused.set(Some(p.message)),
+            }
+            busy.set(false);
+        });
+    };
+    view! {
+        <div class="backdrop">
+            <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="yn-h">
+                <h2 class="dialog-h" id="yn-h">"Your name"</h2>
+                <div class="dialog-b stack g-4">
+                    <dl class="kv small">
+                        <dt>"Given name"</dt><dd>{given}</dd>
+                        <dt>"Family name"</dt><dd>{family}</dd>
+                    </dl>
+                    <span class="hint">"Your instructors set these. Ask them if they’re wrong."</span>
+                    <label class="stack g-1 small">
+                        "The name you go by (optional)"
+                        <input class="input" prop:value=move || preferred.get() on:input=move |e| preferred.set(event_target_value(&e))/>
+                    </label>
+                    <span class="hint">"Shown instead of your given name. Leave it empty to use your given name."</span>
+                    {move || refused.get().map(|m| view! {
+                        <div class="alert alert-fail small" role="alert"><div class="body"><span>{m}</span></div></div>
+                    })}
+                </div>
+                <div class="dialog-f">
+                    <button class="btn btn-ghost" type="button" on:click=move |_| close()>"Cancel"</button>
+                    <button class="btn btn-primary" type="button" disabled=move || busy.get() on:click=save>"Save"</button>
+                </div>
+            </div>
+        </div>
+    }
+}
+
 #[component]
 fn ThemeToggle() -> impl IntoView {
     let theme = use_theme();
@@ -118,6 +183,7 @@ fn UserMenu() -> impl IntoView {
     let session = use_session();
     let theme = use_theme();
     let menu = dropdown();
+    let naming = RwSignal::new(false);
     let navigate = use_navigate();
     let user = move || session.me().map(|m| m.user);
     let name = move || {
@@ -173,11 +239,16 @@ fn UserMenu() -> impl IntoView {
                         </div>
                     </div>
                     <div class="menu-sep"></div>
+                    <button class="menu-item" type="button" role="menuitem" style="width: 100%; border: 0; background: none; text-align: left; font: inherit; cursor: pointer"
+                        on:click=move |_| { menu.open.set(false); naming.set(true); }>
+                        <span class="small">"Your name…"</span>
+                    </button>
                     <button class="menu-item" type="button" role="menuitem" style="width: 100%; border: 0; background: none; text-align: left; font: inherit; cursor: pointer" on:click=log_out.clone()>
                         <span class="small">"Log out"</span>
                     </button>
                 </div>
             </Show>
+            {move || naming.get().then(|| view! { <YourName close=move || naming.set(false)/> })}
         </div>
     }
 }
