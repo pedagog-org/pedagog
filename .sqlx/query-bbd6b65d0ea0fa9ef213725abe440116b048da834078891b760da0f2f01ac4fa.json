@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE sessions s SET last_used_at = now()\n           FROM users u\n          WHERE s.token_hash = $1 AND s.expires_at > now() AND u.id = s.user_id\n          RETURNING u.id, u.email, u.name, u.role",
+  "query": "UPDATE sessions s SET last_used_at = now()\n           FROM users u\n          WHERE s.token_hash = $1 AND s.expires_at > now() AND u.id = s.user_id\n          RETURNING u.id, u.email, u.name, u.given_name, u.family_name, u.preferred_name, u.role",
   "describe": {
     "columns": [
       {
@@ -38,6 +38,39 @@
       },
       {
         "ordinal": 3,
+        "name": "given_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "given_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "family_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "family_name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "preferred_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "preferred_name"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
         "name": "role",
         "type_info": "Text",
         "origin": {
@@ -57,8 +90,11 @@
       false,
       false,
       false,
+      true,
+      true,
+      true,
       false
     ]
   },
-  "hash": "eb0ee085de6d91c135c17536d68ff59282dddd335221242a020b0f164d9b51db"
+  "hash": "bbd6b65d0ea0fa9ef213725abe440116b048da834078891b760da0f2f01ac4fa"
 }

@@ -244,7 +244,13 @@ pub enum RunReason {
 pub struct User {
     pub id: i64,
     pub email: String,
+    /// What's shown: preferred-or-given, then family (computed; empty when
+    /// there's no name).
     pub name: String,
+    pub given: Option<String>,
+    pub family: Option<String>,
+    /// Set only by the person themselves.
+    pub preferred: Option<String>,
     pub role: GlobalRole,
 }
 
