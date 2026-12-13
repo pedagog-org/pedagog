@@ -28,6 +28,49 @@ pub enum Live {
     },
     /// Staff only: the assignment's current build changed.
     Current { current: Option<i64> },
+    /// Something happened to a student's submissions (staff: anyone's, with
+    /// `what` from their History; a student: their own).
+    Student { user: i64, what: Option<String> },
+    /// Results were released or taken back, or the dates changed.
+    Assignment { released: bool },
+}
+
+impl Live {
+    /// About students and their results (not builds): pages about builds skip these.
+    pub fn about_students(&self) -> bool {
+        matches!(self, Live::Student { .. } | Live::Assignment { .. })
+    }
+}
+
+#[derive(Deserialize)]
+struct StudentEvent {
+    user: i64,
+    what: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AssignmentEvent {
+    released: bool,
+}
+
+/// An event by its name: the shapes overlap, so the name decides.
+pub fn parse(name: &str, data: &str) -> Option<Live> {
+    match name {
+        "student" => serde_json::from_str::<StudentEvent>(data)
+            .ok()
+            .map(|e| Live::Student {
+                user: e.user,
+                what: e.what,
+            }),
+        "assignment" => {
+            serde_json::from_str::<AssignmentEvent>(data)
+                .ok()
+                .map(|e| Live::Assignment {
+                    released: e.released,
+                })
+        }
+        _ => serde_json::from_str(data).ok(),
+    }
 }
 
 /// Seconds until the next poll, `elapsed` seconds after polling started:
@@ -59,7 +102,15 @@ pub fn watch(
     match gloo_net::eventsource::futures::EventSource::new(&url) {
         Ok(mut source) => {
             let mut streams = Vec::new();
-            for name in ["run", "position", "build", "current", "resync"] {
+            for name in [
+                "run",
+                "position",
+                "build",
+                "current",
+                "student",
+                "assignment",
+                "resync",
+            ] {
                 if let Ok(s) = source.subscribe(name) {
                     streams.push(s);
                 }
@@ -75,7 +126,7 @@ pub fn watch(
                             let data = message.data().as_string().unwrap_or_default();
                             if name == "resync" {
                                 refetch();
-                            } else if let Ok(live) = serde_json::from_str::<Live>(&data) {
+                            } else if let Some(live) = parse(&name, &data) {
                                 on(live);
                             }
                         }
@@ -148,5 +199,32 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(build, Live::Build { build: 5, .. }));
+    }
+
+    #[test]
+    fn student_and_assignment_events_go_by_their_names() {
+        assert_eq!(
+            parse("student", r#"{"user": 20, "what": "activated"}"#),
+            Some(Live::Student {
+                user: 20,
+                what: Some("activated".into())
+            })
+        );
+        assert_eq!(
+            parse("student", r#"{"user": 20}"#),
+            Some(Live::Student {
+                user: 20,
+                what: None
+            })
+        );
+        assert_eq!(
+            parse("assignment", r#"{"released": true}"#),
+            Some(Live::Assignment { released: true })
+        );
+        assert_eq!(
+            parse("run", r#"{"user": 20}"#),
+            Some(Live::Current { current: None }),
+            "why names decide"
+        );
     }
 }

@@ -5,6 +5,7 @@
 pub mod build;
 pub mod describe;
 pub mod list;
+mod live;
 mod make_current;
 pub mod overview;
 mod peek;

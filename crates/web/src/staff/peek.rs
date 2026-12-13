@@ -14,7 +14,7 @@ use crate::components::icons::Icon;
 pub fn Peek(row: ResultRow, ctx: Ctx) -> impl IntoView {
     let base = ctx.base.get_value();
     let course = ctx.course.get_value();
-    let star = ctx.star;
+    let star = ctx.star.get_untracked();
     let email: String = js_sys::encode_uri_component(&row.email).into();
     let student = format!("{base}/students/{email}");
     let cat = Category::of(&row);

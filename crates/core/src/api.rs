@@ -719,6 +719,7 @@ pub struct EarlierRun {
 /// student's submission (the one that counts, or `?submission=`) in full.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StaffStudentPage {
+    pub user: i64,
     pub email: String,
     pub name: String,
     /// Their course role.

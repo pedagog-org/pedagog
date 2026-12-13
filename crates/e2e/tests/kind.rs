@@ -1810,6 +1810,62 @@ fn web_student(e: &Env) -> Result<String> {
     })
 }
 
+/// With Results open, a regrade (from `hammer`) shows as "Regrading" and then
+/// as a score again, without the page reloading.
+fn web_live(e: &Env) -> Result<String> {
+    let (course, prof) = (e.course.clone(), Persona::new("prof", &e.prof.email));
+    let late = student("late").email;
+    in_browser("web-live", |c| async move {
+        use fantoccini::Locator;
+        log_in(&c, &prof).await?;
+        c.goto(&format!(
+            "{}/courses/{course}/assignments/{UPLOAD_ID}/results",
+            base()
+        ))
+        .await
+        .map_err(cmd)?;
+        element(&c, Duration::from_secs(30), ".titem").await?;
+        // Gone if the page reloads.
+        c.execute("window.__stayed = true; return null;", vec![])
+            .await
+            .map_err(cmd)?;
+        let row = |extra: &str| {
+            format!("//button[contains(@class,'titem')][.//*[text()='{late}']]{extra}")
+        };
+        let (who, by) = (late.clone(), prof.clone());
+        let c2 = course.clone();
+        let regraded = blocking(move || {
+            by.says(&[
+                "regrade", UPLOAD_ID, "--for", &who, "--tell", "never", "-c", &c2,
+            ])
+        })
+        .await?;
+        require(regraded.1.contains("queued a regrade"), || {
+            format!("regrade: {}", regraded.1)
+        })?;
+        c.wait()
+            .at_most(Duration::from_secs(30))
+            .for_element(Locator::XPath(&row("[.//*[contains(., 'Regrading')]]")))
+            .await
+            .map_err(|x| format!("waiting for the row to say Regrading: {x}"))?;
+        c.wait()
+            .at_most(Duration::from_secs(180))
+            .for_element(Locator::XPath(&row(
+                "[not(.//*[contains(., 'Regrading')])][.//*[contains(@class,'tscore')][contains(., '/')]]",
+            )))
+            .await
+            .map_err(|x| format!("waiting for the row's new score: {x}"))?;
+        let stayed = c
+            .execute("return window.__stayed === true;", vec![])
+            .await
+            .map_err(cmd)?;
+        require(stayed == serde_json::Value::Bool(true), || {
+            "the page reloaded".to_owned()
+        })?;
+        Ok("a regrade showed as Regrading, then as a score, on an open Results tab without a reload".into())
+    })
+}
+
 type Check = fn(&Env) -> Result<String>;
 
 /// A check: what it builds on, its lane (checks in a lane share state, such as
@@ -2000,6 +2056,7 @@ const CHECKS: &[Spec] = &[
         &["late_closed_and_on_behalf", "web_results"],
         UPLOAD,
     ),
+    spec("web_live", web_live, &["web_student"], UPLOAD),
     spec(
         "web_login",
         web_login,

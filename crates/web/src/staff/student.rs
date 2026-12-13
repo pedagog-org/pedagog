@@ -57,6 +57,24 @@ pub fn Student() -> impl IntoView {
         invalidate(&format!("{}/results", base()));
         invalidate(&format!("{}/submissions", base()));
     };
+    // Their own changes (and the assignment's) bring the page up to date.
+    let flush = move |b: crate::staff::live::Batch| {
+        let mine = page.with_untracked(|p| match p {
+            Some(Ok(p)) => b.all || b.users.contains(&p.user) || b.emails.contains(&p.email),
+            _ => false,
+        });
+        if mine {
+            refresh();
+        }
+    };
+    Effect::new(move || {
+        crate::events::watch(
+            course.get(),
+            slug.get(),
+            crate::staff::live::batched(flush),
+            refresh,
+        );
+    });
     // Kept above the page, so a refetch after an action doesn't lose what it said.
     let notice = RwSignal::new(None::<(String, Option<UndoActivation>)>);
     let refused = RwSignal::new(None::<String>);
@@ -803,6 +821,7 @@ mod browser {
 
     fn student() -> StaffStudentPage {
         StaffStudentPage {
+            user: 2,
             email: "l.nguyen@ufl.edu".into(),
             name: "Nguyen, Linh".into(),
             role: "student".into(),

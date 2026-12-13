@@ -240,7 +240,11 @@ fn Started(course: String, up: Uploaded) -> impl IntoView {
         crate::events::watch(
             course.clone(),
             up.assignment.clone(),
-            move |_| fetch(),
+            move |l: crate::events::Live| {
+                if !l.about_students() {
+                    fetch()
+                }
+            },
             poll,
         );
     }

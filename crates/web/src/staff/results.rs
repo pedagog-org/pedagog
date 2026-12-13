@@ -10,6 +10,7 @@ use leptos_router::hooks::{use_params_map, use_query_map};
 use pedagog_core::api::{ResultRow, ResultsPage, StaffAssignmentPage};
 use pedagog_core::view::Stage;
 
+use super::live::{Batch, Refetch, batched, merge, plan};
 use super::peek::Peek;
 use super::results_popups::{Popup, Popups};
 use super::table::{Category, SortBy, View, arrange, display_name, score, spread};
@@ -42,7 +43,7 @@ pub struct Ctx {
     pub view: RwSignal<View>,
     pub flat: RwSignal<bool>,
     /// The stage students see now.
-    pub star: usize,
+    pub star: Signal<usize>,
     pub course: StoredValue<String>,
     pub base: StoredValue<String>,
     /// Narrow screens show the peek under the row instead of beside the list.
@@ -79,6 +80,52 @@ pub fn Results() -> impl IntoView {
         crate::api::get::<StaffAssignmentPage>(&path).await
     });
     let refresh = move || invalidate(&format!("{}/results", base()));
+    // The table shown: each fetch replaces it; live updates patch it in between.
+    let live = RwSignal::new(None::<ResultsPage>);
+    Effect::new(move || {
+        if let Some(Ok(p)) = page.get() {
+            live.set(Some(p));
+        }
+    });
+    let flush = move |b: Batch| {
+        let asked = match live.with_untracked(|l| l.as_ref().map(|p| plan(&b, &p.rows))) {
+            Some(Refetch::Rows(ids)) => ids,
+            Some(Refetch::All) => return refresh(),
+            _ => return,
+        };
+        let who =
+            who_query(dropped.get_untracked(), staff.get_untracked(), false).replace('?', "&");
+        let ids: Vec<String> = asked.iter().map(i64::to_string).collect();
+        let path = format!("{}/results?users={}{who}", base(), ids.join(","));
+        leptos::task::spawn_local(async move {
+            match crate::api::get::<ResultsPage>(&path).await {
+                Ok(fresh) => live.update(|l| {
+                    if let Some(p) = l {
+                        merge(p, &asked, fresh);
+                    }
+                }),
+                Err(_) => refresh(),
+            }
+        });
+    };
+    Effect::new(move || {
+        crate::events::watch(course.get(), slug.get(), batched(flush), refresh);
+    });
+    // Rebuilt only when what's shown changes kind, not on every update.
+    let shape = Memo::new(move |_| {
+        live.with(|l| {
+            l.as_ref().map(|p| {
+                (
+                    p.rows.iter().all(|r| r.submission.is_none()) && !dropped.get() && !staff.get(),
+                    p.students,
+                )
+            })
+        })
+    });
+    let failed = Memo::new(move |_| match page.get() {
+        Some(Err(p)) => Some(p),
+        _ => None,
+    });
     let title = move || match assignment.get() {
         Some(Ok(a)) => a.assignment.name,
         _ => slug.get(),
@@ -99,23 +146,23 @@ pub fn Results() -> impl IntoView {
                 <A href=base exact=true attr:class="tab">"Overview"</A>
                 <A href=move || format!("{}/results", base()) attr:class="tab" attr:aria-current="page">
                     "Results "
-                    <span class="count">{move || match page.get() { Some(Ok(p)) => p.submitted.to_string(), _ => String::new() }}</span>
+                    <span class="count">{move || live.with(|l| l.as_ref().map(|p| p.submitted.to_string()).unwrap_or_default())}</span>
                 </A>
             </nav>
-            {move || match page.get() {
-                None => view! { <Loading rows=6/> }.into_any(),
-                Some(Err(p)) => view! {
+            {move || match (shape.get(), failed.get()) {
+                (None, Some(p)) => view! {
                     <Failed problem=p/>
                     <button class="btn btn-sm" type="button" style="margin-top: 12px" on:click=move |_| refresh()>"Try again"</button>
                 }.into_any(),
-                Some(Ok(p)) if p.rows.iter().all(|r| r.submission.is_none()) && !dropped.get() && !staff.get() => view! {
+                (None, None) => view! { <Loading rows=6/> }.into_any(),
+                (Some((true, students)), _) => view! {
                     <div class="card"><div class="empty">
                         <span class="strong">"Nobody has submitted yet"</span>
-                        <span class="small muted">{format!("{} students can submit.", p.students)}</span>
+                        <span class="small muted">{format!("{students} students can submit.")}</span>
                     </div></div>
                 }.into_any(),
-                Some(Ok(p)) => view! {
-                    <Table page=p course=course.get_untracked() base=base() dropped=dropped staff=staff only=only.get_value() refresh=refresh/>
+                (Some((false, _)), _) => view! {
+                    <Table live=live course=course.get_untracked() base=base() dropped=dropped staff=staff only=only.get_value() refresh=refresh/>
                 }.into_any(),
             }}
         </Shell>
@@ -172,7 +219,7 @@ pub fn average(rows: &[ResultRow], stage: usize) -> Option<(f64, f64)> {
 
 #[component]
 fn Table(
-    page: ResultsPage,
+    live: RwSignal<Option<ResultsPage>>,
     course: String,
     base: String,
     dropped: RwSignal<bool>,
@@ -180,10 +227,13 @@ fn Table(
     only: Option<String>,
     refresh: impl Fn() + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
-    let star = Stage::ALL
-        .iter()
-        .position(|s| *s == page.student_stage)
-        .unwrap_or(0);
+    let star = Signal::derive(move || {
+        live.with(|l| {
+            l.as_ref()
+                .and_then(|p| Stage::ALL.iter().position(|s| *s == p.student_stage))
+                .unwrap_or(0)
+        })
+    });
     let ctx = Ctx {
         selected: RwSignal::new(None),
         view: RwSignal::new(View::default()),
@@ -197,30 +247,65 @@ fn Table(
     on_cleanup(move || resized.remove());
     let v = ctx.view;
     let flat = ctx.flat;
-    let rows = StoredValue::new(page.rows.clone());
-    let stored = StoredValue::new(page.clone());
+    let stat = move |f: fn(&ResultsPage) -> i64| live.with(|l| l.as_ref().map_or(0, f));
     let menu = RwSignal::new(None::<Menu>);
     let popup = RwSignal::new(None::<Popup>);
     let open = RwSignal::new(opened(only.as_deref()));
     let look_open = RwSignal::new(true);
     let shown_per: RwSignal<HashMap<Option<Category>, usize>> = RwSignal::new(HashMap::new());
 
+    let sorted = Memo::new(move |_| {
+        let view = v.get();
+        live.with(|l| {
+            l.as_ref()
+                .map(|p| {
+                    arrange(&p.rows, &view)
+                        .into_iter()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+    });
+    // While the pointer is over the list, rows update in place but keep their
+    // places; they move when it leaves (or the view changes).
+    let frozen = RwSignal::new(None::<(View, Vec<(i64, Category)>)>);
+    let layout = move || {
+        sorted.with(|a| {
+            a.iter()
+                .map(|r| (r.user, Category::of(r)))
+                .collect::<Vec<_>>()
+        })
+    };
     let arranged = Memo::new(move |_| {
         let view = v.get();
-        rows.with_value(|r| arrange(r, &view).into_iter().cloned().collect::<Vec<_>>())
+        match frozen.get().filter(|(at, _)| *at == view) {
+            Some((_, order)) => live.with(|l| {
+                let by: HashMap<i64, &ResultRow> = l
+                    .iter()
+                    .flat_map(|p| &p.rows)
+                    .map(|r| (r.user, r))
+                    .collect();
+                order
+                    .iter()
+                    .filter_map(|(u, c)| by.get(u).map(|r| ((*r).clone(), *c)))
+                    .collect::<Vec<_>>()
+            }),
+            None => sorted.with(|a| a.iter().map(|r| (r.clone(), Category::of(r))).collect()),
+        }
     });
     let avg = move || {
         let stage = v.with(|v| v.stage);
-        match arranged.with(|a| average(a, stage)) {
+        match sorted.with(|a| average(a, stage)) {
             Some((s, t)) => format!("{s} / {t}"),
             None => "—".to_owned(),
         }
     };
     let chart = move || {
         let stage = v.with(|v| v.stage);
-        let bins = arranged.with(|a| spread(&a.iter().collect::<Vec<_>>(), stage));
+        let bins = sorted.with(|a| spread(&a.iter().collect::<Vec<_>>(), stage));
         let most = bins.iter().copied().max().unwrap_or(0).max(1) as f64;
-        let total = arranged.with(|a| average(a, stage)).map_or(0.0, |(_, t)| t);
+        let total = sorted.with(|a| average(a, stage)).map_or(0.0, |(_, t)| t);
         let bin = |i: usize| num((total * i as f64 / 10.0).round());
         view! {
             <svg viewBox="0 0 184 40" class="hist" role="img" aria-label="Spread of scores">
@@ -245,9 +330,10 @@ fn Table(
     };
     let limit =
         move |key: Option<Category>| shown_per.with(|m| m.get(&key).copied().unwrap_or(1)) * PAGE;
-    let outdated_n = page.outdated;
-    let current = page.current_build;
+    let outdated_n = move || stat(|p| p.outdated);
     let regrade = move || {
+        let outdated_n = outdated_n();
+        let current = live.with_untracked(|l| l.as_ref().and_then(|p| p.current_build));
         view! {
             <button class="btn btn-sm btn-ghost icon-btn mini" type="button"
                 data-tip=match current { Some(b) => format!("Regrade the {outdated_n} outdated on build {b}"), None => format!("Regrade the {outdated_n} outdated") }
@@ -256,13 +342,12 @@ fn Table(
             </button>
         }
     };
-    let count =
-        move |cat: Category| arranged.with(|a| a.iter().filter(|r| Category::of(r) == cat).count());
+    let count = move |cat: Category| arranged.with(|a| a.iter().filter(|r| r.1 == cat).count());
     // A group with no rows (after the search and filters) isn't shown.
     let list = move |cat: Category, label: &'static str, icon: &'static str, sub: bool| {
         move || {
             (count(cat) > 0).then(|| {
-            let all = arranged.with(|a| a.iter().filter(|r| Category::of(r) == cat).cloned().collect::<Vec<_>>());
+            let all = arranged.with(|a| a.iter().filter(|r| r.1 == cat).map(|r| r.0.clone()).collect::<Vec<_>>());
             view! {
                 <section class=if sub { "subsec" } else { "grp" }>
                     <div class=if sub { "ghead sub" } else { "ghead" }>
@@ -270,7 +355,7 @@ fn Table(
                             on:click=move |_| open.update(|o| { if !o.remove(&cat) { o.insert(cat); } })>
                             <Icon name="chev"/><Icon name=icon/><span>{label}</span><span class="count num">{all.len()}</span>
                         </button>
-                        {(cat == Category::Outdated && outdated_n > 0).then(regrade)}
+                        {(cat == Category::Outdated && outdated_n() > 0).then(regrade)}
                     </div>
                     {move || open.with(|o| o.contains(&cat)).then(|| {
                         let left = all.len().saturating_sub(limit(Some(cat)));
@@ -288,9 +373,14 @@ fn Table(
     };
 
     let selected_row = move || {
-        ctx.selected
-            .get()
-            .and_then(|id| rows.with_value(|r| r.iter().find(|r| r.user == id).cloned()))
+        ctx.selected.get().and_then(|id| {
+            live.with(|l| {
+                l.iter()
+                    .flat_map(|p| &p.rows)
+                    .find(|r| r.user == id)
+                    .cloned()
+            })
+        })
     };
     let only_said = move || {
         v.with(|v| {
@@ -307,8 +397,8 @@ fn Table(
     view! {
         <div class="tri-top" on:click=move |_| menu.set(None)>
             <div class="stack g-2">
-                <span class="strong num">{format!("{} of {} submitted · average ", page.submitted, page.students)}{avg}{move || format!(" ({})", STAGES[v.with(|v| v.stage)].to_lowercase())}</span>
-                <span class="small muted">{format!("★ Students currently see the “{}” score.", STAGES[star])}</span>
+                <span class="strong num">{move || format!("{} of {} submitted · average ", stat(|p| p.submitted as i64), stat(|p| p.students as i64))}{avg}{move || format!(" ({})", STAGES[v.with(|v| v.stage)].to_lowercase())}</span>
+                <span class="small muted">{move || format!("★ Students currently see the “{}” score.", STAGES[star.get()])}</span>
             </div>
             {chart}
         </div>
@@ -362,7 +452,7 @@ fn Table(
                             <button type="button" class="menu-item" class:is-active=move || v.with(|v| v.stage == i) role="menuitemradio"
                                 aria-checked=move || v.with(|v| v.stage == i).to_string()
                                 on:click=move |_| { v.update(|v| v.stage = i); menu.set(None); }>
-                                <span class="stack"><span class="strong5">{STAGES[i]}</span>{(i == star).then(|| view! { <span class="xs faint">"★ what students see now"</span> })}</span>
+                                <span class="stack"><span class="strong5">{STAGES[i]}</span>{move || (i == star.get()).then(|| view! { <span class="xs faint">"★ what students see now"</span> })}</span>
                                 {move || v.with(|v| v.stage == i).then(|| view! { <Icon name="check"/> })}
                             </button>
                         }).collect_view()}
@@ -407,7 +497,7 @@ fn Table(
             let o = only_said();
             (searching || !o.is_empty()).then(|| view! {
                 <p class="small muted" style="margin: -4px 0 10px">
-                    {move || format!("{} match", arranged.with(Vec::len))}
+                    {move || format!("{} match", sorted.with(Vec::len))}
                     {searching.then_some(" (words in any order; one typo allowed from 4 letters)")}
                     {(!o.is_empty()).then(|| view! {
                         {format!(", only {} ", o.join(", "))}
@@ -417,12 +507,13 @@ fn Table(
             })
         }}
         <div class="tri" on:click=move |_| menu.set(None)>
-            <div class="tri-list">
+            <div class="tri-list" on:mouseenter=move |_| frozen.set(Some((v.get_untracked(), layout())))
+                on:mouseleave=move |_| frozen.set(None)>
                 {move || if flat.get() {
                     view! {
-                        <div class="flat-h"><span class="small muted num">{move || format!("{} students", arranged.with(Vec::len))}</span></div>
+                        <div class="flat-h"><span class="small muted num">{move || format!("{} students", sorted.with(Vec::len))}</span></div>
                         {move || {
-                            let all = arranged.get();
+                            let all: Vec<ResultRow> = arranged.with(|a| a.iter().map(|r| r.0.clone()).collect());
                             let left = all.len().saturating_sub(limit(None));
                             view! {
                                 {all.into_iter().take(limit(None)).map(|r| view! { <Row r=r ctx=ctx/> }).collect_view()}
@@ -431,7 +522,7 @@ fn Table(
                         }}
                     }.into_any()
                 } else {
-                    let look = move || arranged.with(|a| a.iter().filter(|r| Category::of(r).needs_a_look()).count());
+                    let look = move || arranged.with(|a| a.iter().filter(|r| r.1.needs_a_look()).count());
                     view! {
                         {move || arranged.with(Vec::is_empty).then(|| view! { <p class="small muted pad">"No students match."</p> })}
                         {move || (look() > 0).then(|| view! {
@@ -464,7 +555,7 @@ fn Table(
             })}
         </div>
         {move || popup.get().map(|p| view! {
-            <Popups which=p base=ctx.base.get_value() page=stored.get_value() dropped=dropped.get_untracked() staff=staff.get_untracked()
+            <Popups which=p base=ctx.base.get_value() page=live.get_untracked().unwrap_or_else(|| unreachable!("the table shows a page")) dropped=dropped.get_untracked() staff=staff.get_untracked()
                 close=move || popup.set(None) done=refresh/>
         })}
     }
@@ -647,17 +738,108 @@ mod browser {
         }
     }
 
-    fn table() -> (web_sys::HtmlElement, RwSignal<bool>) {
+    fn mounted() -> (
+        web_sys::HtmlElement,
+        RwSignal<bool>,
+        RwSignal<Option<ResultsPage>>,
+    ) {
         let dropped = RwSignal::new(false);
+        let live = RwSignal::new(Some(class()));
         let page = mount(move || {
             view! {
                 <Router>
-                    <Table page=class() course="c".into() base="/courses/c/assignments/a".into()
+                    <Table live=live course="c".into() base="/courses/c/assignments/a".into()
                         dropped=dropped staff=RwSignal::new(false) only=None refresh=|| ()/>
                 </Router>
             }
         });
+        (page, dropped, live)
+    }
+
+    fn table() -> (web_sys::HtmlElement, RwSignal<bool>) {
+        let (page, dropped, _) = mounted();
         (page, dropped)
+    }
+
+    fn heads(root: &web_sys::HtmlElement) -> Vec<String> {
+        all(root, ".gtoggle")
+            .iter()
+            .filter_map(|e| e.text_content())
+            .collect()
+    }
+
+    fn pointer(root: &web_sys::HtmlElement, event: &str) {
+        root.query_selector(".tri-list")
+            .unwrap()
+            .unwrap()
+            .dispatch_event(&web_sys::Event::new(event).unwrap())
+            .unwrap();
+    }
+
+    #[wasm_bindgen_test]
+    async fn rows_update_in_place_and_move_when_the_pointer_leaves() {
+        let (page, _, live) = mounted();
+        settle(10).await;
+        pointer(&page, "mouseenter");
+        live.update(|l| {
+            let wei = l
+                .as_mut()
+                .unwrap()
+                .rows
+                .iter_mut()
+                .find(|r| r.user == 5)
+                .unwrap();
+            let graded = row("x", "x@x");
+            wei.status = graded.status;
+            wei.stages = graded.stages;
+        });
+        settle(10).await;
+        assert!(
+            heads(&page).contains(&"Being graded1".to_owned()),
+            "held in place: {:?}",
+            heads(&page)
+        );
+        let wei = all(&page, ".titem")
+            .into_iter()
+            .find(|e| e.text_content().unwrap_or_default().contains("Chen, Wei"))
+            .unwrap();
+        assert!(
+            wei.text_content().unwrap().contains("40/60"),
+            "but its score shows"
+        );
+        pointer(&page, "mouseleave");
+        settle(10).await;
+        let now = heads(&page);
+        assert!(
+            !now.iter().any(|h| h.starts_with("Being graded"))
+                && now.contains(&"Graded3".to_owned()),
+            "{now:?}"
+        );
+    }
+
+    #[wasm_bindgen_test]
+    async fn events_are_collected_for_a_second() {
+        let _owner = crate::testing::owner();
+        let got = RwSignal::new(Vec::<Batch>::new());
+        let on = batched(move |b| got.update(|g| g.push(b)));
+        on(crate::events::Live::Student {
+            user: 1,
+            what: None,
+        });
+        on(crate::events::Live::Student {
+            user: 2,
+            what: None,
+        });
+        on(crate::events::Live::Position {
+            submission: 1,
+            queue_position: 2,
+        });
+        settle(500).await;
+        assert!(got.with_untracked(Vec::is_empty), "still collecting");
+        settle(700).await;
+        let batches = got.get_untracked();
+        assert_eq!(batches.len(), 1, "one fetch for both");
+        assert_eq!(batches[0].users.iter().copied().collect::<Vec<_>>(), [1, 2]);
     }
 
     fn click(root: &web_sys::HtmlElement, css: &str) {
@@ -803,7 +985,7 @@ mod browser {
             selected: RwSignal::new(Some(2)),
             view: RwSignal::new(View::default()),
             flat: RwSignal::new(false),
-            star: 1,
+            star: Signal::stored(1),
             course: StoredValue::new("c".into()),
             base: StoredValue::new("/courses/c/assignments/a".into()),
             narrow: RwSignal::new(true),
