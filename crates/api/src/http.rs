@@ -106,6 +106,18 @@ fn api(state: AppState) -> Router {
             post(results::regrade_assignment),
         )
         .route(
+            "/courses/{course}/submissions/{id}/activate/undo",
+            post(results::undo_activation),
+        )
+        .route(
+            "/courses/{course}/submissions/{id}/counted-at",
+            put(results::retime),
+        )
+        .route(
+            "/courses/{course}/assignments/{slug}/results/{email}/history",
+            get(results::history),
+        )
+        .route(
             "/courses/{course}/submissions/{id}/activate",
             post(results::activate).delete(results::deactivate),
         )

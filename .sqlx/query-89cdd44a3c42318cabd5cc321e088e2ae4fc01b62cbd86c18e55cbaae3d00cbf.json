@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT regrade_batch_id FROM grading_runs g\n              JOIN submissions s ON s.id = g.submission_id\n             WHERE g.id = $1 AND g.status = 'queued' AND s.assignment_id = $2 AND s.user_id = $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "regrade_batch_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "grading_runs",
+            "name": "regrade_batch_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "89cdd44a3c42318cabd5cc321e088e2ae4fc01b62cbd86c18e55cbaae3d00cbf"
+}

@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH old AS (SELECT counted_at FROM submissions WHERE id = $1 FOR UPDATE)\n           UPDATE submissions s SET counted_at = COALESCE($2::text::timestamptz, s.created_at)\n             FROM old WHERE s.id = $1\n           RETURNING to_char(old.counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"from!\",\n                     to_char(s.counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"to!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "from!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "to!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "eca6fb6ad2091221ed20faecdc347d4bc2ca2f5fd8203ef37930328993490be2"
+}

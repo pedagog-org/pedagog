@@ -1,0 +1,160 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.assignment_id, s.user_id, g.submission_id, g.build_id, g.score, g.total,\n                  g.error_kind, b.notify AS \"notify?\", b.scope AS \"scope?\", b.requested_by,\n                  p.score AS \"before_score?\", p.total AS \"before_total?\"\n             FROM grading_runs g\n             JOIN submissions s ON s.id = g.submission_id\n             LEFT JOIN regrade_batches b ON b.id = g.regrade_batch_id\n             LEFT JOIN LATERAL (SELECT score, total FROM grading_runs q\n                                 WHERE q.submission_id = g.submission_id AND q.id < g.id\n                                   AND q.status = 'graded' ORDER BY q.id DESC LIMIT 1) p ON true\n            WHERE g.id = $1 AND g.reason = 'regrade'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "assignment_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "submissions",
+            "name": "assignment_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "submissions",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "submission_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "grading_runs",
+            "name": "submission_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "build_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "grading_runs",
+            "name": "build_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "score",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "grading_runs",
+            "name": "score"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "total",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "grading_runs",
+            "name": "total"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "error_kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "grading_runs",
+            "name": "error_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "notify?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "regrade_batches",
+            "name": "notify"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "scope?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "regrade_batches",
+            "name": "scope"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "requested_by",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "regrade_batches",
+            "name": "requested_by"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "before_score?",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "grading_runs",
+            "name": "score"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "before_total?",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "grading_runs",
+            "name": "total"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "d3c2c844e2aadff4e925892949c0908ec1b15a80650bcd6cbef40a72e01355a0"
+}

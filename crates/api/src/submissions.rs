@@ -65,6 +65,8 @@ pub struct SubmitQuery {
     for_: Option<String>,
     /// With `for`: `now` (default), `last` (their latest counted time), or a time.
     at: Option<String>,
+    /// With `for`: rules to skip (`required`, `size`; comma-separated).
+    skip: Option<String>,
 }
 
 /// Who a submission is for and how it counts, as jobs records it.
@@ -84,6 +86,12 @@ async fn plan(
     q: &SubmitQuery,
 ) -> Result<Plan, ApiError> {
     let Some(email) = &q.for_ else {
+        if q.skip.is_some() {
+            return Err(refused(
+                StatusCode::BAD_REQUEST,
+                "skipping rules goes with submitting for a student",
+            ));
+        }
         if q.at.is_some() {
             return Err(refused(
                 StatusCode::BAD_REQUEST,
@@ -193,6 +201,13 @@ pub async fn submit(
     if let Some(at) = &plan.at {
         params.push(format!("at={}", encode(at)));
     }
+    if plan.by.is_some() {
+        // A submission sent for a student counts, whatever its counted time.
+        params.push("activate=true".to_owned());
+        if let Some(skip) = q.skip.as_deref().filter(|s| !s.trim().is_empty()) {
+            params.push(format!("skip={}", encode(skip)));
+        }
+    }
     let url = format!(
         "{}/internal/courses/{}/assignments/{}/submissions?{}",
         state.config.jobs_url,
@@ -282,11 +297,15 @@ pub async fn list(
     let counting = db::counting_for(&state.pool, a.id, owner.id)
         .await
         .map_err(|e| internal("reading what counts", e))?;
-    let mut out = Vec::new();
-    for s in db::submissions_for_user(&state.pool, a.id, owner.id)
+    let subs = db::submissions_for_user(&state.pool, a.id, owner.id)
         .await
-        .map_err(|e| internal("reading the submissions", e))?
-    {
+        .map_err(|e| internal("reading the submissions", e))?;
+    let ids: Vec<i64> = subs.iter().map(|s| s.id).collect();
+    let retimed = pedagog_store::db::history::retimed_by(&state.pool, &ids)
+        .await
+        .map_err(|e| internal("reading counted-time changes", e))?;
+    let mut out = Vec::new();
+    for s in subs {
         let latest = db::runs_for_submission(&state.pool, s.id)
             .await
             .map_err(|e| internal("reading the runs", e))?
@@ -304,6 +323,7 @@ pub async fn list(
                 .as_ref()
                 .filter(|c| c.submission_id == s.id)
                 .and_then(|c| c.activated_by.clone()),
+            retimed_by: retimed.get(&s.id).cloned(),
             shown: latest.as_ref().and_then(|r| shown(&p, r)),
             files: receipt.files.len(),
             size_bytes: receipt.size_bytes,
@@ -632,6 +652,7 @@ mod tests {
                 object_key: "k",
                 size_bytes: 1,
                 receipt: "{}",
+                activate: false,
             },
         )
         .await?;
@@ -652,7 +673,7 @@ mod tests {
         assert_eq!(
             last(&jobs),
             format!(
-                "/internal/courses/cop3502-f26/assignments/linked-list/submissions?user={}&by={ta_id}&at=2020-01-31T23%3A00%3A00.000000Z",
+                "/internal/courses/cop3502-f26/assignments/linked-list/submissions?user={}&by={ta_id}&at=2020-01-31T23%3A00%3A00.000000Z&activate=true",
                 alice.id
             )
         );
@@ -670,10 +691,21 @@ mod tests {
             404,
             "not a student"
         );
+        send(&url, &ta, "?for=alice@ufl.edu&skip=required,size").await;
+        assert!(
+            last(&jobs).ends_with("&activate=true&skip=required%2Csize"),
+            "{}",
+            last(&jobs)
+        );
         let alice_token = login(&url, &outbox, "alice@ufl.edu").await;
         assert_eq!(
             send(&url, &alice_token, "?for=bob@ufl.edu").await.status(),
             403
+        );
+        assert_eq!(
+            send(&url, &alice_token, "?skip=required").await.status(),
+            400,
+            "skipping rules is for staff submitting for a student"
         );
         Ok(())
     }
@@ -701,6 +733,7 @@ mod tests {
                 object_key: "k",
                 size_bytes: 1,
                 receipt: r#"{"files": ["a.py"]}"#,
+                activate: false,
             },
         )
         .await?;

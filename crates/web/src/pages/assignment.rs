@@ -348,6 +348,29 @@ fn History(
     }
 }
 
+/// Under a submission in your list: what staff did with it, else its files.
+fn submission_note(h: &SubmissionRow) -> String {
+    let mut said = vec![];
+    if let Some(by) = &h.submitted_by {
+        said.push(format!("Submitted by {by} on your behalf"));
+    }
+    if let Some(by) = &h.retimed_by {
+        said.push(format!("Counted time changed by {by}"));
+    }
+    if let (true, Some(by)) = (h.counts, &h.activated_by) {
+        said.push(format!("Staff chose this submission to count ({by})"));
+    }
+    if said.is_empty() {
+        return format!(
+            "{} file{} · {}",
+            h.files,
+            if h.files == 1 { "" } else { "s" },
+            size(h.size_bytes)
+        );
+    }
+    said.join(" · ")
+}
+
 #[component]
 fn HistoryRow(
     h: SubmissionRow,
@@ -360,15 +383,7 @@ fn HistoryRow(
     let when = crate::time::moment(&h.counted_at)
         .map(|m| m.text)
         .unwrap_or_default();
-    let note = match &h.submitted_by {
-        Some(by) => format!("Submitted by {by} on your behalf"),
-        None => format!(
-            "{} file{} · {}",
-            h.files,
-            if h.files == 1 { "" } else { "s" },
-            size(h.size_bytes)
-        ),
-    };
+    let note = submission_note(&h);
     let (late_class, late) = match &h.late {
         Some(l) => ("b-warn", format!("Late by {l}")),
         None => ("b-outline", "On time".to_owned()),
@@ -701,6 +716,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn your_list_says_what_staff_did() {
+        let row = SubmissionRow {
+            id: 1,
+            counted_at: "2026-10-20T23:00:00Z".into(),
+            late: None,
+            submitted_by: Some("ta@ufl.edu".into()),
+            staff: false,
+            status: None,
+            counts: true,
+            activated_by: Some("ta@ufl.edu".into()),
+            retimed_by: Some("prof@ufl.edu".into()),
+            shown: None,
+            files: 1,
+            size_bytes: 10,
+            created_at: None,
+            score: None,
+            total: None,
+        };
+        assert_eq!(
+            submission_note(&row),
+            "Submitted by ta@ufl.edu on your behalf · Counted time changed by prof@ufl.edu · Staff chose this submission to count (ta@ufl.edu)"
+        );
+    }
+
+    #[test]
     fn the_stream_moves_only_the_shown_submission() {
         let mut t = Tracked {
             submission: 7,
@@ -744,6 +784,7 @@ mod tests {
             status: Some(RunState::Graded),
             counts,
             activated_by: None,
+            retimed_by: None,
             shown: None,
             files: 1,
             size_bytes: 1,
@@ -803,6 +844,8 @@ mod browser {
             submission: 7,
             counts: true,
             activated: false,
+            activated_by: None,
+            retimed_by: None,
             counted_at: "2026-10-20T15:05:00-04:00".into(),
             submitted_by: None,
             late: None,

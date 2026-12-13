@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM submission_activations WHERE assignment_id = $1 AND user_id = $2\n                 RETURNING submission_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "submission_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "submission_activations",
+            "name": "submission_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "66ace73192c5ba40f4bc53dc8b340ea3d3a0296828879e031abec78419ec467c"
+}

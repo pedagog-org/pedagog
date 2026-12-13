@@ -9,6 +9,7 @@ use std::str::FromStr;
 
 use sqlx::{PgConnection, PgPool};
 
+use crate::db::history::{self, HistoryKind, Value};
 use crate::{
     ErrorKind, GradingRun, Isolation, Notify, RunReason, RunStatus, Submission, SubmissionSource,
 };
@@ -51,6 +52,9 @@ pub struct NewSubmission<'a> {
     pub size_bytes: i64,
     /// What intake did, as JSON text.
     pub receipt: &'a str,
+    /// Sent for the student (`submitted_by`): make it count even when its
+    /// counted time isn't their latest.
+    pub activate: bool,
 }
 
 /// Ids of an accepted submission and its first grading run.
@@ -63,13 +67,14 @@ pub struct Accepted {
 /// Record a submission and queue its first grading run.
 pub async fn record_submission(pool: &PgPool, s: &NewSubmission<'_>) -> sqlx::Result<Accepted> {
     let mut tx = pool.begin().await?;
-    let submission_id = sqlx::query!(
-        "INSERT INTO submissions
-           (assignment_id, user_id, submitted_by, staff, counted_at,
-            build_id, source, tree_hash, object_key, size_bytes, receipt)
-         VALUES ($1, $2, $3, $4, COALESCE($5::text::timestamptz, now()),
-                 $6, $7, $8, $9, $10, $11::text::jsonb)
-         RETURNING id",
+    let ended = active_activation(&mut tx, s.assignment_id, s.user_id).await?;
+    let row = sqlx::query!(
+        r#"INSERT INTO submissions
+             (assignment_id, user_id, submitted_by, staff, counted_at,
+              build_id, source, tree_hash, object_key, size_bytes, receipt)
+           VALUES ($1, $2, $3, $4, COALESCE($5::text::timestamptz, now()),
+                   $6, $7, $8, $9, $10, $11::text::jsonb)
+           RETURNING id, to_char(counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "counted_at!""#,
         s.assignment_id,
         s.user_id,
         s.submitted_by,
@@ -83,8 +88,41 @@ pub async fn record_submission(pool: &PgPool, s: &NewSubmission<'_>) -> sqlx::Re
         s.receipt
     )
     .fetch_one(&mut *tx)
-    .await?
-    .id;
+    .await?;
+    let submission_id = row.id;
+    history::record(
+        &mut tx,
+        s.assignment_id,
+        s.user_id,
+        Some(submission_id),
+        s.submitted_by,
+        HistoryKind::Arrived,
+        &history::object(&[("counted_at", Value::Str(&row.counted_at))]),
+    )
+    .await?;
+    if let Some(old) = ended {
+        history::record(
+            &mut tx,
+            s.assignment_id,
+            s.user_id,
+            Some(submission_id),
+            None,
+            HistoryKind::ActivationEnded,
+            &history::object(&[("ended", Value::Int(old))]),
+        )
+        .await?;
+    }
+    if let (true, Some(by)) = (s.activate, s.submitted_by) {
+        make_count(
+            &mut tx,
+            s.assignment_id,
+            s.user_id,
+            submission_id,
+            by,
+            "submitted for",
+        )
+        .await?;
+    }
     let run_id = sqlx::query!(
         "INSERT INTO grading_runs (submission_id, build_id, reason) VALUES ($1, $2, $3) RETURNING id",
         submission_id,
@@ -107,6 +145,89 @@ pub async fn record_submission(pool: &PgPool, s: &NewSubmission<'_>) -> sqlx::Re
         submission_id,
         run_id,
     })
+}
+
+/// The submission an activation makes count for `user`, while nothing newer
+/// has arrived since.
+async fn active_activation(
+    conn: &mut PgConnection,
+    assignment_id: i64,
+    user: i64,
+) -> sqlx::Result<Option<i64>> {
+    sqlx::query_scalar!(
+        "SELECT a.submission_id FROM submission_activations a
+          WHERE a.assignment_id = $1 AND a.user_id = $2
+            AND NOT EXISTS (SELECT 1 FROM submissions s
+                             WHERE s.assignment_id = a.assignment_id AND s.user_id = a.user_id
+                               AND s.created_at > a.activated_at)",
+        assignment_id,
+        user
+    )
+    .fetch_optional(conn)
+    .await
+}
+
+/// Make `submission` count for `user` if it doesn't already (activating it,
+/// recorded as made `via` something). Returns whether it activated it.
+async fn make_count(
+    conn: &mut PgConnection,
+    assignment_id: i64,
+    user: i64,
+    submission: i64,
+    by: i64,
+    via: &str,
+) -> sqlx::Result<bool> {
+    let counting = match active_activation(conn, assignment_id, user).await? {
+        Some(active) => active,
+        None => {
+            sqlx::query_scalar!(
+                "SELECT id FROM submissions WHERE assignment_id = $1 AND user_id = $2
+                  ORDER BY counted_at DESC, id DESC LIMIT 1",
+                assignment_id,
+                user
+            )
+            .fetch_one(&mut *conn)
+            .await?
+        }
+    };
+    if counting == submission {
+        return Ok(false);
+    }
+    upsert_activation(conn, assignment_id, user, submission, by).await?;
+    history::record(
+        conn,
+        assignment_id,
+        user,
+        Some(submission),
+        Some(by),
+        HistoryKind::Activated,
+        &history::object(&[("via", Value::Str(via))]),
+    )
+    .await?;
+    Ok(true)
+}
+
+async fn upsert_activation(
+    conn: &mut PgConnection,
+    assignment_id: i64,
+    user: i64,
+    submission: i64,
+    by: i64,
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        "INSERT INTO submission_activations (assignment_id, user_id, submission_id, activated_by)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (assignment_id, user_id) DO UPDATE
+           SET submission_id = EXCLUDED.submission_id, activated_by = EXCLUDED.activated_by,
+               activated_at = now()",
+        assignment_id,
+        user,
+        submission,
+        by
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// Mark an admitted run as grading in its Job, recording the isolation it
@@ -157,6 +278,7 @@ pub async fn finish_run(pool: &PgPool, run: i64, outcome: &RunOutcome<'_>) -> sq
     } else {
         RunStatus::Error
     };
+    let mut tx = pool.begin().await?;
     let done = sqlx::query!(
         "UPDATE grading_runs
             SET status = $2, score = $3, total = $4, results = $5::text::jsonb, problems = $6,
@@ -175,9 +297,66 @@ pub async fn finish_run(pool: &PgPool, run: i64, outcome: &RunOutcome<'_>) -> sq
         outcome.notify,
         outcome.error_kind.map(|k| k.to_string())
     )
-    .execute(pool)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    if done {
+        record_regraded(&mut tx, run).await?;
+    }
+    tx.commit().await?;
+    Ok(done)
+}
+
+/// For a regrade run just finished: a `regraded` history entry with the
+/// score before (its previous graded run) and after, who asked and what
+/// students are told.
+async fn record_regraded(conn: &mut PgConnection, run: i64) -> sqlx::Result<()> {
+    let row = sqlx::query!(
+        r#"SELECT s.assignment_id, s.user_id, g.submission_id, g.build_id, g.score, g.total,
+                  g.error_kind, b.notify AS "notify?", b.scope AS "scope?", b.requested_by,
+                  p.score AS "before_score?", p.total AS "before_total?"
+             FROM grading_runs g
+             JOIN submissions s ON s.id = g.submission_id
+             LEFT JOIN regrade_batches b ON b.id = g.regrade_batch_id
+             LEFT JOIN LATERAL (SELECT score, total FROM grading_runs q
+                                 WHERE q.submission_id = g.submission_id AND q.id < g.id
+                                   AND q.status = 'graded' ORDER BY q.id DESC LIMIT 1) p ON true
+            WHERE g.id = $1 AND g.reason = 'regrade'"#,
+        run
+    )
+    .fetch_optional(&mut *conn)
     .await?;
-    Ok(done.rows_affected() == 1)
+    let Some(r) = row else {
+        return Ok(());
+    };
+    let Some(user) = r.user_id else {
+        return Ok(());
+    };
+    let num = |x: Option<f64>| x.map_or(Value::Null, Value::Num);
+    history::record(
+        conn,
+        r.assignment_id,
+        user,
+        Some(r.submission_id),
+        r.requested_by,
+        HistoryKind::Regraded,
+        &history::object(&[
+            ("run", Value::Int(run)),
+            ("build", Value::Int(r.build_id)),
+            ("before_score", num(r.before_score)),
+            ("before_total", num(r.before_total)),
+            ("score", num(r.score)),
+            ("total", num(r.total)),
+            (
+                "error_kind",
+                r.error_kind.as_deref().map_or(Value::Null, Value::Str),
+            ),
+            ("tell", r.notify.as_deref().map_or(Value::Null, Value::Str)),
+            ("scope", r.scope.as_deref().map_or(Value::Null, Value::Str)),
+        ]),
+    )
+    .await
 }
 
 /// End a run that can't be graded (it can never start, or its watcher
@@ -311,33 +490,193 @@ pub async fn counting_for(
 
 /// Make `submission` count for its owner (`by` is the staff member).
 pub async fn activate(pool: &PgPool, submission: &Submission, by: i64) -> sqlx::Result<()> {
-    sqlx::query!(
-        "INSERT INTO submission_activations (assignment_id, user_id, submission_id, activated_by)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (assignment_id, user_id) DO UPDATE
-           SET submission_id = EXCLUDED.submission_id, activated_by = EXCLUDED.activated_by,
-               activated_at = now()",
+    let Some(user) = submission.user_id else {
+        return Ok(());
+    };
+    let mut tx = pool.begin().await?;
+    upsert_activation(&mut tx, submission.assignment_id, user, submission.id, by).await?;
+    history::record(
+        &mut tx,
         submission.assignment_id,
-        submission.user_id,
-        submission.id,
-        by
+        user,
+        Some(submission.id),
+        Some(by),
+        HistoryKind::Activated,
+        "{}",
     )
-    .execute(pool)
     .await?;
-    Ok(())
+    tx.commit().await
 }
 
-/// Back to the latest counting. Returns false if nothing was activated.
-pub async fn deactivate(pool: &PgPool, assignment_id: i64, user: i64) -> sqlx::Result<bool> {
-    Ok(sqlx::query!(
-        "DELETE FROM submission_activations WHERE assignment_id = $1 AND user_id = $2",
+/// Back to the latest counting (`by` asked). Returns false if nothing was activated.
+pub async fn deactivate(
+    pool: &PgPool,
+    assignment_id: i64,
+    user: i64,
+    by: i64,
+) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    let cleared = sqlx::query_scalar!(
+        "DELETE FROM submission_activations WHERE assignment_id = $1 AND user_id = $2
+         RETURNING submission_id",
         assignment_id,
         user
     )
-    .execute(pool)
-    .await?
-    .rows_affected()
-        == 1)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(was) = cleared {
+        history::record(
+            &mut tx,
+            assignment_id,
+            user,
+            Some(was),
+            Some(by),
+            HistoryKind::Deactivated,
+            "{}",
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(cleared.is_some())
+}
+
+/// What changing a counted time did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Retimed {
+    /// RFC 3339, UTC.
+    pub from: String,
+    pub to: String,
+    /// It didn't count, so it was activated.
+    pub activated: bool,
+}
+
+/// Change `submission`'s counted time to `to` (RFC 3339), or back to when it
+/// arrived (`None`), and make it count (`by` asked).
+pub async fn retime(
+    pool: &PgPool,
+    submission: &Submission,
+    to: Option<&str>,
+    by: i64,
+) -> sqlx::Result<Retimed> {
+    let user = submission.user_id.unwrap_or_default();
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query!(
+        r#"WITH old AS (SELECT counted_at FROM submissions WHERE id = $1 FOR UPDATE)
+           UPDATE submissions s SET counted_at = COALESCE($2::text::timestamptz, s.created_at)
+             FROM old WHERE s.id = $1
+           RETURNING to_char(old.counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "from!",
+                     to_char(s.counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "to!""#,
+        submission.id,
+        to
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    history::record(
+        &mut tx,
+        submission.assignment_id,
+        user,
+        Some(submission.id),
+        Some(by),
+        HistoryKind::Retimed,
+        &history::object(&[("from", Value::Str(&row.from)), ("to", Value::Str(&row.to))]),
+    )
+    .await?;
+    let activated = make_count(
+        &mut tx,
+        submission.assignment_id,
+        user,
+        submission.id,
+        by,
+        "counted time",
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Retimed {
+        from: row.from,
+        to: row.to,
+        activated,
+    })
+}
+
+/// Take back an activation (`by` asked): `previous` was activated before
+/// (or nothing was), and `regrade_run`, the regrade it queued, is dropped if
+/// it hasn't started. Returns whether that regrade was dropped.
+pub async fn undo_activation(
+    pool: &PgPool,
+    assignment_id: i64,
+    user: i64,
+    previous: Option<i64>,
+    regrade_run: Option<i64>,
+    by: i64,
+) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    match previous {
+        Some(p) => {
+            upsert_activation(&mut tx, assignment_id, user, p, by).await?;
+            history::record(
+                &mut tx,
+                assignment_id,
+                user,
+                Some(p),
+                Some(by),
+                HistoryKind::Activated,
+                &history::object(&[("via", Value::Str("undo"))]),
+            )
+            .await?;
+        }
+        None => {
+            let was = sqlx::query_scalar!(
+                "DELETE FROM submission_activations WHERE assignment_id = $1 AND user_id = $2
+                 RETURNING submission_id",
+                assignment_id,
+                user
+            )
+            .fetch_optional(&mut *tx)
+            .await?;
+            history::record(
+                &mut tx,
+                assignment_id,
+                user,
+                was,
+                Some(by),
+                HistoryKind::Deactivated,
+                &history::object(&[("via", Value::Str("undo"))]),
+            )
+            .await?;
+        }
+    }
+    let mut dropped = false;
+    if let Some(run) = regrade_run {
+        let queued = sqlx::query!(
+            "SELECT regrade_batch_id FROM grading_runs g
+              JOIN submissions s ON s.id = g.submission_id
+             WHERE g.id = $1 AND g.status = 'queued' AND s.assignment_id = $2 AND s.user_id = $3",
+            run,
+            assignment_id,
+            user
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(q) = queued {
+            sqlx::query!("DELETE FROM run_queue WHERE grading_run_id = $1", run)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query!("DELETE FROM grading_runs WHERE id = $1", run)
+                .execute(&mut *tx)
+                .await?;
+            if let Some(batch) = q.regrade_batch_id {
+                sqlx::query!(
+                    "UPDATE regrade_batches SET runs = runs - 1 WHERE id = $1",
+                    batch
+                )
+                .execute(&mut *tx)
+                .await?;
+            }
+            dropped = true;
+        }
+    }
+    tx.commit().await?;
+    Ok(dropped)
 }
 
 /// Submissions by id.
@@ -775,6 +1114,155 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    async fn kinds(pool: &PgPool, a: i64, user: i64) -> sqlx::Result<Vec<String>> {
+        Ok(crate::db::history::for_student(pool, a, user)
+            .await?
+            .into_iter()
+            .rev()
+            .map(|h| h.kind.to_string())
+            .collect())
+    }
+
+    #[sqlx::test]
+    async fn an_earlier_counted_time_still_counts_and_a_newer_arrival_ends_it(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let build = current_build(&pool, "ll", "img-a").await?;
+        let first = submit(&pool, "s1", build).await?;
+        let second = submit(&pool, "s1", build).await?;
+        let a = get_submission(&pool, first.submission_id).await?.unwrap();
+        let user = a.user_id.unwrap();
+        let ta = crate::db::accounts::upsert_user(&pool, "ta@ufl.edu", "").await?;
+
+        // Moving the first one earlier keeps it earlier: it counts by activation.
+        let done = retime(&pool, &a, Some("2026-01-01T10:00:00Z"), ta.id).await?;
+        assert_eq!(done.to, "2026-01-01T10:00:00Z");
+        assert!(
+            done.activated,
+            "the second is later, so the first was activated"
+        );
+        let c = counting_for(&pool, a.assignment_id, user).await?.unwrap();
+        assert_eq!(
+            (c.submission_id, c.activated_by.as_deref()),
+            (first.submission_id, Some("ta@ufl.edu"))
+        );
+        // Back to when it arrived: it already counts, so nothing more.
+        let back = retime(&pool, &a, None, ta.id).await?;
+        assert!(!back.activated);
+
+        // A newer arrival ends the activation.
+        let third = submit(&pool, "s1", build).await?;
+        let c = counting_for(&pool, a.assignment_id, user).await?.unwrap();
+        assert_eq!(
+            (c.submission_id, c.activated_by),
+            (third.submission_id, None)
+        );
+        assert_eq!(
+            kinds(&pool, a.assignment_id, user).await?,
+            [
+                "arrived",
+                "arrived",
+                "retimed",
+                "activated",
+                "retimed",
+                "arrived",
+                "activation_ended"
+            ]
+        );
+        let _ = second;
+        let changed = crate::db::history::retimed_by(&pool, &[first.submission_id]).await?;
+        assert_eq!(changed[&first.submission_id], "ta@ufl.edu");
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn a_submission_sent_for_a_student_at_an_earlier_time_counts(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let build = current_build(&pool, "ll", "img-a").await?;
+        let mine = submit(&pool, "s1", build).await?;
+        let s = get_submission(&pool, mine.submission_id).await?.unwrap();
+        let ta = crate::db::accounts::upsert_user(&pool, "ta@ufl.edu", "").await?;
+        let sent = record_submission(
+            &pool,
+            &NewSubmission {
+                assignment_id: s.assignment_id,
+                user_id: s.user_id.unwrap(),
+                submitted_by: Some(ta.id),
+                staff: false,
+                counted_at: Some("2026-01-01T09:00:00Z"),
+                build_id: build,
+                source: SubmissionSource::Upload,
+                tree_hash: "t2",
+                object_key: "k2",
+                size_bytes: 1,
+                receipt: "{}",
+                activate: true,
+            },
+        )
+        .await?;
+        let c = counting_for(&pool, s.assignment_id, s.user_id.unwrap())
+            .await?
+            .unwrap();
+        assert_eq!(
+            c.submission_id, sent.submission_id,
+            "it counts despite the time"
+        );
+        let history =
+            crate::db::history::for_student(&pool, s.assignment_id, s.user_id.unwrap()).await?;
+        assert_eq!(history[0].kind, crate::db::history::HistoryKind::Activated);
+        assert_eq!(
+            history[1].actor.as_deref(),
+            Some("ta@ufl.edu"),
+            "it arrived from the TA"
+        );
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn undo_puts_back_what_counted_and_drops_an_unstarted_regrade(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let build = current_build(&pool, "ll", "img-a").await?;
+        let first = submit(&pool, "s1", build).await?;
+        graded(&pool, first.run_id, 5.0).await?;
+        let latest = submit(&pool, "s1", build).await?;
+        graded(&pool, latest.run_id, 8.0).await?;
+        let s = get_submission(&pool, first.submission_id).await?.unwrap();
+        let user = s.user_id.unwrap();
+        let ta = crate::db::accounts::upsert_user(&pool, "ta@ufl.edu", "").await?;
+        activate(&pool, &s, ta.id).await?;
+        let RegradeOne::Queued { run, .. } = regrade_one(&pool, &s, Notify::Never, ta.id).await?
+        else {
+            panic!("expected a queued regrade");
+        };
+        assert!(undo_activation(&pool, s.assignment_id, user, None, Some(run), ta.id).await?);
+        let c = counting_for(&pool, s.assignment_id, user).await?.unwrap();
+        assert_eq!(
+            (c.submission_id, c.activated_by),
+            (latest.submission_id, None)
+        );
+        assert!(get_run(&pool, run).await?.is_none(), "the regrade is gone");
+
+        // A regrade that finishes says what changed, and who asked.
+        let RegradeOne::Queued { run, .. } = regrade_one(&pool, &s, Notify::Changed, ta.id).await?
+        else {
+            panic!("expected a queued regrade");
+        };
+        graded(&pool, run, 7.0).await?;
+        let h = crate::db::history::for_student(&pool, s.assignment_id, user).await?;
+        assert_eq!(h[0].kind, crate::db::history::HistoryKind::Regraded);
+        assert_eq!(h[0].actor.as_deref(), Some("ta@ufl.edu"));
+        assert!(
+            h[0].details.contains(r#""before_score": 5"#)
+                && h[0].details.contains(r#""score": 7"#)
+                && h[0].details.contains(r#""tell": "changed""#),
+            "{}",
+            h[0].details
+        );
+        Ok(())
+    }
+
     pub(crate) async fn current_build(pool: &PgPool, slug: &str, image: &str) -> sqlx::Result<i64> {
         let a = crate::db::test_assignment(pool, slug).await?;
         let up = record_upload(
@@ -816,6 +1304,7 @@ pub(crate) mod tests {
                 object_key: "submissions/ll/t.tgz",
                 size_bytes: 10,
                 receipt: r#"{"files": ["linked_list.py"]}"#,
+                activate: false,
             },
         )
         .await
@@ -878,6 +1367,7 @@ pub(crate) mod tests {
             object_key: "k",
             size_bytes: 1,
             receipt: "{}",
+            activate: false,
         };
         let own = record_submission(&pool, &new(None, None)).await?;
         // A fix on her behalf, counted before her own.
@@ -961,6 +1451,7 @@ pub(crate) mod tests {
             object_key: "k",
             size_bytes: 1,
             receipt: "{}",
+            activate: false,
         };
         let first = record_submission(&pool, &new()).await?;
         let second = record_submission(&pool, &new()).await?;
@@ -992,7 +1483,7 @@ pub(crate) mod tests {
         );
 
         activate(&pool, &earlier, ta.id).await?;
-        assert!(deactivate(&pool, a, alice.id).await?);
+        assert!(deactivate(&pool, a, alice.id, ta.id).await?);
         assert_eq!(
             counts(pool.clone()).await?.unwrap().submission_id,
             third.submission_id

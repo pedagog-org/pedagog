@@ -208,6 +208,9 @@ pub struct Receipt {
     /// The wrapping folder that was dropped, if any.
     pub stripped: Option<String>,
     pub size_bytes: u64,
+    /// Rules staff skipped sending it for a student (`required`, `size`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
 }
 
 /// Jobs' reply to a submission: stored and queued.
@@ -252,6 +255,9 @@ pub struct SubmissionRow {
     pub status: Option<RunState>,
     pub counts: bool,
     pub activated_by: Option<String>,
+    /// Staff who last changed its counted time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retimed_by: Option<String>,
     /// What the student sees of its score now, once graded.
     pub shown: Option<Shown>,
     pub files: usize,
@@ -273,6 +279,12 @@ pub struct MyResults {
     pub counts: bool,
     /// Staff made it the one that counts.
     pub activated: bool,
+    /// Who did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activated_by: Option<String>,
+    /// Staff who last changed its counted time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retimed_by: Option<String>,
     pub counted_at: String,
     pub submitted_by: Option<String>,
     pub late: Option<String>,
@@ -568,4 +580,64 @@ pub struct RegradeQueued {
 pub struct RegradesQueued {
     pub runs: i64,
     pub build: i64,
+}
+
+/// `POST /api/courses/{c}/submissions/{id}/activate` (staff).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivateRequest {
+    /// When it has to be regraded first (it's outdated): who is told.
+    #[serde(default = "changed")]
+    pub tell: Notify,
+}
+
+/// What activating did, with what Undo needs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Activated {
+    pub submission: i64,
+    /// The owner's email.
+    #[serde(rename = "for")]
+    pub for_: Option<String>,
+    /// What was activated before (`None`: the latest counted).
+    pub previous: Option<i64>,
+    /// The regrade it queued, because its results were outdated.
+    pub regrade_run: Option<i64>,
+}
+
+/// `POST /api/courses/{c}/submissions/{id}/activate/undo` (staff): put back
+/// what [`Activated`] replaced.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UndoActivation {
+    pub previous: Option<i64>,
+    pub regrade_run: Option<i64>,
+}
+
+/// `PUT /api/courses/{c}/submissions/{id}/counted-at` (staff).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetimeRequest {
+    /// An RFC 3339 time up to now, or `"arrived"`.
+    pub at: String,
+}
+
+/// What changing a counted time did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retimed {
+    pub submission: i64,
+    pub from: String,
+    pub to: String,
+    /// It didn't count, so it was activated.
+    pub activated: bool,
+    /// Late by, at the new time (`None`: on time).
+    pub late: Option<String>,
+}
+
+/// One entry of a student's History (`GET …/results/{email}/history`, staff).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub at: String,
+    /// Who did it (`None`: the student, or the system).
+    pub actor: Option<String>,
+    /// `arrived`, `retimed`, `activated`, `deactivated`, `activation_ended`, `regraded`.
+    pub kind: String,
+    pub submission: Option<i64>,
+    pub details: serde_json::Value,
 }

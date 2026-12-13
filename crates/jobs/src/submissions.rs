@@ -290,6 +290,43 @@ fn archive_refused(e: ArchiveError) -> Refused {
     }
 }
 
+/// Drop the rules staff asked to skip sending a submission for a student
+/// (`required`, `size`: the assignment's limit, not jobs' ceiling). Returns
+/// what was skipped, for the receipt.
+pub(crate) fn skip_rules(
+    rules: &mut SubmissionRules,
+    skip: Option<&str>,
+    for_a_student: bool,
+) -> Result<Vec<String>, Refused> {
+    let mut skipped = vec![];
+    for rule in skip.unwrap_or_default().split(',') {
+        match rule.trim() {
+            "" => {}
+            "required" => {
+                rules.required.clear();
+                skipped.push("required".to_owned());
+            }
+            "size" => {
+                rules.max_size = None;
+                skipped.push("size".to_owned());
+            }
+            other => {
+                return Err(refused(
+                    StatusCode::BAD_REQUEST,
+                    format!("can't skip {other:?}: only required and size"),
+                ));
+            }
+        }
+    }
+    if !skipped.is_empty() && !for_a_student {
+        return Err(refused(
+            StatusCode::BAD_REQUEST,
+            "only staff sending a submission for a student can skip rules",
+        ));
+    }
+    Ok(skipped)
+}
+
 #[derive(Deserialize)]
 pub struct SubmitQuery {
     /// The owner's user id,
@@ -301,6 +338,11 @@ pub struct SubmitQuery {
     staff: bool,
     /// and the time it counts at (default: now).
     at: Option<String>,
+    /// Rules to skip (staff sending it for a student): `required`, `size`.
+    skip: Option<String>,
+    /// Make it count even if its counted time isn't the latest (`by` sent it).
+    #[serde(default)]
+    activate: bool,
 }
 
 pub async fn submit(
@@ -327,7 +369,8 @@ pub async fn submit(
     let parts = read_parts(multipart).await?;
 
     let limits = state.config.submission_limits;
-    let rules = settings.submission;
+    let mut rules = settings.submission;
+    let skipped = skip_rules(&mut rules, query.skip.as_deref(), query.by.is_some())?;
     let (normalized, packed) = tokio::task::spawn_blocking(move || {
         let normalized = normalize(parts, &rules, &limits)?;
         let packed =
@@ -345,6 +388,8 @@ pub async fn submit(
         .put(&key, bytes)
         .await
         .map_err(|e| internal("storing the submission", e))?;
+    let mut normalized = normalized;
+    normalized.receipt.skipped = skipped;
     let receipt_json = serde_json::to_string(&normalized.receipt)
         .map_err(|e| internal("recording the receipt", e))?;
     let accepted = db::record_submission(
@@ -361,6 +406,7 @@ pub async fn submit(
             object_key: &key,
             size_bytes: size,
             receipt: &receipt_json,
+            activate: query.activate,
         },
     )
     .await
@@ -739,6 +785,33 @@ mod tests {
             "{}",
             err.error
         );
+    }
+
+    #[test]
+    fn staff_can_skip_required_files_and_the_assignments_size_for_a_student() {
+        let parts = || vec![part("other.py", b"x = 1\n")];
+        let mut r = rules("required: [linked_list.py]\nmax_size: 1 B");
+        assert!(normalize(parts(), &r, &LIMITS).is_err());
+        let skipped = skip_rules(&mut r, Some("required,size"), true).unwrap();
+        assert_eq!(skipped, ["required", "size"]);
+        assert!(
+            normalize(parts(), &r, &LIMITS).is_ok(),
+            "both rules skipped"
+        );
+        let tiny = SubmissionLimits {
+            max_bytes: 2,
+            ..LIMITS
+        };
+        assert!(
+            normalize(parts(), &r, &tiny).is_err(),
+            "jobs' own ceiling still holds"
+        );
+        let mut r = rules("required: [linked_list.py]");
+        assert!(
+            skip_rules(&mut r, Some("required"), false).is_err(),
+            "students can't"
+        );
+        assert!(skip_rules(&mut r, Some("include"), true).is_err());
     }
 
     #[test]
