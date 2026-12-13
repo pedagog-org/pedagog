@@ -1648,6 +1648,93 @@ fn staff_make_current(e: &Env) -> Result<String> {
     ))
 }
 
+/// An instructor opens the Results tab, keeps only late submissions, and
+/// opens the late student's peek.
+fn web_results(e: &Env) -> Result<String> {
+    let (course, prof) = (e.course.clone(), Persona::new("prof", &e.prof.email));
+    let late = student("late").email;
+    // Lateness follows the current dates: everything so far arrived after this due.
+    e.prof.says(&[
+        "dates",
+        "set",
+        UPLOAD_ID,
+        "--due",
+        &at(-1),
+        "--late-due",
+        &at(1),
+        "-c",
+        &e.course,
+    ])?;
+    let said = in_browser("web-results", |c| async move {
+        use fantoccini::Locator;
+        log_in(&c, &prof).await?;
+        c.goto(&format!(
+            "{}/courses/{course}/assignments/{UPLOAD_ID}/results",
+            base()
+        ))
+        .await
+        .map_err(cmd)?;
+        element(&c, Duration::from_secs(30), ".titem").await?;
+        let everyone = c.find_all(Locator::Css(".titem")).await.map_err(cmd)?.len();
+        element(&c, Duration::from_secs(5), "button[aria-label=Filter]")
+            .await?
+            .click()
+            .await
+            .map_err(cmd)?;
+        element(&c, Duration::from_secs(5), ".pop-menu input[type=checkbox]")
+            .await?
+            .click()
+            .await
+            .map_err(cmd)?;
+        let row = c
+            .wait()
+            .at_most(Duration::from_secs(10))
+            .for_element(Locator::XPath(&format!(
+                "//button[contains(@class,'titem')][.//*[text()='{late}']]"
+            )))
+            .await
+            .map_err(|x| format!("waiting for {late}'s row among the late: {x}"))?;
+        let rows = c.find_all(Locator::Css(".titem")).await.map_err(cmd)?;
+        for r in &rows {
+            let text = r.text().await.map_err(cmd)?;
+            require(text.contains("late"), || {
+                format!("a row without a late badge: {text}")
+            })?;
+        }
+        row.click().await.map_err(cmd)?;
+        let peek = element(
+            &c,
+            Duration::from_secs(10),
+            ".tri-peek .card-head, .inpeek .card-head",
+        )
+        .await?
+        .text()
+        .await
+        .map_err(cmd)?;
+        require(peek.contains(&late), || format!("the peek shows {peek:?}"))?;
+        element(
+            &c,
+            Duration::from_secs(10),
+            &format!("a[href$='/students/{}']", late.replace('@', "%40")),
+        )
+        .await?;
+        Ok(format!(
+            "Results lists {everyone} rows; only late keeps {} with {late}; its peek opens",
+            rows.len()
+        ))
+    });
+    e.prof.says(&[
+        "dates",
+        "clear",
+        UPLOAD_ID,
+        "--due",
+        "--late-due",
+        "-c",
+        &e.course,
+    ])?;
+    said
+}
+
 type Check = fn(&Env) -> Result<String>;
 
 /// A check: what it builds on, its lane (checks in a lane share state, such as
@@ -1824,6 +1911,12 @@ const CHECKS: &[Spec] = &[
         "web_submit",
         web_submit,
         &["upload_example_validates"],
+        UPLOAD,
+    ),
+    spec(
+        "web_results",
+        web_results,
+        &["late_closed_and_on_behalf", "submissions_are_graded"],
         UPLOAD,
     ),
     spec(

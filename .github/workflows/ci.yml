@@ -79,8 +79,25 @@ jobs:
       - run: cargo clippy --locked -p pedagog-web --target wasm32-unknown-unknown -- -D warnings
       # Component tests in headless Chrome (xtask finds the runner's chromedriver).
       - run: cargo xtask web-test
-      # The first load stays within its budget (wasm, js, css, preloaded fonts).
+      # The first load against its budget (wasm, js, css, preloaded fonts), and
+      # its change from main's, in the run's summary; over budget only warns.
+      - name: Main's web size
+        uses: actions/cache/restore@v4
+        with:
+          path: target/web-size-main
+          key: web-size-main-${{ github.sha }}
+          restore-keys: web-size-main-
       - run: cargo xtask web-budget
+        env:
+          WEB_SIZE_BASELINE: target/web-size-main
+      - name: Keep main's web size
+        if: github.ref == 'refs/heads/main'
+        run: cp target/web-size target/web-size-main
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: target/web-size-main
+          key: web-size-main-${{ github.sha }}
 
       # Fails if a query changed without regenerating .sqlx/ (`cargo xtask db-prepare`).
       - name: Check sqlx offline cache

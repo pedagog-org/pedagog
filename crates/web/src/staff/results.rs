@@ -1,0 +1,822 @@
+//! The Results tab: the class grouped by what needs a look (or as one list),
+//! searched, sorted and filtered in the browser, with a peek at the selected
+//! student beside it (inline under the row on narrow screens).
+
+use std::collections::{HashMap, HashSet};
+
+use leptos::prelude::*;
+use leptos_router::components::A;
+use leptos_router::hooks::{use_params_map, use_query_map};
+use pedagog_core::api::{ResultRow, ResultsPage, StaffAssignmentPage};
+use pedagog_core::view::Stage;
+
+use super::peek::Peek;
+use super::results_popups::{Popup, Popups};
+use super::table::{Category, SortBy, View, arrange, display_name, score, spread};
+use crate::cache::{Kind, invalidate, use_cached};
+use crate::components::icons::Icon;
+use crate::components::{Failed, Loading};
+use crate::shell::Shell;
+
+pub const STAGES: [&str; 4] = [
+    "Visible now",
+    "After deadline",
+    "After release",
+    "Everything",
+];
+const PAGE: usize = 50;
+
+/// Which toolbar menu is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Menu {
+    Sort,
+    Score,
+    Filter,
+    Who,
+}
+
+/// What the rows and the peek share.
+#[derive(Clone, Copy)]
+pub struct Ctx {
+    pub selected: RwSignal<Option<i64>>,
+    pub view: RwSignal<View>,
+    pub flat: RwSignal<bool>,
+    /// The stage students see now.
+    pub star: usize,
+    pub course: StoredValue<String>,
+    pub base: StoredValue<String>,
+    /// Narrow screens show the peek under the row instead of beside the list.
+    pub narrow: RwSignal<bool>,
+}
+
+fn is_narrow() -> bool {
+    web_sys::window()
+        .and_then(|w| w.match_media("(max-width: 900px)").ok().flatten())
+        .is_some_and(|m| m.matches())
+}
+
+/// The route: `/courses/:course/assignments/:assignment/results`.
+#[component]
+pub fn Results() -> impl IntoView {
+    let params = use_params_map();
+    let query = use_query_map();
+    let course = Signal::derive(move || params.with(|p| p.get("course").unwrap_or_default()));
+    let slug = Signal::derive(move || params.with(|p| p.get("assignment").unwrap_or_default()));
+    let base = move || format!("/courses/{}/assignments/{}", course.get(), slug.get());
+    let dropped = RwSignal::new(false);
+    let staff = RwSignal::new(false);
+    let key = move || {
+        format!(
+            "{}/results{}",
+            base(),
+            who_query(dropped.get(), staff.get(), false)
+        )
+    };
+    let page = use_cached(key, Kind::Revalidate, |path| async move {
+        crate::api::get::<ResultsPage>(&path).await
+    });
+    let assignment = use_cached(base, Kind::Revalidate, |path| async move {
+        crate::api::get::<StaffAssignmentPage>(&path).await
+    });
+    let refresh = move || invalidate(&format!("{}/results", base()));
+    let title = move || match assignment.get() {
+        Some(Ok(a)) => a.assignment.name,
+        _ => slug.get(),
+    };
+    // From the overview's cards: open just that category.
+    let only = StoredValue::new(query.with_untracked(|q| q.get("show")));
+    view! {
+        <Shell course=course>
+            <nav class="crumbs" aria-label="Breadcrumb">
+                <A href=move || format!("/courses/{}", course.get())>"Assignments"</A>
+                <span aria-hidden="true">"/"</span>
+                <A href=base>{title}</A>
+                <span aria-hidden="true">"/"</span>
+                <span aria-current="page">"Results"</span>
+            </nav>
+            <div class="page-head" style="margin-bottom: 16px"><h1 class="title">{title}</h1></div>
+            <nav class="tabs" aria-label="Assignment">
+                <A href=base exact=true attr:class="tab">"Overview"</A>
+                <A href=move || format!("{}/results", base()) attr:class="tab" attr:aria-current="page">
+                    "Results "
+                    <span class="count">{move || match page.get() { Some(Ok(p)) => p.submitted.to_string(), _ => String::new() }}</span>
+                </A>
+            </nav>
+            {move || match page.get() {
+                None => view! { <Loading rows=6/> }.into_any(),
+                Some(Err(p)) => view! {
+                    <Failed problem=p/>
+                    <button class="btn btn-sm" type="button" style="margin-top: 12px" on:click=move |_| refresh()>"Try again"</button>
+                }.into_any(),
+                Some(Ok(p)) if p.rows.iter().all(|r| r.submission.is_none()) && !dropped.get() && !staff.get() => view! {
+                    <div class="card"><div class="empty">
+                        <span class="strong">"Nobody has submitted yet"</span>
+                        <span class="small muted">{format!("{} students can submit.", p.students)}</span>
+                    </div></div>
+                }.into_any(),
+                Some(Ok(p)) => view! {
+                    <Table page=p course=course.get_untracked() base=base() dropped=dropped staff=staff only=only.get_value() refresh=refresh/>
+                }.into_any(),
+            }}
+        </Shell>
+    }
+}
+
+/// `?dropped=true&staff=true&tests=true`, as far as asked.
+pub fn who_query(dropped: bool, staff: bool, tests: bool) -> String {
+    let q: Vec<&str> = [
+        (dropped, "dropped=true"),
+        (staff, "staff=true"),
+        (tests, "tests=true"),
+    ]
+    .into_iter()
+    .filter_map(|(on, s)| on.then_some(s))
+    .collect();
+    if q.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", q.join("&"))
+    }
+}
+
+/// The categories open at first: all, or the one a card linked to.
+fn opened(only: Option<&str>) -> HashSet<Category> {
+    match only {
+        Some("outdated") => [Category::Outdated].into(),
+        Some("failed") => [Category::Failed].into(),
+        Some("grading") => [Category::Grading].into(),
+        _ => [
+            Category::Failed,
+            Category::Outdated,
+            Category::Grading,
+            Category::Graded,
+            Category::NotSubmitted,
+        ]
+        .into(),
+    }
+}
+
+/// The average graded score at a stage, out of its total.
+pub fn average(rows: &[ResultRow], stage: usize) -> Option<(f64, f64)> {
+    let graded: Vec<(f64, f64)> = rows
+        .iter()
+        .filter(|r| Category::of(r) == Category::Graded)
+        .filter_map(|r| score(r, stage))
+        .collect();
+    let n = graded.len() as f64;
+    (!graded.is_empty()).then(|| {
+        let mean = graded.iter().map(|g| g.0).sum::<f64>() / n;
+        ((mean * 10.0).round() / 10.0, graded[0].1)
+    })
+}
+
+#[component]
+fn Table(
+    page: ResultsPage,
+    course: String,
+    base: String,
+    dropped: RwSignal<bool>,
+    staff: RwSignal<bool>,
+    only: Option<String>,
+    refresh: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let star = Stage::ALL
+        .iter()
+        .position(|s| *s == page.student_stage)
+        .unwrap_or(0);
+    let ctx = Ctx {
+        selected: RwSignal::new(None),
+        view: RwSignal::new(View::default()),
+        flat: RwSignal::new(false),
+        star,
+        course: StoredValue::new(course),
+        base: StoredValue::new(base),
+        narrow: RwSignal::new(is_narrow()),
+    };
+    let resized = window_event_listener(leptos::ev::resize, move |_| ctx.narrow.set(is_narrow()));
+    on_cleanup(move || resized.remove());
+    let v = ctx.view;
+    let flat = ctx.flat;
+    let rows = StoredValue::new(page.rows.clone());
+    let stored = StoredValue::new(page.clone());
+    let menu = RwSignal::new(None::<Menu>);
+    let popup = RwSignal::new(None::<Popup>);
+    let open = RwSignal::new(opened(only.as_deref()));
+    let look_open = RwSignal::new(true);
+    let shown_per: RwSignal<HashMap<Option<Category>, usize>> = RwSignal::new(HashMap::new());
+
+    let arranged = Memo::new(move |_| {
+        let view = v.get();
+        rows.with_value(|r| arrange(r, &view).into_iter().cloned().collect::<Vec<_>>())
+    });
+    let avg = move || {
+        let stage = v.with(|v| v.stage);
+        match arranged.with(|a| average(a, stage)) {
+            Some((s, t)) => format!("{s} / {t}"),
+            None => "—".to_owned(),
+        }
+    };
+    let chart = move || {
+        let stage = v.with(|v| v.stage);
+        let bins = arranged.with(|a| spread(&a.iter().collect::<Vec<_>>(), stage));
+        let most = bins.iter().copied().max().unwrap_or(0).max(1) as f64;
+        let total = arranged.with(|a| average(a, stage)).map_or(0.0, |(_, t)| t);
+        let bin = |i: usize| num((total * i as f64 / 10.0).round());
+        view! {
+            <svg viewBox="0 0 184 40" class="hist" role="img" aria-label="Spread of scores">
+                {bins.iter().enumerate().map(|(i, b)| {
+                    let h = (28.0 * *b as f64 / most).max(1.0);
+                    view! { <rect x=(i * 16 + 12).to_string() y=(30.0 - h).to_string() width="13" height=h.to_string() rx="1.5" class="bar"><title>{format!("{}–{}: {b} students", bin(i), bin(i + 1))}</title></rect> }
+                }).collect_view()}
+                <text x="12" y="39" class="tl">"0"</text>
+                <text x="171" y="39" class="tl" text-anchor="end">{num(total)}</text>
+            </svg>
+        }
+    };
+    let toggle =
+        move |m: Menu| menu.update(|open| *open = if *open == Some(m) { None } else { Some(m) });
+    let more = move |key: Option<Category>, left: usize| {
+        view! {
+            <button class="btn btn-sm btn-ghost more" type="button"
+                on:click=move |_| shown_per.update(|m| *m.entry(key).or_insert(1) += 1)>
+                {format!("Show {} more ({left} left)", left.min(PAGE))}
+            </button>
+        }
+    };
+    let limit =
+        move |key: Option<Category>| shown_per.with(|m| m.get(&key).copied().unwrap_or(1)) * PAGE;
+    let outdated_n = page.outdated;
+    let current = page.current_build;
+    let regrade = move || {
+        view! {
+            <button class="btn btn-sm btn-ghost icon-btn mini" type="button"
+                data-tip=match current { Some(b) => format!("Regrade the {outdated_n} outdated on build {b}"), None => format!("Regrade the {outdated_n} outdated") }
+                aria-label=format!("Regrade the {outdated_n} outdated") on:click=move |_| popup.set(Some(Popup::RegradeOutdated))>
+                <Icon name="refresh"/>
+            </button>
+        }
+    };
+    let count =
+        move |cat: Category| arranged.with(|a| a.iter().filter(|r| Category::of(r) == cat).count());
+    // A group with no rows (after the search and filters) isn't shown.
+    let list = move |cat: Category, label: &'static str, icon: &'static str, sub: bool| {
+        move || {
+            (count(cat) > 0).then(|| {
+            let all = arranged.with(|a| a.iter().filter(|r| Category::of(r) == cat).cloned().collect::<Vec<_>>());
+            view! {
+                <section class=if sub { "subsec" } else { "grp" }>
+                    <div class=if sub { "ghead sub" } else { "ghead" }>
+                        <button type="button" class="gtoggle" aria-expanded=move || open.with(|o| o.contains(&cat)).to_string()
+                            on:click=move |_| open.update(|o| { if !o.remove(&cat) { o.insert(cat); } })>
+                            <Icon name="chev"/><Icon name=icon/><span>{label}</span><span class="count num">{all.len()}</span>
+                        </button>
+                        {(cat == Category::Outdated && outdated_n > 0).then(regrade)}
+                    </div>
+                    {move || open.with(|o| o.contains(&cat)).then(|| {
+                        let left = all.len().saturating_sub(limit(Some(cat)));
+                        view! {
+                            <div class="gbody">
+                                {all.iter().take(limit(Some(cat))).cloned().map(|r| view! { <Row r=r ctx=ctx/> }).collect_view()}
+                                {(left > 0).then(|| more(Some(cat), left))}
+                            </div>
+                        }
+                    })}
+                </section>
+            }
+        })
+        }
+    };
+
+    let selected_row = move || {
+        ctx.selected
+            .get()
+            .and_then(|id| rows.with_value(|r| r.iter().find(|r| r.user == id).cloned()))
+    };
+    let only_said = move || {
+        v.with(|v| {
+            [
+                (v.only_late, "late"),
+                (v.only_activated, "activated"),
+                (v.only_sent, "sent for them"),
+            ]
+            .into_iter()
+            .filter_map(|(on, s)| on.then_some(s))
+            .collect::<Vec<_>>()
+        })
+    };
+    view! {
+        <div class="tri-top" on:click=move |_| menu.set(None)>
+            <div class="stack g-2">
+                <span class="strong num">{format!("{} of {} submitted · average ", page.submitted, page.students)}{avg}{move || format!(" ({})", STAGES[v.with(|v| v.stage)].to_lowercase())}</span>
+                <span class="small muted">{format!("★ Students currently see the “{}” score.", STAGES[star])}</span>
+            </div>
+            {chart}
+        </div>
+        <div class="toolbar rtools">
+            <div class="search">
+                <Icon name="search"/>
+                <input class="input" type="search" placeholder="Search name or email" aria-label="Search students"
+                    prop:value=move || v.with(|v| v.search.clone())
+                    on:input=move |e| v.update(|v| v.search = event_target_value(&e))/>
+            </div>
+            <button type="button" class="btn btn-sm btn-ghost icon-btn"
+                data-tip=move || if flat.get() { "One list · click to group by what needs a look" } else { "Grouped · click for one list of everyone" }
+                aria-label=move || if flat.get() { "Switch to grouped" } else { "Switch to one list" }
+                on:click=move |_| flat.update(|f| *f = !*f)>
+                {move || if flat.get() { view! { <Icon name="rows"/> } } else { view! { <Icon name="layers"/> } }}
+            </button>
+            <div class="pop-wrap">
+                <button type="button" class="btn btn-sm btn-ghost icon-btn" class:is-on=move || v.with(|v| v.sort != SortBy::Name || v.reverse)
+                    data-tip=move || v.with(|v| { let (a, b) = v.sort.orders(); format!("Sort: {}, {}", v.sort.label().to_lowercase(), if v.reverse { b } else { a }) })
+                    aria-label="Sort" aria-haspopup="true" aria-expanded=move || (menu.get() == Some(Menu::Sort)).to_string() on:click=move |_| toggle(Menu::Sort)>
+                    <Icon name="sort"/>
+                </button>
+                {move || (menu.get() == Some(Menu::Sort)).then(|| view! {
+                    <div class="menu pop-menu sp-menu" role="menu">
+                        <span class="xs faint pad2">{move || if flat.get() { "Sort the list by" } else { "Sort every category by" }}</span>
+                        {SortBy::ALL.iter().map(|&s| view! {
+                            <button type="button" class="menu-item" class:is-active=move || v.with(|v| v.sort == s) role="menuitemradio"
+                                aria-checked=move || v.with(|v| v.sort == s).to_string()
+                                on:click=move |_| { v.update(|v| { if v.sort != s { v.reverse = false; } v.sort = s; }); menu.set(None); }>
+                                <span class="stack"><span class="strong5">{s.label()}</span><span class="xs faint">{s.orders().0}</span></span>
+                                {move || v.with(|v| v.sort == s).then(|| view! { <Icon name="check"/> })}
+                            </button>
+                        }).collect_view()}
+                        <div class="menu-sep"></div>
+                        <button type="button" class="menu-item" on:click=move |_| { v.update(|v| v.reverse = !v.reverse); menu.set(None); }>
+                            <span>{move || v.with(|v| { let (a, b) = v.sort.orders(); format!("Reverse: {}", if v.reverse { a } else { b }) })}</span>
+                        </button>
+                    </div>
+                })}
+            </div>
+            <div class="pop-wrap">
+                <button type="button" class="btn btn-sm btn-ghost icon-btn" class:is-on=move || v.with(|v| v.stage != 3)
+                    data-tip=move || format!("Score shown: {}", STAGES[v.with(|v| v.stage)].to_lowercase())
+                    aria-label="Score shown" aria-haspopup="true" aria-expanded=move || (menu.get() == Some(Menu::Score)).to_string() on:click=move |_| toggle(Menu::Score)>
+                    <Icon name="gauge"/>
+                </button>
+                {move || (menu.get() == Some(Menu::Score)).then(|| view! {
+                    <div class="menu pop-menu sp-menu" role="menu">
+                        <span class="xs faint pad2">"The score the bars, sort and chart use"</span>
+                        {(0..4).map(|i| view! {
+                            <button type="button" class="menu-item" class:is-active=move || v.with(|v| v.stage == i) role="menuitemradio"
+                                aria-checked=move || v.with(|v| v.stage == i).to_string()
+                                on:click=move |_| { v.update(|v| v.stage = i); menu.set(None); }>
+                                <span class="stack"><span class="strong5">{STAGES[i]}</span>{(i == star).then(|| view! { <span class="xs faint">"★ what students see now"</span> })}</span>
+                                {move || v.with(|v| v.stage == i).then(|| view! { <Icon name="check"/> })}
+                            </button>
+                        }).collect_view()}
+                    </div>
+                })}
+            </div>
+            <div class="pop-wrap">
+                <button type="button" class="btn btn-sm btn-ghost icon-btn" class:is-on=move || !only_said().is_empty()
+                    data-tip=move || { let o = only_said(); if o.is_empty() { "Filter".to_owned() } else { format!("Filtered: only {}", o.join(", ")) } }
+                    aria-label="Filter" aria-haspopup="true" aria-expanded=move || (menu.get() == Some(Menu::Filter)).to_string() on:click=move |_| toggle(Menu::Filter)>
+                    <Icon name="filter"/>
+                    {move || { let n = only_said().len(); (n > 0).then(|| view! { <span class="dot">{n}</span> }) }}
+                </button>
+                {move || (menu.get() == Some(Menu::Filter)).then(|| view! {
+                    <div class="menu pop-menu" role="group" aria-label="Only show">
+                        <span class="xs faint">"Only show"</span>
+                        <label class="check small"><input type="checkbox" prop:checked=move || v.with(|v| v.only_late) on:change=move |e| v.update(|v| v.only_late = event_target_checked(&e))/><span>"Late submissions"</span></label>
+                        <label class="check small"><input type="checkbox" prop:checked=move || v.with(|v| v.only_activated) on:change=move |e| v.update(|v| v.only_activated = event_target_checked(&e))/><span>"Activated by staff"</span></label>
+                        <label class="check small"><input type="checkbox" prop:checked=move || v.with(|v| v.only_sent) on:change=move |e| v.update(|v| v.only_sent = event_target_checked(&e))/><span>"Sent for them by staff"</span></label>
+                    </div>
+                })}
+            </div>
+            <div class="pop-wrap">
+                <button type="button" class="btn btn-sm btn-ghost icon-btn" class:is-on=move || dropped.get() || staff.get()
+                    data-tip=move || who_said(dropped.get(), staff.get())
+                    aria-label="Who’s shown" aria-haspopup="true" aria-expanded=move || (menu.get() == Some(Menu::Who)).to_string() on:click=move |_| toggle(Menu::Who)>
+                    {move || if dropped.get() || staff.get() { view! { <Icon name="eye"/> } } else { view! { <Icon name="eyeoff"/> } }}
+                </button>
+                {move || (menu.get() == Some(Menu::Who)).then(|| view! {
+                    <div class="menu pop-menu" role="group" aria-label="Also show">
+                        <span class="xs faint">"Also show"</span>
+                        <label class="check small"><input type="checkbox" prop:checked=move || dropped.get() on:change=move |e| dropped.set(event_target_checked(&e))/><span>"Dropped students"</span></label>
+                        <label class="check small"><input type="checkbox" prop:checked=move || staff.get() on:change=move |e| staff.set(event_target_checked(&e))/><span>"Staff submissions"</span></label>
+                    </div>
+                })}
+            </div>
+            <button type="button" class="btn btn-sm btn-ghost icon-btn" data-tip="Export CSV" aria-label="Export CSV" on:click=move |_| { menu.set(None); popup.set(Some(Popup::Export)); }><Icon name="table"/></button>
+            <button type="button" class="btn btn-sm btn-ghost icon-btn" data-tip="Download all submissions" aria-label="Download all submissions" on:click=move |_| { menu.set(None); popup.set(Some(Popup::DownloadAll)); }><Icon name="download"/></button>
+        </div>
+        {move || {
+            let searching = v.with(|v| !v.search.trim().is_empty());
+            let o = only_said();
+            (searching || !o.is_empty()).then(|| view! {
+                <p class="small muted" style="margin: -4px 0 10px">
+                    {move || format!("{} match", arranged.with(Vec::len))}
+                    {searching.then_some(" (words in any order; one typo allowed from 4 letters)")}
+                    {(!o.is_empty()).then(|| view! {
+                        {format!(", only {} ", o.join(", "))}
+                        <button type="button" class="btn-link small" on:click=move |_| v.update(|v| { v.only_late = false; v.only_activated = false; v.only_sent = false; })>"clear"</button>
+                    })}
+                </p>
+            })
+        }}
+        <div class="tri" on:click=move |_| menu.set(None)>
+            <div class="tri-list">
+                {move || if flat.get() {
+                    view! {
+                        <div class="flat-h"><span class="small muted num">{move || format!("{} students", arranged.with(Vec::len))}</span></div>
+                        {move || {
+                            let all = arranged.get();
+                            let left = all.len().saturating_sub(limit(None));
+                            view! {
+                                {all.into_iter().take(limit(None)).map(|r| view! { <Row r=r ctx=ctx/> }).collect_view()}
+                                {(left > 0).then(|| more(None, left))}
+                            }
+                        }}
+                    }.into_any()
+                } else {
+                    let look = move || arranged.with(|a| a.iter().filter(|r| Category::of(r).needs_a_look()).count());
+                    view! {
+                        {move || arranged.with(Vec::is_empty).then(|| view! { <p class="small muted pad">"No students match."</p> })}
+                        {move || (look() > 0).then(|| view! {
+                            <section class="grp">
+                                <div class="ghead look">
+                                    <button type="button" class="gtoggle" aria-expanded=move || look_open.get().to_string() on:click=move |_| look_open.update(|o| *o = !*o)>
+                                        <Icon name="chev"/><Icon name="alert"/><span>"Needs a look"</span>
+                                        <span class="count num">{look}</span>
+                                    </button>
+                                </div>
+                                {move || look_open.get().then(|| view! {
+                                    {list(Category::Failed, "Couldn’t be graded", "x", true)}
+                                    {list(Category::Outdated, "Outdated", "history", true)}
+                                    {list(Category::Grading, "Being graded", "clock", true)}
+                                })}
+                            </section>
+                        })}
+                        {list(Category::Graded, "Graded", "check", false)}
+                        {list(Category::NotSubmitted, "Not submitted", "inbox", false)}
+                    }.into_any()
+                }}
+            </div>
+            {move || (!ctx.narrow.get()).then(|| view! {
+                <aside class="tri-peek card">
+                    {move || match selected_row() {
+                        Some(r) => view! { <Peek row=r ctx=ctx/> }.into_any(),
+                        None => view! { <div class="card-pad small muted">"Pick a student to see more."</div> }.into_any(),
+                    }}
+                </aside>
+            })}
+        </div>
+        {move || popup.get().map(|p| view! {
+            <Popups which=p base=ctx.base.get_value() page=stored.get_value() dropped=dropped.get_untracked() staff=staff.get_untracked()
+                close=move || popup.set(None) done=refresh/>
+        })}
+    }
+}
+
+/// The eye's hover box.
+pub fn who_said(dropped: bool, staff: bool) -> String {
+    match (dropped, staff) {
+        (false, false) => "Showing active students only".to_owned(),
+        (true, false) => "Also showing dropped students".to_owned(),
+        (false, true) => "Also showing staff submissions".to_owned(),
+        (true, true) => "Also showing dropped students and staff submissions".to_owned(),
+    }
+}
+
+/// One student's row, with the peek under it on narrow screens.
+#[component]
+fn Row(r: ResultRow, ctx: Ctx) -> impl IntoView {
+    let id = r.user;
+    let cat = Category::of(&r);
+    let flat = ctx.flat.get_untracked();
+    let peek = r.clone();
+    let row = r.clone();
+    let sc = move || score(&r, ctx.view.with(|v| v.stage));
+    view! {
+        <button type="button" class="titem" class:on=move || ctx.selected.get() == Some(id)
+            aria-expanded=move || (ctx.selected.get() == Some(id)).to_string()
+            on:click=move |_| ctx.selected.update(|s| *s = if *s == Some(id) { None } else { Some(id) })>
+            <span class="stack tname">
+                <span class="row g-2 nw"><span class="strong5 ell">{display_name(&row).to_owned()}</span>{kind_chip(&row)}{marks(&row)}</span>
+                {(!row.name.trim().is_empty()).then(|| view! { <span class="xs faint ell">{row.email.clone()}</span> })}
+            </span>
+            <span class="tbadges">{badges(&row, cat, flat)}</span>
+            {move || match sc() {
+                Some((s, t)) => view! {
+                    <span class="pbar"><span style=format!("width: {}%", if t > 0.0 { s / t * 100.0 } else { 0.0 })></span></span>
+                    <span class="num tscore"><span class="strong">{num(s)}</span><span class="faint">{format!("/{}", num(t))}</span></span>
+                }.into_any(),
+                None if row.submission.is_some() => view! { <span class="pbar none"></span><span class="num tscore faint">"—"</span> }.into_any(),
+                None => view! { <span></span><span></span> }.into_any(),
+            }}
+        </button>
+        {move || (ctx.narrow.get() && ctx.selected.get() == Some(id)).then(|| {
+            let p = peek.clone();
+            view! { <div class="inpeek"><Peek row=p ctx=ctx/></div> }
+        })}
+    }
+}
+
+/// A score without a needless `.0`.
+pub fn num(x: f64) -> String {
+    if x.fract() == 0.0 {
+        format!("{x:.0}")
+    } else {
+        format!("{}", (x * 100.0).round() / 100.0)
+    }
+}
+
+pub fn kind_chip(r: &ResultRow) -> Option<AnyView> {
+    match r.role.as_deref() {
+        Some("student") if r.dropped => {
+            Some(view! { <span class="chip">"dropped"</span> }.into_any())
+        }
+        Some("student") => None,
+        _ => Some(view! { <span class="chip chip-staff">"staff"</span> }.into_any()),
+    }
+}
+
+fn marks(r: &ResultRow) -> AnyView {
+    view! {
+        {r.activated_by.clone().map(|by| view! { <span class="acc" data-tip=format!("Activated by {by}")><Icon name="usercheck" small=true/></span> })}
+        {r.submitted_by.clone().map(|by| view! { <span class="faint" data-tip=format!("Sent for them by {by}")><Icon name="send" small=true/></span> })}
+    }
+    .into_any()
+}
+
+/// The late, outdated and status badges; "Not submitted" only where no
+/// category says it.
+pub fn badges(r: &ResultRow, cat: Category, flat: bool) -> AnyView {
+    let late = r
+        .late
+        .clone()
+        .filter(|_| r.late_minutes.is_some_and(|m| m > 0))
+        .map(|l| view! { <span class="badge b-warn"><Icon name="late" small=true/>{format!("late {l}")}</span> });
+    let outdated = (cat == Category::Outdated).then(|| view! {
+        <span class="badge b-warn b-outline" data-tip="Graded on another build than the current one; it still counts until regraded.">
+            <Icon name="history" small=true/>{format!("outdated · build {}", r.build.unwrap_or_default())}
+        </span>
+    });
+    let status = match cat {
+        Category::Failed => Some(view! { <span class="badge b-fail"><Icon name="x" small=true/>"Couldn’t be graded"</span> }.into_any()),
+        Category::Grading if r.regrading => Some(view! { <span class="badge b-info"><Icon name="refresh" small=true/>"Regrading"</span> }.into_any()),
+        Category::Grading => Some(view! { <span class="badge b-info"><Icon name="clock" small=true/>"Being graded"</span> }.into_any()),
+        Category::NotSubmitted if flat => Some(view! { <span class="badge b-outline"><Icon name="inbox" small=true/>"Not submitted"</span> }.into_any()),
+        _ => None,
+    };
+    view! { {late}{outdated}{status} }.into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::staff::table::tests::row;
+
+    #[test]
+    fn the_query_names_only_what_is_asked() {
+        assert_eq!(who_query(false, false, false), "");
+        assert_eq!(who_query(true, false, false), "?dropped=true");
+        assert_eq!(
+            who_query(true, true, true),
+            "?dropped=true&staff=true&tests=true"
+        );
+    }
+
+    #[test]
+    fn a_card_opens_just_its_category() {
+        assert_eq!(opened(Some("outdated")), [Category::Outdated].into());
+        assert_eq!(opened(None).len(), 5);
+    }
+
+    #[test]
+    fn the_average_counts_graded_rows_at_the_stage() {
+        let mut b = row("B", "b@x");
+        b.stages.as_mut().unwrap()[3].score = 51.0;
+        let mut c = row("C", "c@x");
+        c.submission = None;
+        let rows = [row("A", "a@x"), b, c];
+        assert_eq!(average(&rows, 3), Some((45.5, 60.0)));
+        assert_eq!(average(&rows, 0), Some((10.0, 60.0)));
+        assert_eq!(average(&[], 3), None);
+        assert_eq!(num(7.0), "7");
+        assert_eq!(num(7.25), "7.25");
+    }
+}
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod browser {
+    use leptos_router::components::Router;
+    use pedagog_core::api::RunState;
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_test::*;
+
+    use super::*;
+    use crate::staff::table::tests::row;
+    use crate::testing::{all, mount, settle, text};
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    fn class() -> ResultsPage {
+        let person = |user: i64, name: &str, email: &str, top: f64| {
+            let mut r = row(name, email);
+            r.user = user;
+            r.submission = Some(user);
+            r.stages.as_mut().unwrap()[3].score = top;
+            r
+        };
+        let farah = person(1, "Acosta, Farah", "f.acosta@ufl.edu", 50.0);
+        let mut linh = person(2, "Kowalski, Linh", "l.kowalski@ufl.edu", 20.0);
+        linh.late = Some("3 hours".into());
+        linh.late_minutes = Some(180);
+        let mut old = person(3, "Okafor, Ade", "a.okafor@ufl.edu", 30.0);
+        old.outdated = true;
+        let mut failed = person(4, "Brandt, Mia", "m.brandt@ufl.edu", 0.0);
+        failed.status = Some(RunState::Error);
+        failed.stages = None;
+        let mut busy = person(5, "Chen, Wei", "w.chen@ufl.edu", 0.0);
+        busy.status = Some(RunState::Grading);
+        busy.stages = None;
+        let mut none = person(6, "Diaz, Sol", "s.diaz@ufl.edu", 0.0);
+        none.submission = None;
+        none.status = None;
+        none.stages = None;
+        ResultsPage {
+            rows: vec![farah, linh, old, failed, busy, none],
+            submitted: 5,
+            students: 6,
+            student_stage: Stage::AfterDeadline,
+            current_build: Some(15),
+            outdated: 1,
+        }
+    }
+
+    fn table() -> (web_sys::HtmlElement, RwSignal<bool>) {
+        let dropped = RwSignal::new(false);
+        let page = mount(move || {
+            view! {
+                <Router>
+                    <Table page=class() course="c".into() base="/courses/c/assignments/a".into()
+                        dropped=dropped staff=RwSignal::new(false) only=None refresh=|| ()/>
+                </Router>
+            }
+        });
+        (page, dropped)
+    }
+
+    fn click(root: &web_sys::HtmlElement, css: &str) {
+        root.query_selector(css)
+            .unwrap()
+            .unwrap_or_else(|| panic!("no {css}"))
+            .unchecked_into::<web_sys::HtmlElement>()
+            .click();
+    }
+
+    fn names(root: &web_sys::HtmlElement) -> Vec<String> {
+        all(root, ".titem .tname .strong5")
+            .iter()
+            .filter_map(|e| e.text_content())
+            .collect()
+    }
+
+    fn search(root: &web_sys::HtmlElement, typed: &str) {
+        let input: web_sys::HtmlInputElement = root
+            .query_selector("input[type=search]")
+            .unwrap()
+            .unwrap()
+            .unchecked_into();
+        input.set_value(typed);
+        input
+            .dispatch_event(&web_sys::Event::new("input").unwrap())
+            .unwrap();
+    }
+
+    #[wasm_bindgen_test]
+    async fn rows_are_grouped_by_what_needs_a_look() {
+        let (page, _) = table();
+        settle(10).await;
+        let heads: Vec<String> = all(&page, ".gtoggle")
+            .iter()
+            .filter_map(|e| e.text_content())
+            .collect();
+        assert_eq!(
+            heads,
+            [
+                "Needs a look3",
+                "Couldn’t be graded1",
+                "Outdated1",
+                "Being graded1",
+                "Graded2",
+                "Not submitted1"
+            ]
+        );
+        assert_eq!(all(&page, ".ghead .mini").len(), 1, "regrade the outdated");
+        assert!(text(&page, ".tri-top").contains("5 of 6 submitted · average 35 / 60"));
+        click(&page, "button[aria-label='Switch to one list']");
+        settle(10).await;
+        assert_eq!(all(&page, ".titem").len(), 6);
+        assert_eq!(text(&page, ".flat-h"), "6 students");
+    }
+
+    #[wasm_bindgen_test]
+    async fn empty_groups_are_not_shown() {
+        let (page, _) = table();
+        click(&page, "button[aria-label=Filter]");
+        settle(10).await;
+        click(&page, ".pop-menu input[type=checkbox]");
+        settle(10).await;
+        let heads: Vec<String> = all(&page, ".gtoggle")
+            .iter()
+            .filter_map(|e| e.text_content())
+            .collect();
+        assert_eq!(heads, ["Graded1"], "only the late student's group");
+        search(&page, "nobody here");
+        settle(10).await;
+        assert!(all(&page, ".gtoggle").is_empty());
+        assert_eq!(text(&page, ".tri-list"), "No students match.");
+    }
+
+    #[wasm_bindgen_test]
+    async fn sort_score_and_filters_change_the_list() {
+        let (page, _) = table();
+        click(&page, "button[aria-label='Switch to one list']");
+        settle(10).await;
+        assert_eq!(names(&page)[0], "Acosta, Farah", "by name");
+        click(&page, "button[aria-label=Sort]");
+        settle(10).await;
+        click(&page, ".sp-menu .menu-item:nth-of-type(3)");
+        settle(10).await;
+        assert_eq!(
+            &names(&page)[..3],
+            ["Acosta, Farah", "Okafor, Ade", "Kowalski, Linh"],
+            "highest first"
+        );
+        assert_eq!(text(&page, ".titem .tscore"), "50/60");
+
+        click(&page, "button[aria-label='Score shown']");
+        settle(10).await;
+        click(&page, ".sp-menu .menu-item:nth-of-type(1)");
+        settle(10).await;
+        assert_eq!(text(&page, ".titem .tscore"), "10/60", "visible now");
+
+        click(&page, "button[aria-label=Filter]");
+        settle(10).await;
+        click(&page, ".pop-menu input[type=checkbox]");
+        settle(10).await;
+        assert_eq!(names(&page), ["Kowalski, Linh"], "only late");
+        assert_eq!(text(&page, "button[aria-label=Filter] .dot"), "1");
+    }
+
+    #[wasm_bindgen_test]
+    async fn search_forgives_order_and_a_typo() {
+        let (page, _) = table();
+        click(&page, "button[aria-label='Switch to one list']");
+        for typed in ["acosta farah", "acsota"] {
+            search(&page, typed);
+            settle(10).await;
+            assert_eq!(names(&page), ["Acosta, Farah"], "{typed}");
+        }
+    }
+
+    #[wasm_bindgen_test]
+    async fn the_eye_asks_for_dropped_students() {
+        let (page, dropped) = table();
+        let eye = || {
+            page.query_selector("button[aria-label='Who’s shown']")
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(
+            eye().get_attribute("data-tip").unwrap(),
+            "Showing active students only"
+        );
+        click(&page, "button[aria-label='Who’s shown']");
+        settle(10).await;
+        click(&page, ".pop-menu input[type=checkbox]");
+        settle(10).await;
+        assert!(dropped.get_untracked());
+        assert_eq!(
+            eye().get_attribute("data-tip").unwrap(),
+            "Also showing dropped students"
+        );
+    }
+
+    #[wasm_bindgen_test]
+    async fn narrow_screens_peek_under_the_row() {
+        let ctx = Ctx {
+            selected: RwSignal::new(Some(2)),
+            view: RwSignal::new(View::default()),
+            flat: RwSignal::new(false),
+            star: 1,
+            course: StoredValue::new("c".into()),
+            base: StoredValue::new("/courses/c/assignments/a".into()),
+            narrow: RwSignal::new(true),
+        };
+        let r = class().rows[1].clone();
+        let page = mount(move || view! { <Router><Row r=r ctx=ctx/></Router> });
+        settle(10).await;
+        assert!(text(&page, ".inpeek .card-head").contains("l.kowalski@ufl.edu"));
+        ctx.narrow.set(false);
+        settle(10).await;
+        assert!(
+            all(&page, ".inpeek").is_empty(),
+            "wide screens peek beside the list"
+        );
+    }
+}

@@ -69,6 +69,14 @@ pub fn Overview(course: Signal<String>, slug: Signal<String>) -> impl IntoView {
     }
 }
 
+/// The Results tab, opened on one category when given.
+fn results_link(ui_base: &str, show: Option<&str>) -> String {
+    match show {
+        Some(c) => format!("{ui_base}/results?show={c}"),
+        None => format!("{ui_base}/results"),
+    }
+}
+
 #[component]
 fn Page(
     page: StaffAssignmentPage,
@@ -105,6 +113,7 @@ fn Page(
         </div>
         <nav class="tabs" aria-label="Assignment">
             <A href=ui_base.clone() attr:class="tab" attr:aria-current="page">"Overview"</A>
+            <A href=format!("{ui_base}/results") attr:class="tab">"Results "<span class="count">{a.counts.submitted}</span></A>
         </nav>
         <div class="stack g-5">
             {failed.zip(latest.clone()).map(|(said, b)| view! {
@@ -150,7 +159,16 @@ fn Page(
                         (0, None) => "all graded".to_owned(),
                         (n, None) => format!("{n} couldn’t be graded"),
                     }}</span>
+                    <A href=results_link(&ui_base, (a.counts.not_graded > 0 && a.counts.regrading.is_none()).then_some("failed")) attr:class="small">"See them in Results →"</A>
                 </div>
+                {(a.counts.outdated > 0).then(|| view! {
+                    <div class="card card-pad stack g-1">
+                        <span class="eyebrow">"Outdated results"</span>
+                        <span style="font-size: 20px; font-weight: 600" class="num c-warn">{a.counts.outdated}</span>
+                        <span class="small muted">"graded on another build; they still count until regraded"</span>
+                        <A href=results_link(&ui_base, Some("outdated")) attr:class="small">"See them in Results →"</A>
+                    </div>
+                })}
                 <div class="card card-pad stack g-1">
                     <span class="eyebrow">"Due"</span>
                     <span style="font-size: 20px; font-weight: 600">{due.as_ref().map_or("No deadline".to_owned(), |d| d.day.clone())}</span>
@@ -254,6 +272,18 @@ fn Builds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cards_link_to_a_category() {
+        assert_eq!(
+            results_link("/courses/c/assignments/a", None),
+            "/courses/c/assignments/a/results"
+        );
+        assert_eq!(
+            results_link("/courses/c/assignments/a", Some("outdated")),
+            "/courses/c/assignments/a/results?show=outdated"
+        );
+    }
 
     fn build(build: &str, validation: &str) -> BuildSummary {
         BuildSummary {

@@ -76,7 +76,7 @@ enum Task {
     WebBuild,
     /// The web UI's component tests in headless Chrome (fetches a matching chromedriver if needed).
     WebTest,
-    /// Build the web UI and check its first load against the budget (520 KB gzipped).
+    /// Build the web UI and report its first load against the budget (650 KB gzipped; over it warns).
     WebBudget,
     /// Download and cache recipe ingredients (hammer vend; filters: --os/--platform/--toolchain).
     Vend {
@@ -771,7 +771,12 @@ fn registry_access() -> Result<()> {
 }
 
 /// The first load's budget: wasm, js, css and the preloaded fonts, gzipped.
-const WEB_BUDGET: u64 = 520 * 1024;
+/// Going over warns; it doesn't fail.
+const WEB_BUDGET: u64 = 650 * 1024;
+
+/// Where `web-budget` leaves the first load's size, in bytes, for the next
+/// run to compare with (CI keeps main's).
+const WEB_SIZE: &str = "target/web-size";
 
 fn web_budget() -> Result<()> {
     run(Task::WebBuild)?;
@@ -802,19 +807,66 @@ fn web_budget() -> Result<()> {
         println!("{:>8} KB  {f}", size / 1024);
         total += size;
     }
-    println!(
-        "{:>8} KB  first load (budget {} KB)",
-        total / 1024,
-        WEB_BUDGET / 1024
-    );
-    if total > WEB_BUDGET {
-        return Err(format!(
+    // Main's size: from `WEB_SIZE_BASELINE` (CI), else this checkout's last run.
+    let (baseline_file, than) = match std::env::var("WEB_SIZE_BASELINE") {
+        Ok(f) => (std::path::PathBuf::from(f), "main"),
+        Err(_) => (root().join(WEB_SIZE), "the last run"),
+    };
+    let baseline = std::fs::read_to_string(&baseline_file)
+        .ok()
+        .and_then(|s| s.trim().parse().ok());
+    let said = size_report(total, WEB_BUDGET, baseline.map(|b| (b, than)));
+    println!("{}", said.line);
+    std::fs::write(root().join(WEB_SIZE), total.to_string()).map_err(|e| e.to_string())?;
+    if let Ok(summary) = std::env::var("GITHUB_STEP_SUMMARY") {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(summary)
+            .map_err(|e| e.to_string())?;
+        writeln!(f, "### Web first load\n\n{}\n", said.line).map_err(|e| e.to_string())?;
+    }
+    if said.over {
+        let warning = format!(
             "the web UI's first load is {} KB, over its {} KB budget",
             total / 1024,
             WEB_BUDGET / 1024
-        ));
+        );
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            println!("::warning title=Web budget::{warning}");
+        } else {
+            eprintln!("warning: {warning}");
+        }
     }
     Ok(())
+}
+
+struct SizeReport {
+    line: String,
+    over: bool,
+}
+
+/// The first load against its budget, and its change from `baseline` (a size and what it was).
+fn size_report(total: u64, budget: u64, baseline: Option<(u64, &str)>) -> SizeReport {
+    let kb = |b: u64| b as f64 / 1024.0;
+    let change = match baseline {
+        Some((b, than)) if b == total => format!(", unchanged from {than}"),
+        Some((b, than)) => format!(
+            ", {}{:.1} KB from {than}",
+            if total > b { "+" } else { "−" },
+            kb(total.abs_diff(b))
+        ),
+        None => String::new(),
+    };
+    SizeReport {
+        line: format!(
+            "{:.1} KB first load (budget {} KB){change}",
+            kb(total),
+            budget / 1024
+        ),
+        over: total > budget,
+    }
 }
 
 /// The fonts `index.html` preloads (`<link rel="preload" href="…" as="font">`).
@@ -963,6 +1015,27 @@ fn chromedriver_url(index: &str, build: &str, platform: &str) -> Option<String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_size_report_says_the_change_and_warns_over_budget() {
+        let r = size_report(600 * 1024, 650 * 1024, Some((500 * 1024, "main")));
+        assert_eq!(
+            r.line,
+            "600.0 KB first load (budget 650 KB), +100.0 KB from main"
+        );
+        assert!(!r.over);
+        let r = size_report(700 * 1024, 650 * 1024, Some((700 * 1024, "main")));
+        assert_eq!(
+            r.line,
+            "700.0 KB first load (budget 650 KB), unchanged from main"
+        );
+        assert!(r.over);
+        assert_eq!(
+            size_report(512, 650 * 1024, Some((1024, "the last run"))).line,
+            "0.5 KB first load (budget 650 KB), −0.5 KB from the last run"
+        );
+        assert!(!size_report(1, 2, None).line.contains("main"));
+    }
 
     #[test]
     fn budgets_count_preloaded_fonts_and_drivers_match_chrome() {

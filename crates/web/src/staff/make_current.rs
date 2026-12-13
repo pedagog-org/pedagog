@@ -83,12 +83,6 @@ pub fn RegradeChoice(
     tell: RwSignal<Tell>,
     #[prop(into)] hint: String,
 ) -> impl IntoView {
-    let seg = move |value: Tell, label: &'static str| {
-        view! {
-            <button type="button" aria-pressed=move || (tell.get() == value).to_string()
-                on:click=move |_| tell.set(value)>{label}</button>
-        }
-    };
     view! {
         <div class="stack g-3">
             <label class="check">
@@ -98,13 +92,27 @@ pub fn RegradeChoice(
             {move || regrade.get().then(|| view! {
                 <div class="stack g-2" style="margin-left: 26px">
                     <span class="label" id="tell-l">"Tell students"</span>
-                    <div class="seg" role="group" aria-labelledby="tell-l">
-                        {seg(Tell::Never, "Never")}
-                        {seg(Tell::Changed, "If their results changed")}
-                        {seg(Tell::Always, "Always")}
-                    </div>
+                    <TellChoice tell=tell/>
                 </div>
             })}
+        </div>
+    }
+}
+
+/// Whom to tell about a regrade, labelled by an element with id `tell-l`.
+#[component]
+pub fn TellChoice(tell: RwSignal<Tell>) -> impl IntoView {
+    let seg = move |value: Tell, label: &'static str| {
+        view! {
+            <button type="button" aria-pressed=move || (tell.get() == value).to_string()
+                on:click=move |_| tell.set(value)>{label}</button>
+        }
+    };
+    view! {
+        <div class="seg" role="group" aria-labelledby="tell-l">
+            {seg(Tell::Never, "Never")}
+            {seg(Tell::Changed, "If their results changed")}
+            {seg(Tell::Always, "Always")}
         </div>
     }
 }
