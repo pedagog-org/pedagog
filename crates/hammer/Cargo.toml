@@ -24,3 +24,5 @@ serde_yaml = { workspace = true }
 sha2 = { workspace = true }
 tar = { workspace = true }
 walkdir = { workspace = true }
+# `download --extract` unpacks submissions' zips.
+zip = { workspace = true }

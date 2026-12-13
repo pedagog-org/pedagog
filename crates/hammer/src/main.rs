@@ -1,6 +1,7 @@
 mod account;
 mod cli;
 mod course;
+mod download;
 mod manage;
 mod submit;
 mod upload;
@@ -52,6 +53,7 @@ fn main() -> Result<()> {
         Command::Results(cmd) => run_results(cmd),
         Command::Regrade(args) => run_regrade(args),
         Command::Retime(args) => run_retime(args),
+        Command::Download(args) => run_download(args),
     }
 }
 
@@ -368,6 +370,60 @@ fn run_dates(cmd: DatesCmd) -> Result<()> {
     print_lines(lines)
 }
 
+fn run_download(args: cli::DownloadArgs) -> Result<()> {
+    let (api, a) = assignment_path(args.course.clone(), &args.assignment)?;
+    let dir = expand_tilde(args.out.clone().unwrap_or_else(|| PathBuf::from(".")));
+    let (name, bytes) = if args.all {
+        let q = manage::query(&[
+            ("dropped", args.dropped.then(|| "true".to_owned())),
+            ("staff", args.staff.then(|| "true".to_owned())),
+        ]);
+        api.download(&format!("{a}/download{q}"))
+            .map_err(|e| miette!("{e}"))?
+    } else {
+        let id = match (args.submission, &args.for_) {
+            (Some(id), _) => id,
+            (None, Some(who)) => {
+                let v = api
+                    .get(&format!("{a}/results/{}", segment(who)))
+                    .map_err(|e| miette!("{e}"))?;
+                if v.get("matches").is_some() {
+                    return Err(miette!(
+                        "more than one member matches; give their full email"
+                    ));
+                }
+                v["submission"]
+                    .as_i64()
+                    .ok_or_else(|| miette!("they have no submission yet"))?
+            }
+            (None, None) => api
+                .get(&format!("{a}/my-results"))
+                .map_err(|e| miette!("{e}"))?["submission"]
+                .as_i64()
+                .ok_or_else(|| miette!("you have no submission yet"))?,
+        };
+        let (_, c) = course_here(args.course)?;
+        api.download(&format!("/courses/{c}/submissions/{id}/download"))
+            .map_err(|e| miette!("{e}"))?
+    };
+    if args.extract {
+        let folder = dir.join(name.trim_end_matches(".zip"));
+        let got = download::extract(&bytes, &folder).map_err(|e| miette!("{e}"))?;
+        let what = if args.all {
+            format!("{} submissions", got.folders)
+        } else {
+            format!("{} files", got.files)
+        };
+        return print_lines(vec![format!("unpacked {what} into {}/", folder.display())]);
+    }
+    let path = download::save(&dir, &name, &bytes).map_err(|e| miette!("{e}"))?;
+    print_lines(vec![format!(
+        "saved {} ({})",
+        path.display(),
+        download::size(bytes.len())
+    )])
+}
+
 fn run_regrade(args: cli::RegradeArgs) -> Result<()> {
     let (api, a) = assignment_path(args.course.clone(), &args.assignment)?;
     let tell = args.tell.to_string();
@@ -493,6 +549,46 @@ fn run_results(cmd: ResultsCmd) -> Result<()> {
                         .map_err(|e| miette!("{e}"))?,
                 ),
             }
+        }
+        ResultsCmd::Export {
+            assignment,
+            course,
+            dropped,
+            staff,
+            tests,
+            out,
+        } => {
+            let (api, a) = assignment_path(course, &assignment)?;
+            let q = manage::query(&[
+                ("dropped", dropped.then(|| "true".to_owned())),
+                ("staff", staff.then(|| "true".to_owned())),
+                ("tests", tests.then(|| "true".to_owned())),
+            ]);
+            let (name, bytes) = api
+                .download(&format!("{a}/export.csv{q}"))
+                .map_err(|e| miette!("{e}"))?;
+            if out.as_deref() == Some("-") {
+                use std::io::Write;
+                std::io::stdout()
+                    .write_all(&bytes)
+                    .map_err(|e| miette!("{e}"))?;
+                return Ok(());
+            }
+            let path = match out {
+                Some(file) => {
+                    let file = expand_tilde(PathBuf::from(file));
+                    std::fs::write(&file, &bytes)
+                        .map_err(|e| miette!("cannot write {}: {e}", file.display()))?;
+                    file
+                }
+                None => {
+                    download::save(Path::new("."), &name, &bytes).map_err(|e| miette!("{e}"))?
+                }
+            };
+            vec![manage::exported(
+                &path.display().to_string(),
+                &String::from_utf8_lossy(&bytes),
+            )]
         }
         ResultsCmd::History {
             assignment,

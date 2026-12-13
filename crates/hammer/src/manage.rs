@@ -56,6 +56,34 @@ impl Api {
         self.send(self.client.get(self.url(path)))
     }
 
+    /// A file the api sends: its name (from Content-Disposition) and bytes.
+    /// Waits up to an hour, for a class's zip.
+    pub fn download(&self, path: &str) -> Result<(String, Vec<u8>), String> {
+        let reply = self
+            .client
+            .get(self.url(path))
+            .timeout(Duration::from_secs(3600))
+            .bearer_auth(&self.token)
+            .send()
+            .map_err(|e| format!("cannot reach the api at {}: {e}", self.base))?;
+        let status = reply.status();
+        if !status.is_success() {
+            let text = reply.text().unwrap_or_default();
+            return Err(serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| v["error"].as_str().map(str::to_owned))
+                .unwrap_or_else(|| format!("the api answered {status}")));
+        }
+        let name = reply
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(file_name)
+            .unwrap_or_else(|| "download".to_owned());
+        let bytes = reply.bytes().map_err(|e| e.to_string())?.to_vec();
+        Ok((name, bytes))
+    }
+
     pub fn post(&self, path: &str, body: &serde_json::Value) -> Result<serde_json::Value, String> {
         self.send(
             self.client
@@ -103,6 +131,17 @@ impl Api {
 }
 
 /// `?k=v&...` for the pairs whose value is set, percent-encoded.
+/// The file name in `attachment; filename="x.zip"`, without any path.
+fn file_name(disposition: &str) -> Option<String> {
+    let name = disposition
+        .split("filename=")
+        .nth(1)?
+        .trim()
+        .trim_matches('"');
+    let name = name.rsplit(['/', '\\']).next()?;
+    (!name.is_empty() && name != "." && name != "..").then(|| name.to_owned())
+}
+
 pub fn query(pairs: &[(&str, Option<String>)]) -> String {
     let set: Vec<String> = pairs
         .iter()
@@ -598,6 +637,21 @@ pub fn results_list(v: &serde_json::Value) -> Vec<String> {
         ));
     }
     lines
+}
+
+/// `results export`: where it went, how many rows, how many with empty scores.
+pub fn exported(path: &str, csv: &str) -> String {
+    let rows: Vec<&str> = csv.lines().skip(1).filter(|l| !l.is_empty()).collect();
+    let grading = rows
+        .iter()
+        .filter(|l| l.split(',').nth(3) == Some("grading"))
+        .count();
+    let empty = if grading > 0 {
+        format!("; {grading} being graded have empty scores")
+    } else {
+        String::new()
+    };
+    format!("saved {path} ({} rows{empty})", rows.len())
 }
 
 /// `submissions activate`.
@@ -1394,6 +1448,25 @@ mod tests {
         part_lines(&deepest, 1, "  ", &[], &mut staff);
         assert_eq!(staff[0], "    Part B  1/2");
         assert!(staff[4].starts_with("          [Part B › "), "{}", staff[4]);
+    }
+
+    #[test]
+    fn exports_and_downloads_say_what_they_saved() {
+        let csv =
+            "email,name,kind,status\na@ufl.edu,A,student,graded\nb@ufl.edu,B,student,grading\n";
+        assert_eq!(
+            exported("linked-list-results-2026-12-12.csv", csv),
+            "saved linked-list-results-2026-12-12.csv (2 rows; 1 being graded have empty scores)"
+        );
+        assert_eq!(
+            file_name(r#"attachment; filename="linked-list-a-2026-10-20-2352.zip""#).as_deref(),
+            Some("linked-list-a-2026-10-20-2352.zip")
+        );
+        assert_eq!(
+            file_name(r#"attachment; filename="../../x.zip""#).as_deref(),
+            Some("x.zip")
+        );
+        assert_eq!(file_name(r#"attachment; filename="..""#), None);
     }
 
     #[test]
