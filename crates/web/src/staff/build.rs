@@ -64,7 +64,16 @@ pub fn Build() -> impl IntoView {
     });
     let refresh = move || invalidate(&base());
     Effect::new(move || {
-        crate::events::watch(course.get(), slug.get(), move |_| refresh(), refresh);
+        crate::events::watch(
+            course.get(),
+            slug.get(),
+            move |l| {
+                if !l.about_students() {
+                    refresh()
+                }
+            },
+            refresh,
+        );
     });
     let picking = RwSignal::new(None::<Picked>);
     let name = move || match assignment.get() {

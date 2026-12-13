@@ -44,7 +44,17 @@ pub fn Overview(course: Signal<String>, slug: Signal<String>) -> impl IntoView {
     });
     let refresh = move || invalidate(&base());
     Effect::new(move || {
-        crate::events::watch(course.get(), slug.get(), move |_| refresh(), refresh);
+        crate::events::watch(
+            course.get(),
+            slug.get(),
+            // Its cards count students, which run events already cover.
+            move |l| {
+                if !matches!(l, crate::events::Live::Student { .. }) {
+                    refresh()
+                }
+            },
+            refresh,
+        );
     });
     let manages = move || super::manages(&session, &course.get());
     let picking = RwSignal::new(None::<Picked>);

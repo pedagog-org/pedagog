@@ -132,6 +132,11 @@ fn StudentAssignment() -> impl IntoView {
             c,
             a,
             move |live| {
+                // Staff changed their submissions, or results were released.
+                if live.about_students() {
+                    refresh();
+                    return;
+                }
                 let before = tracked.get_untracked().status;
                 tracked.update(|t| t.apply(&live));
                 let now = tracked.get_untracked().status;
