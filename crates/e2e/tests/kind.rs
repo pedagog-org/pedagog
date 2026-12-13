@@ -981,6 +981,49 @@ fn sent_for_earlier_counts(e: &Env) -> Result<String> {
     ))
 }
 
+/// One staff member's change reaches another's open page: the grader's
+/// event stream hears `student` when the instructor activates a submission.
+fn staff_hear_activations(e: &Env) -> Result<String> {
+    use std::io::{BufRead, BufReader};
+    let first = e
+        .good_first
+        .lock()
+        .map_err(|x| x.to_string())?
+        .clone()
+        .ok_or("needs the grading check")?;
+    let session = std::fs::read_to_string(e.ta.dir().join("pedagog/session.json"))
+        .map_err(|x| x.to_string())?;
+    let token: serde_json::Value = serde_json::from_str(&session).map_err(|x| x.to_string())?;
+    let url = format!(
+        "http://localhost:{}/api/courses/{}/assignments/{UPLOAD_ID}/events",
+        pedagog_e2e::API_PORT,
+        e.course
+    );
+    let stream = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|x| x.to_string())?
+        .get(&url)
+        .bearer_auth(token["token"].as_str().unwrap_or_default())
+        .send()
+        .and_then(reqwest::blocking::Response::error_for_status)
+        .map_err(|x| x.to_string())?;
+    let heard = std::thread::spawn(move || {
+        BufReader::new(stream)
+            .lines()
+            .map_while(std::result::Result::ok)
+            .find(|l| l.contains(r#""what":"activated""#))
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    e.prof
+        .says(&["submissions", "activate", &first, "-c", &e.course])?;
+    let line = heard
+        .join()
+        .map_err(|_| "the stream reader stopped".to_owned())?
+        .ok_or("the grader's stream never heard the activation")?;
+    Ok(format!("the grader heard it: {line}"))
+}
+
 /// An identical re-upload without a regrade makes results outdated (they
 /// still count); regrading one student brings theirs back on the current build.
 fn outdated_and_regrade_one(e: &Env) -> Result<String> {
@@ -1757,6 +1800,12 @@ const CHECKS: &[Spec] = &[
         "class_download_and_export",
         class_download_and_export,
         &["submissions_are_graded"],
+        UPLOAD,
+    ),
+    spec(
+        "staff_hear_activations",
+        staff_hear_activations,
+        &["activation"],
         UPLOAD,
     ),
     spec(

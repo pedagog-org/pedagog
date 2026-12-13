@@ -2,7 +2,10 @@
 //! build's status change on [`CHANNEL`] as JSON: `{"kind":"run", run,
 //! submission, assignment, user, email, status, score, total}`, `{"kind":"build",
 //! build, assignment, build_status, validation_status}`, or (migration 0017)
-//! `{"kind":"current", assignment, build}` when an assignment's current build changes.
+//! `{"kind":"current", assignment, build}` when an assignment's current build changes,
+//! and (migration 0021) `{"kind":"student", assignment, user, what}` for every
+//! History entry (`what` is its kind) and `{"kind":"assignment", assignment,
+//! released}` when results are released or taken back, or dates are edited.
 
 /// The Postgres `NOTIFY` channel the api listens on.
 pub const CHANNEL: &str = "pedagog_events";
@@ -19,13 +22,54 @@ mod tests {
     use crate::db::submissions::tests::{current_build, submit};
     use crate::db::submissions::{RunOutcome, finish_run, start_grading};
 
-    async fn next(listener: &mut PgListener) -> String {
+    async fn next_any(listener: &mut PgListener) -> String {
         tokio::time::timeout(Duration::from_secs(5), listener.recv())
             .await
             .expect("an event")
             .expect("a notification")
             .payload()
             .to_owned()
+    }
+
+    /// The next event that isn't about a student's History (runs, builds).
+    async fn next(listener: &mut PgListener) -> String {
+        loop {
+            let event = next_any(listener).await;
+            if !event.contains(r#""kind" : "student""#) {
+                return event;
+            }
+        }
+    }
+
+    #[sqlx::test]
+    async fn students_and_releases_are_announced(pool: PgPool) -> sqlx::Result<()> {
+        use crate::db::assignments::set_released;
+        use crate::db::submissions::{activate, get_submission};
+
+        let build = current_build(&pool, "ll", "img-a").await?;
+        let first = submit(&pool, "s1", build).await?;
+        submit(&pool, "s1", build).await?;
+        let s = get_submission(&pool, first.submission_id).await?.unwrap();
+        let ta = crate::db::accounts::upsert_user(&pool, "ta@ufl.edu", "").await?;
+        let mut listener = PgListener::connect_with(&pool).await?;
+        listener.listen(CHANNEL).await?;
+
+        activate(&pool, &s, ta.id).await?;
+        let student = next_any(&mut listener).await;
+        assert!(
+            student.contains(r#""kind" : "student""#)
+                && student.contains(&format!(r#""user" : {}"#, s.user_id.unwrap()))
+                && student.contains(r#""what" : "activated""#),
+            "{student}"
+        );
+        set_released(&pool, s.assignment_id, true).await?;
+        let released = next(&mut listener).await;
+        assert!(
+            released.contains(r#""kind" : "assignment""#)
+                && released.contains(r#""released" : true"#),
+            "{released}"
+        );
+        Ok(())
     }
 
     #[sqlx::test]

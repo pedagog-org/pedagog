@@ -57,6 +57,14 @@ pub enum Change {
     },
     /// The assignment's current build changed.
     Current { assignment: i64, build: Option<i64> },
+    /// Something changed a student's standing (a History entry: `what`).
+    Student {
+        assignment: i64,
+        user: i64,
+        what: String,
+    },
+    /// Results were released or taken back, or dates were edited.
+    Assignment { assignment: i64, released: bool },
 }
 
 /// Fans changes out to every open stream in this replica.
@@ -113,6 +121,8 @@ fn shown(viewer: &Viewer, change: &Change) -> Option<(&'static str, serde_json::
         Change::Run { assignment, .. }
         | Change::Build { assignment, .. }
         | Change::Current { assignment, .. }
+        | Change::Student { assignment, .. }
+        | Change::Assignment { assignment, .. }
             if *assignment != viewer.assignment =>
         {
             None
@@ -155,6 +165,17 @@ fn shown(viewer: &Viewer, change: &Change) -> Option<(&'static str, serde_json::
         )),
         Change::Current { build, .. } if viewer.staff => {
             Some(("current", serde_json::json!({ "current": build })))
+        }
+        // Staff hear about every student (to refetch their rows); a student
+        // only about themselves, and never what it was (History is staff only).
+        Change::Student { user, what, .. } if viewer.staff => {
+            Some(("student", serde_json::json!({ "user": user, "what": what })))
+        }
+        Change::Student { user, .. } if *user == viewer.user => {
+            Some(("student", serde_json::json!({ "user": user })))
+        }
+        Change::Assignment { released, .. } => {
+            Some(("assignment", serde_json::json!({ "released": released })))
         }
         _ => None,
     }
@@ -351,6 +372,40 @@ mod tests {
         );
         assert_eq!(shown(&student, &current), None);
         assert_eq!(shown(&staff, &run(4, 1, "graded")), None);
+
+        let changed = |user| Change::Student {
+            assignment: 3,
+            user,
+            what: "retimed".into(),
+        };
+        assert_eq!(
+            shown(&staff, &changed(1)),
+            Some(("student", serde_json::json!({"user": 1, "what": "retimed"})))
+        );
+        assert_eq!(
+            shown(&student, &changed(1)),
+            Some(("student", serde_json::json!({"user": 1}))),
+            "their own, without what it was"
+        );
+        assert_eq!(shown(&student, &changed(2)), None, "someone else's");
+        let released = Change::Assignment {
+            assignment: 3,
+            released: true,
+        };
+        assert_eq!(
+            shown(&student, &released),
+            Some(("assignment", serde_json::json!({"released": true})))
+        );
+        assert_eq!(
+            shown(
+                &student,
+                &Change::Assignment {
+                    assignment: 4,
+                    released: true
+                }
+            ),
+            None
+        );
     }
 
     #[test]
@@ -366,6 +421,19 @@ mod tests {
         assert!(matches!(
             serde_json::from_str::<Change>(payload),
             Ok(Change::Build { .. })
+        ));
+        let payload = r#"{"kind" : "student", "assignment" : 1, "user" : 7, "what" : "activated"}"#;
+        assert!(matches!(
+            serde_json::from_str::<Change>(payload),
+            Ok(Change::Student { user: 7, .. })
+        ));
+        let payload = r#"{"kind" : "assignment", "assignment" : 1, "released" : false}"#;
+        assert!(matches!(
+            serde_json::from_str::<Change>(payload),
+            Ok(Change::Assignment {
+                released: false,
+                ..
+            })
         ));
         let payload = r#"{"kind" : "current", "assignment" : 1, "build" : 2}"#;
         assert_eq!(
@@ -453,7 +521,21 @@ mod tests {
             !alice.contains(&format!(r#""submission":{bobs}"#)),
             "bob's run: {alice}"
         );
-        assert!(!alice.contains("student"), "{alice}");
+        assert!(
+            !alice.contains(r#""student":"#) && !alice.contains("bob@ufl.edu"),
+            "no one's email in her runs: {alice}"
+        );
+        assert_eq!(
+            alice.matches("event: student").count(),
+            1,
+            "her own arrival only, without what it was: {alice}"
+        );
+        assert!(!alice.contains(r#""what""#), "{alice}");
+        assert_eq!(
+            prof.matches(r#""what":"arrived""#).count(),
+            2,
+            "staff hear of every student: {prof}"
+        );
         assert!(
             prof.contains(&format!(r#""submission":{mine}"#))
                 && prof.contains(&format!(r#""submission":{bobs}"#)),
