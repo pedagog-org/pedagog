@@ -217,7 +217,10 @@ fn key(r: &ResultRow, v: &View) -> Option<(i64, String)> {
 /// The rows that pass the search and filters, in the chosen order.
 pub fn arrange<'a>(rows: &'a [ResultRow], v: &View) -> Vec<&'a ResultRow> {
     let mut out: Vec<&ResultRow> = rows.iter().filter(|r| passes(r, v)).collect();
-    let name = |r: &ResultRow| (display_name(r).to_lowercase(), r.email.clone());
+    // Family, then given name (one rule, from core).
+    let name = |r: &ResultRow| {
+        pedagog_core::names::sort_key(r.given.as_deref(), r.family.as_deref(), &r.email)
+    };
     out.sort_by(|a, b| match v.sort {
         SortBy::Name => {
             let o = name(a).cmp(&name(b));
@@ -266,10 +269,13 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn row(name: &str, email: &str) -> ResultRow {
+        let (given, family) = pedagog_core::names::split(name);
         ResultRow {
             user: 1,
             email: email.into(),
             name: name.into(),
+            given,
+            family,
             role: Some("student".into()),
             dropped: false,
             submission: Some(1),

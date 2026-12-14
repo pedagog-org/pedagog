@@ -126,6 +126,8 @@ pub async fn export_csv(
     let mut header = vec![
         "email".to_owned(),
         "name".into(),
+        "family_name".into(),
+        "given_name".into(),
         "kind".into(),
         "status".into(),
     ];
@@ -169,6 +171,8 @@ pub async fn export_csv(
         let mut line = vec![
             r.email.clone(),
             r.name.clone(),
+            r.family.clone().unwrap_or_default(),
+            r.given.clone().unwrap_or_default(),
             kind(r).to_owned(),
             status.to_owned(),
         ];

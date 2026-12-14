@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, email, name, role FROM users\n            WHERE ($1::text IS NULL OR role = $1)\n              AND ($2::text IS NULL OR email = $2\n                   OR email ILIKE $3 ESCAPE '\\' OR name ILIKE $3 ESCAPE '\\')\n            ORDER BY COALESCE(email = $2, false) DESC, email\n            LIMIT $4 OFFSET $5",
+  "query": "SELECT id, email, name, given_name, family_name, preferred_name, role FROM users WHERE email = $1",
   "describe": {
     "columns": [
       {
@@ -38,6 +38,39 @@
       },
       {
         "ordinal": 3,
+        "name": "given_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "given_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "family_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "family_name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "preferred_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "preferred_name"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
         "name": "role",
         "type_info": "Text",
         "origin": {
@@ -50,19 +83,18 @@
     ],
     "parameters": {
       "Left": [
-        "Text",
-        "Text",
-        "Text",
-        "Int8",
-        "Int8"
+        "Text"
       ]
     },
     "nullable": [
       false,
       false,
       false,
+      true,
+      true,
+      true,
       false
     ]
   },
-  "hash": "80bdc12c86fd38cf16f0953cfa4b1fd197ccf892d38c78b8f8a46b7b61070bd9"
+  "hash": "01d484019902651a8c1b22ee1bdc081d78c09291b0397b2bbc2e3e0fe9f898eb"
 }

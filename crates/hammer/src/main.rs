@@ -39,6 +39,23 @@ fn main() -> Result<()> {
         Command::Login(args) => run_login(args),
         Command::Logout => run_logout(),
         Command::Whoami => run_whoami(),
+        Command::Name { preferred, clear } => {
+            let api = manage::Api::from_session().map_err(|e| miette!("{e}"))?;
+            let me = api
+                .put(
+                    "/me/name",
+                    &serde_json::json!({ "preferred": if clear { None } else { preferred } }),
+                )
+                .map_err(|e| miette!("{e}"))?;
+            println!(
+                "you go by {}",
+                me["name"]
+                    .as_str()
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or("your email")
+            );
+            Ok(())
+        }
         Command::Users(cmd) => run_users(cmd),
         Command::Courses(cmd) => run_courses(cmd),
         Command::Members(cmd) => run_members(cmd),
@@ -815,22 +832,49 @@ fn run_members(cmd: MembersCmd) -> Result<()> {
             emails,
             role,
             name,
+            given,
+            family,
         } => {
             let (api, course) = course_here(course)?;
-            if name.is_some() && emails.len() > 1 {
-                return Err(miette!("--name goes with a single email"));
+            if (name.is_some() || given.is_some() || family.is_some()) && emails.len() > 1 {
+                return Err(miette!(
+                    "--name, --given and --family go with a single email"
+                ));
             }
             let mut lines = Vec::new();
             for email in &emails {
                 let added = api
                     .put(
                         &format!("/courses/{course}/members/{}", segment(email)),
-                        &serde_json::json!({ "role": role, "name": name.clone().unwrap_or_default() }),
+                        &serde_json::json!({
+                            "role": role,
+                            "name": name.clone().unwrap_or_default(),
+                            "given": given,
+                            "family": family,
+                        }),
                     )
                     .map_err(|e| several(&emails, email, e))?;
                 lines.push(manage::added(&added));
             }
             lines
+        }
+        MembersCmd::Name {
+            email,
+            course,
+            given,
+            family,
+        } => {
+            let (api, course) = course_here(course)?;
+            let m = api
+                .put(
+                    &format!("/courses/{course}/members/{}/name", segment(&email)),
+                    &serde_json::json!({ "given": given, "family": family }),
+                )
+                .map_err(|e| miette!("{e}"))?;
+            vec![format!(
+                "{email} is {}",
+                m["member"]["name"].as_str().unwrap_or("")
+            )]
         }
         MembersCmd::Drop { course, emails } => {
             let (api, course) = course_here(course)?;

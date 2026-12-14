@@ -11,7 +11,15 @@ use crate::view::Stage;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserView {
     pub email: String,
+    /// Preferred-or-given then family (empty when there's no name).
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
+    /// Set only by the person themselves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred: Option<String>,
     /// Their global role: `admin`, `staff` or `student`.
     pub role: String,
 }
@@ -312,6 +320,9 @@ mod tests {
             user: UserView {
                 email: "a@ufl.edu".into(),
                 name: "Ana".into(),
+                given: Some("Ana".into()),
+                family: None,
+                preferred: None,
                 role: "student".into(),
             },
             courses: vec![MyCourse {
@@ -506,6 +517,11 @@ pub struct ResultRow {
     pub user: i64,
     pub email: String,
     pub name: String,
+    /// For sorting by family then given name.
+    #[serde(default)]
+    pub given: Option<String>,
+    #[serde(default)]
+    pub family: Option<String>,
     /// Their course role (`None` for an admin who isn't a member).
     pub role: Option<String>,
     pub dropped: bool,
@@ -746,4 +762,30 @@ pub struct StaffStudentPage {
     pub tests: Option<Vec<StaffTest>>,
     /// The current build's rules, for submitting on their behalf.
     pub rules: Option<SubmitRules>,
+}
+
+/// A course member (`GET /api/courses/{c}/members`, staff).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    pub email: String,
+    pub name: String,
+    #[serde(default)]
+    pub given: Option<String>,
+    #[serde(default)]
+    pub family: Option<String>,
+    #[serde(default)]
+    pub preferred: Option<String>,
+    pub role: String,
+    /// `created`, `manual` or `import`.
+    pub source: String,
+    pub added_by: Option<String>,
+    pub joined_at: String,
+    pub dropped_at: Option<String>,
+}
+
+/// `PUT /api/me/name`: your preferred name (empty or absent clears it).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreferredName {
+    #[serde(default)]
+    pub preferred: Option<String>,
 }

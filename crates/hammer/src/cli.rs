@@ -29,6 +29,15 @@ pub enum Command {
     Logout,
     /// Show who you're logged in as, and your courses.
     Whoami,
+    /// Set your preferred name (shown instead of your given name), or clear it.
+    Name {
+        /// The name to go by.
+        #[arg(long, conflicts_with = "clear", required_unless_present = "clear")]
+        preferred: Option<String>,
+        /// Go back to your given name.
+        #[arg(long)]
+        clear: bool,
+    },
     /// Find users and set their global roles (admins only).
     #[command(subcommand)]
     Users(UsersCmd),
@@ -414,9 +423,25 @@ pub enum MembersCmd {
         /// instructor, grader or student.
         #[arg(long, default_value = "student")]
         role: String,
-        /// Their name (with one email).
-        #[arg(long)]
+        /// Their name as one string, split like imports do (with one email).
+        #[arg(long, conflicts_with_all = ["given", "family"])]
         name: Option<String>,
+        /// Their given name (with one email).
+        #[arg(long)]
+        given: Option<String>,
+        /// Their family name (with one email).
+        #[arg(long)]
+        family: Option<String>,
+    },
+    /// Set a member's given and family names (their preferred name is theirs).
+    Name {
+        email: String,
+        #[arg(short = 'c', long)]
+        course: Option<String>,
+        #[arg(long)]
+        given: Option<String>,
+        #[arg(long)]
+        family: Option<String>,
     },
     /// Drop people: they lose access and keep their history.
     Drop {

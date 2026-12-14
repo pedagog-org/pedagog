@@ -600,10 +600,9 @@ fn class_download_and_export(e: &Env) -> Result<String> {
     ])?;
     let text = std::fs::read_to_string(&csv).map_err(|x| x.to_string())?;
     require(
-        text.lines()
-            .next()
-            .is_some_and(|h| h.starts_with("email,name,kind,status,visible_now"))
-            && text.lines().any(|l| l.starts_with(&good.email)),
+        text.lines().next().is_some_and(|h| {
+            h.starts_with("email,name,family_name,given_name,kind,status,visible_now")
+        }) && text.lines().any(|l| l.starts_with(&good.email)),
         || format!("export ({saved}): {text}"),
     )?;
     Ok(format!("{}; {saved}", out.trim()))

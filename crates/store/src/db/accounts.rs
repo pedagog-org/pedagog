@@ -30,6 +30,9 @@ struct UserRow {
     id: i64,
     email: String,
     name: String,
+    given_name: Option<String>,
+    family_name: Option<String>,
+    preferred_name: Option<String>,
     role: String,
 }
 
@@ -41,21 +44,30 @@ impl TryFrom<UserRow> for User {
             id: r.id,
             email: r.email,
             name: r.name,
+            given: r.given_name,
+            family: r.family_name,
+            preferred: r.preferred_name,
             role: r.role.parse().map_err(decode)?,
         })
     }
 }
 
-/// Create the user, or update their name (an empty name keeps the old one).
+/// Create the user, or update their given and family names from `name` as
+/// one string (split by [`pedagog_core::names::split`]); an empty name keeps
+/// the old ones, and a preferred name is never touched.
 pub async fn upsert_user(pool: &PgPool, email: &str, name: &str) -> sqlx::Result<User> {
+    let (given, family) = pedagog_core::names::split(name);
     sqlx::query_as!(
         UserRow,
-        "INSERT INTO users (email, name) VALUES ($1, $2)
+        "INSERT INTO users (email, given_name, family_name) VALUES ($1, $2, $3)
          ON CONFLICT (email) DO UPDATE
-           SET name = CASE WHEN EXCLUDED.name = '' THEN users.name ELSE EXCLUDED.name END
-         RETURNING id, email, name, role",
+           SET given_name = CASE WHEN $4 THEN users.given_name ELSE EXCLUDED.given_name END,
+               family_name = CASE WHEN $4 THEN users.family_name ELSE EXCLUDED.family_name END
+         RETURNING id, email, name, given_name, family_name, preferred_name, role",
         normalize(email),
-        name.trim()
+        given,
+        family,
+        name.trim().is_empty()
     )
     .fetch_one(pool)
     .await?
@@ -65,13 +77,49 @@ pub async fn upsert_user(pool: &PgPool, email: &str, name: &str) -> sqlx::Result
 pub async fn user_by_email(pool: &PgPool, email: &str) -> sqlx::Result<Option<User>> {
     sqlx::query_as!(
         UserRow,
-        "SELECT id, email, name, role FROM users WHERE email = $1",
+        "SELECT id, email, name, given_name, family_name, preferred_name, role FROM users WHERE email = $1",
         normalize(email)
     )
     .fetch_optional(pool)
     .await?
     .map(User::try_from)
     .transpose()
+}
+
+/// An instructor's or admin's edit of someone's given and family names.
+pub async fn set_names(
+    pool: &PgPool,
+    user: i64,
+    given: Option<&str>,
+    family: Option<&str>,
+) -> sqlx::Result<()> {
+    let clean = |s: Option<&str>| {
+        s.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    sqlx::query!(
+        "UPDATE users SET given_name = $2, family_name = $3 WHERE id = $1",
+        user,
+        clean(given),
+        clean(family)
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Your preferred name (`None` or empty clears it).
+pub async fn set_preferred(pool: &PgPool, user: i64, preferred: Option<&str>) -> sqlx::Result<()> {
+    let preferred = preferred.map(str::trim).filter(|s| !s.is_empty());
+    sqlx::query!(
+        "UPDATE users SET preferred_name = $2 WHERE id = $1",
+        user,
+        preferred
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 pub async fn user_name(pool: &PgPool, id: i64) -> sqlx::Result<String> {
@@ -115,7 +163,7 @@ pub async fn set_role(pool: &PgPool, email: &str, role: GlobalRole) -> sqlx::Res
         UserRow,
         "INSERT INTO users (email, role) VALUES ($1, $2)
          ON CONFLICT (email) DO UPDATE SET role = EXCLUDED.role
-         RETURNING id, email, name, role",
+         RETURNING id, email, name, given_name, family_name, preferred_name, role",
         email,
         role.to_string()
     )
@@ -140,7 +188,7 @@ pub async fn find_users(
     let (exact, pattern) = (search.map(normalize), search.map(anywhere));
     let page = sqlx::query_as!(
         UserRow,
-        r#"SELECT id, email, name, role FROM users
+        r#"SELECT id, email, name, given_name, family_name, preferred_name, role FROM users
             WHERE ($1::text IS NULL OR role = $1)
               AND ($2::text IS NULL OR email = $2
                    OR email ILIKE $3 ESCAPE '\' OR name ILIKE $3 ESCAPE '\')
@@ -431,6 +479,9 @@ struct MemberRow {
     user_id: i64,
     email: String,
     name: String,
+    given_name: Option<String>,
+    family_name: Option<String>,
+    preferred_name: Option<String>,
     user_role: String,
     role: String,
     source: String,
@@ -452,6 +503,9 @@ impl TryFrom<MemberRow> for Membership {
                 id: r.user_id,
                 email: r.email,
                 name: r.name,
+                given: r.given_name,
+                family: r.family_name,
+                preferred: r.preferred_name,
                 role: r.user_role.parse().map_err(decode)?,
             },
             role: r.role.parse().map_err(decode)?,
@@ -468,7 +522,7 @@ macro_rules! select_members {
         sqlx::query_as!(
             MemberRow,
             r#"SELECT m.course_id, c.name AS course_name, u.id AS user_id, u.email, u.name,
-                      u.role AS user_role, m.role, m.source, a.email AS "added_by?",
+                      u.given_name, u.family_name, u.preferred_name, u.role AS user_role, m.role, m.source, a.email AS "added_by?",
                       to_char(m.joined_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "joined_at!",
                       to_char(m.dropped_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS dropped_at
                  FROM memberships m
@@ -813,7 +867,7 @@ pub async fn session_user(pool: &PgPool, token_hash: &str) -> sqlx::Result<Optio
         "UPDATE sessions s SET last_used_at = now()
            FROM users u
           WHERE s.token_hash = $1 AND s.expires_at > now() AND u.id = s.user_id
-          RETURNING u.id, u.email, u.name, u.role",
+          RETURNING u.id, u.email, u.name, u.given_name, u.family_name, u.preferred_name, u.role",
         token_hash
     )
     .fetch_optional(pool)
@@ -940,6 +994,86 @@ pub async fn check_code(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[sqlx::test]
+    async fn names_are_split_edited_and_preferred_only_by_their_owner(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let u = upsert_user(&pool, "linh@ufl.edu", "Nguyen, Linh").await?;
+        assert_eq!(
+            (u.given.as_deref(), u.family.as_deref(), u.name.as_str()),
+            (Some("Linh"), Some("Nguyen"), "Linh Nguyen"),
+            "Canvas's Last, First"
+        );
+        set_preferred(&pool, u.id, Some("Lin")).await?;
+        let again = upsert_user(&pool, "linh@ufl.edu", "Linh Thi Nguyen").await?;
+        assert_eq!(
+            (
+                again.given.as_deref(),
+                again.preferred.as_deref(),
+                again.name.as_str()
+            ),
+            (Some("Linh Thi"), Some("Lin"), "Lin Nguyen"),
+            "an import re-splits given and family but never touches the preferred name"
+        );
+        set_names(&pool, u.id, Some("Linh"), Some(" ")).await?;
+        set_preferred(&pool, u.id, Some("  ")).await?;
+        let edited = user_by_email(&pool, "linh@ufl.edu").await?.unwrap();
+        assert_eq!(
+            (edited.family, edited.preferred, edited.name.as_str()),
+            (None, None, "Linh")
+        );
+        let nameless = upsert_user(&pool, "x@ufl.edu", "").await?;
+        assert_eq!(nameless.name, "", "the web shows the email instead");
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn the_names_migration_splits_existing_names(pool: PgPool) -> sqlx::Result<()> {
+        let migrator = sqlx::migrate!("./migrations");
+        for m in migrator
+            .iter()
+            .filter(|m| m.version < 22 && m.migration_type.is_up_migration())
+        {
+            sqlx::raw_sql(m.sql.clone()).execute(&pool).await?;
+        }
+        sqlx::raw_sql(
+            "INSERT INTO users (email, name) VALUES
+               ('a@x', 'Mary Ann Cruz'), ('b@x', 'Nguyen, Linh'), ('c@x', 'Cher'), ('d@x', '')",
+        )
+        .execute(&pool)
+        .await?;
+        let up = migrator
+            .iter()
+            .find(|m| m.version == 22 && m.migration_type.is_up_migration())
+            .unwrap();
+        sqlx::raw_sql(up.sql.clone()).execute(&pool).await?;
+        let rows: Vec<(String, Option<String>, Option<String>, String)> =
+            sqlx::query_as("SELECT email, given_name, family_name, name FROM users ORDER BY email")
+                .fetch_all(&pool)
+                .await?;
+        let own = |s: &str| Some(s.to_owned());
+        assert_eq!(
+            rows,
+            [
+                (
+                    "a@x".into(),
+                    own("Mary Ann"),
+                    own("Cruz"),
+                    "Mary Ann Cruz".into()
+                ),
+                (
+                    "b@x".into(),
+                    own("Linh"),
+                    own("Nguyen"),
+                    "Linh Nguyen".into()
+                ),
+                ("c@x".into(), own("Cher"), None, "Cher".into()),
+                ("d@x".into(), None, None, String::new()),
+            ]
+        );
+        Ok(())
+    }
 
     #[sqlx::test]
     async fn users_are_found_by_email_in_any_case(pool: PgPool) -> sqlx::Result<()> {

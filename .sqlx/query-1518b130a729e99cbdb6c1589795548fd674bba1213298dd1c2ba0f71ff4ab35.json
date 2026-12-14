@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT m.course_id, c.name AS course_name, u.id AS user_id, u.email, u.name,\n                      u.role AS user_role, m.role, m.source, a.email AS \"added_by?\",\n                      to_char(m.joined_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"joined_at!\",\n                      to_char(m.dropped_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS dropped_at\n                 FROM memberships m\n                 JOIN courses c ON c.id = m.course_id\n                 JOIN users u ON u.id = m.user_id\n                 LEFT JOIN users a ON a.id = m.added_by WHERE m.course_id = $1 AND ($2::text IS NULL OR m.role = $2)\n               AND ($3 OR m.dropped_at IS NULL)\n             ORDER BY u.email",
+  "query": "SELECT m.course_id, c.name AS course_name, u.id AS user_id, u.email, u.name,\n                      u.given_name, u.family_name, u.preferred_name, u.role AS user_role, m.role, m.source, a.email AS \"added_by?\",\n                      to_char(m.joined_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"joined_at!\",\n                      to_char(m.dropped_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS dropped_at\n                 FROM memberships m\n                 JOIN courses c ON c.id = m.course_id\n                 JOIN users u ON u.id = m.user_id\n                 LEFT JOIN users a ON a.id = m.added_by WHERE m.user_id = $1 ORDER BY m.dropped_at IS NOT NULL, c.id",
   "describe": {
     "columns": [
       {
@@ -60,6 +60,39 @@
       },
       {
         "ordinal": 5,
+        "name": "given_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "given_name"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "family_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "family_name"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "preferred_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "preferred_name"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
         "name": "user_role",
         "type_info": "Text",
         "origin": {
@@ -70,7 +103,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 9,
         "name": "role",
         "type_info": "Text",
         "origin": {
@@ -81,7 +114,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 10,
         "name": "source",
         "type_info": "Text",
         "origin": {
@@ -92,7 +125,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 11,
         "name": "added_by?",
         "type_info": "Text",
         "origin": {
@@ -103,13 +136,13 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 12,
         "name": "joined_at!",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 10,
+        "ordinal": 13,
         "name": "dropped_at",
         "type_info": "Text",
         "origin": "Expression"
@@ -117,9 +150,7 @@
     ],
     "parameters": {
       "Left": [
-        "Text",
-        "Text",
-        "Bool"
+        "Int8"
       ]
     },
     "nullable": [
@@ -128,6 +159,9 @@
       false,
       false,
       false,
+      true,
+      true,
+      true,
       false,
       false,
       false,
@@ -136,5 +170,5 @@
       null
     ]
   },
-  "hash": "d51987370450bf99ddfc2815fa2aea50ad9f39eb3047f8da70ef7161b9e5ff42"
+  "hash": "1518b130a729e99cbdb6c1589795548fd674bba1213298dd1c2ba0f71ff4ab35"
 }
