@@ -490,11 +490,19 @@ pub enum DatesCmd {
         course: Option<String>,
     },
     /// Edit the course's dates (RFC 3339 with an offset, e.g.
-    /// 2026-09-08T23:59:00-04:00); other fields keep their values.
+    /// 2026-09-08T23:59:00-04:00; `none` takes a deadline away); other fields
+    /// keep their values. With --for, set one student's own dates instead
+    /// (replacing any they had).
     Set {
         assignment: String,
         #[arg(short = 'c', long)]
         course: Option<String>,
+        /// A student's email: their own dates (an extension).
+        #[arg(long = "for", value_name = "EMAIL")]
+        for_: Option<String>,
+        /// With --for: why (shown to staff).
+        #[arg(long, requires = "for_")]
+        note: Option<String>,
         /// When submissions open, or `always`.
         #[arg(long, value_name = "TIME")]
         open: Option<String>,
@@ -505,17 +513,38 @@ pub enum DatesCmd {
         #[arg(long, value_name = "TIME")]
         late_due: Option<String>,
     },
-    /// Drop the course's edits (all, or the fields given): the file's apply again.
+    /// Drop the course's edits (all, or the fields given): the file's apply
+    /// again. With --for, a student's own dates go (the course's apply).
     Clear {
         assignment: String,
         #[arg(short = 'c', long)]
         course: Option<String>,
+        /// A student's email: drop their own dates.
+        #[arg(long = "for", value_name = "EMAIL", conflicts_with_all = ["open", "due", "late_due"])]
+        for_: Option<String>,
         #[arg(long)]
         open: bool,
         #[arg(long)]
         due: bool,
         #[arg(long)]
         late_due: bool,
+    },
+    /// The students with their own dates (staff).
+    Students {
+        assignment: String,
+        #[arg(short = 'c', long)]
+        course: Option<String>,
+    },
+    /// Set students' own dates from a CSV: `email,open,due,late_due,note` with
+    /// a header; empty cells follow the course's.
+    Import {
+        assignment: String,
+        file: PathBuf,
+        #[arg(short = 'c', long)]
+        course: Option<String>,
+        /// Only say what would change.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 

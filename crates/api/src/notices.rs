@@ -100,7 +100,10 @@ fn regrade_body(
     always: bool,
 ) -> Option<String> {
     let now = OffsetDateTime::now_utc();
-    let (ended, released) = (p.dates().ended(now), p.released_at.is_some());
+    let (ended, released) = (
+        p.dates_for(Some(to.user_id)).ended(now),
+        p.released_at.is_some(),
+    );
     let mut lines = vec![
         format!("{},", to.greeting),
         String::new(),
@@ -303,7 +306,7 @@ pub async fn notify(
     };
     let p = policy_of(&state, &a).await?;
     let now = OffsetDateTime::now_utc();
-    let (ended, released) = (p.dates().ended(now), p.released_at.is_some());
+    let released = p.released_at.is_some();
     let subject = format!("{} results updated", a.slug);
     let mut queued = 0;
     for (to, submission) in recipients(&state, &a, only)
@@ -321,6 +324,7 @@ pub async fn notify(
             format!("Your results for {} were updated.", to.about()),
         ];
         if let Some(r) = run.as_ref().and_then(parsed) {
+            let ended = p.dates_for(Some(to.user_id)).ended(now);
             let (s, t) = shown_score(&r, ended, released);
             lines.push(String::new());
             lines.push(format!("Score on the tests shown: {s}/{t}"));

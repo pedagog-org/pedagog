@@ -40,7 +40,7 @@ pub async fn assignment(
 ) -> Result<(StudentAssignment, Policy), ApiError> {
     let p = policy_of(state, a).await?;
     let now = OffsetDateTime::now_utc();
-    let dates = p.dates();
+    let dates = p.dates_for(Some(user));
     let window = dates.window(now);
     let submissions = db::submissions_for_user(&state.pool, a.id, user)
         .await
@@ -61,7 +61,7 @@ pub async fn assignment(
                 status: run
                     .as_ref()
                     .map_or(pedagog_core::api::RunState::Queued, |r| run_state(r.status)),
-                shown: run.as_ref().and_then(|r| shown(&p, r)),
+                shown: run.as_ref().and_then(|r| shown(&p, Some(user), r)),
                 late: lateness(&dates, s),
                 submissions: submissions.len(),
             })
@@ -213,7 +213,7 @@ pub async fn home(
                 .map_err(|e| internal("reading the assignments", e))?
             {
                 let (view, p) = assignment(&state, &a, current.user.id).await?;
-                if let Some(at) = soon(&p.dates(), &view, now) {
+                if let Some(at) = soon(&p.dates_for(Some(current.user.id)), &view, now) {
                     items.push((at, view));
                 }
             }

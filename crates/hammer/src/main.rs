@@ -352,6 +352,29 @@ fn run_dates(cmd: DatesCmd) -> Result<()> {
         DatesCmd::Set {
             assignment,
             course,
+            for_: Some(email),
+            note,
+            open,
+            due,
+            late_due,
+        } => {
+            let (api, a) = assignment_path(course, &assignment)?;
+            let set = api
+                .put(
+                    &format!("{a}/dates/students/{}", segment(&email)),
+                    &serde_json::json!({
+                        "open": open, "due": due, "late_due": late_due,
+                        "note": note.unwrap_or_default(),
+                    }),
+                )
+                .map_err(|e| miette!("{e}"))?;
+            manage::student_dates(&serde_json::json!([set]))
+        }
+        DatesCmd::Set {
+            assignment,
+            course,
+            for_: None,
+            note: _,
             open,
             due,
             late_due,
@@ -368,6 +391,47 @@ fn run_dates(cmd: DatesCmd) -> Result<()> {
         DatesCmd::Clear {
             assignment,
             course,
+            for_: Some(email),
+            ..
+        } => {
+            let (api, a) = assignment_path(course, &assignment)?;
+            let r = api
+                .delete(&format!("{a}/dates/students/{}", segment(&email)))
+                .map_err(|e| miette!("{e}"))?;
+            vec![if r["cleared"] == true {
+                format!("{email} follows the course's dates again")
+            } else {
+                format!("{email} had no dates of their own")
+            }]
+        }
+        DatesCmd::Students { assignment, course } => {
+            let (api, a) = assignment_path(course, &assignment)?;
+            manage::student_dates(
+                &api.get(&format!("{a}/dates/students"))
+                    .map_err(|e| miette!("{e}"))?,
+            )
+        }
+        DatesCmd::Import {
+            assignment,
+            file,
+            course,
+            dry_run,
+        } => {
+            let (api, a) = assignment_path(course, &assignment)?;
+            let file = expand_tilde(file);
+            let csv = std::fs::read_to_string(&file)
+                .map_err(|e| miette!("cannot read {}: {e}", file.display()))?;
+            let q = if dry_run { "?dry_run=true" } else { "" };
+            manage::dates_imported(
+                &api.post_text(&format!("{a}/dates/students/import{q}"), "text/csv", csv)
+                    .map_err(|e| miette!("{e}"))?,
+                dry_run,
+            )
+        }
+        DatesCmd::Clear {
+            assignment,
+            course,
+            for_: None,
             open,
             due,
             late_due,

@@ -281,6 +281,7 @@ pub(crate) mod tests {
             name: name.into(),
             given,
             family,
+            own_dates: false,
             role: Some("student".into()),
             dropped: false,
             submission: Some(1),

@@ -30,12 +30,28 @@ pub struct Policy {
     pub released_at: Option<String>,
     /// The current build's validation results, to list tests from.
     pub tests: Option<Results>,
+    /// Students' own dates, by user id: edits over the course's.
+    pub students: std::collections::HashMap<i64, DateEdits>,
 }
 
 impl Policy {
     /// The dates in effect: the course's edits over the file's, field by field.
     pub fn dates(&self) -> Dates {
         Dates::merged(&self.file.dates, &self.course_dates)
+    }
+
+    /// `user`'s dates: their own over the course's, field by field.
+    pub fn dates_for(&self, user: Option<i64>) -> Dates {
+        let course = self.dates();
+        match user.and_then(|u| self.students.get(&u)) {
+            Some(own) => Dates::over(&course, own),
+            None => course,
+        }
+    }
+
+    /// Whether `user` has their own dates.
+    pub fn own_dates(&self, user: i64) -> bool {
+        self.students.contains_key(&user)
     }
 }
 
@@ -64,12 +80,24 @@ pub async fn policy_of(state: &AppState, a: &Assignment) -> Result<Policy, ApiEr
     let course = db::course_policy(&state.pool, a.id)
         .await
         .map_err(|e| internal("reading the course's policy", e))?;
+    let students = pedagog_store::db::dates::of_assignment(&state.pool, a.id)
+        .await
+        .map_err(|e| internal("reading students' own dates", e))?
+        .into_iter()
+        .map(|d| {
+            Ok((
+                d.user_id,
+                serde_json::from_str(&d.dates).map_err(bad_json("reading a student's dates"))?,
+            ))
+        })
+        .collect::<Result<_, ApiError>>()?;
     Ok(Policy {
         file,
         course_dates: serde_json::from_str(&course.date_overrides)
             .map_err(bad_json("reading the course's dates"))?,
         released_at: course.released_at,
         tests,
+        students,
     })
 }
 
@@ -288,7 +316,7 @@ pub fn date_diff(file: &Dates, course: &DateEdits) -> Vec<serde_json::Value> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     use pedagog_store::db::accounts::{self, Actor};
@@ -307,7 +335,7 @@ mod tests {
 
     /// cop3502-f26 (prof teaching, ta grading, alice enrolled) with
     /// `linked-list` current: file due 2026-09-08, validated with RESULTS.
-    async fn course(pool: &PgPool) -> sqlx::Result<()> {
+    pub(crate) async fn course(pool: &PgPool) -> sqlx::Result<()> {
         use pedagog_store::db::assignments::*;
         let prof = accounts::upsert_user(pool, "prof@ufl.edu", "").await?;
         accounts::create_course(pool, "cop3502-f26", "Prog 1", prof.id, &[prof.id]).await?;
@@ -355,7 +383,7 @@ mod tests {
         Ok(())
     }
 
-    const BASE: &str = "/courses/cop3502-f26/assignments/linked-list";
+    pub(crate) const BASE: &str = "/courses/cop3502-f26/assignments/linked-list";
 
     #[sqlx::test(migrations = "../store/migrations")]
     async fn dates_are_edited_field_by_field_over_the_files(pool: PgPool) -> sqlx::Result<()> {
