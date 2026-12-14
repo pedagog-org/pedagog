@@ -1,0 +1,597 @@
+//! The Dates tab's popups: changing the assignment's dates (or resetting them
+//! to the file's), a student's own dates, importing them from a CSV, and
+//! removing them.
+
+use leptos::prelude::*;
+use pedagog_core::api::{DateField, DatesImport, DatesShown, Member, StudentDatesView};
+
+use super::dates::said;
+use crate::components::icons::Icon;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Which {
+    Course,
+    /// Add (`None`) or edit a student's own dates.
+    Student(Option<StudentDatesView>),
+    Import,
+    /// Remove this student's own dates.
+    Remove(String),
+}
+
+/// One date's choice: what's below it (the file's, or the assignment's for a
+/// student), a time (a `datetime-local` value), or the special value
+/// (`always` to open, `none` for a deadline).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Below,
+    At(String),
+    Special,
+}
+
+/// A stored value as a pick.
+fn pick_of(value: Option<&str>, to_input: impl Fn(&str) -> String) -> Pick {
+    match value {
+        None => Pick::Below,
+        Some("always" | "none") => Pick::Special,
+        Some(v) => Pick::At(to_input(v)),
+    }
+}
+
+/// A pick as the api wants it (`None`: leave it to what's below), given the
+/// special word and a converter from `datetime-local` to RFC 3339.
+pub fn value_of(
+    p: &Pick,
+    special: &str,
+    from_input: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    match p {
+        Pick::Below => None,
+        Pick::Special => Some(special.to_owned()),
+        Pick::At(v) => from_input(v),
+    }
+}
+
+/// A new due date past the late-until below it moves late-until along, keeping
+/// the same late window: `(due, late)` below and the new due, in ms.
+pub fn grace_fill(below: (Option<f64>, Option<f64>), new_due: f64) -> Option<f64> {
+    match below {
+        (Some(due), Some(late)) if new_due > late => Some(new_due + (late - due)),
+        _ => None,
+    }
+}
+
+fn to_input(v: &str) -> String {
+    crate::time::to_input(v).unwrap_or_default()
+}
+
+fn from_input(v: &str) -> Option<String> {
+    crate::time::from_input(v)
+}
+
+/// One date's row: a choice of what's below, a time, or the special value.
+#[component]
+fn PickRow(
+    label: &'static str,
+    pick: RwSignal<Pick>,
+    below: String,
+    #[prop(optional)] special: Option<&'static str>,
+) -> impl IntoView {
+    let kind = move || match pick.get() {
+        Pick::Below => "below",
+        Pick::At(_) => "at",
+        Pick::Special => "special",
+    };
+    view! {
+        <div class="stack g-1">
+            <span class="small">{label}</span>
+            <div class="row g-2">
+                <select class="input sel" aria-label=label prop:value=kind
+                    on:change=move |e| pick.set(match event_target_value(&e).as_str() {
+                        "at" => Pick::At(match pick.get_untracked() { Pick::At(v) => v, _ => to_input(&crate::time::iso_now()) }),
+                        "special" => Pick::Special,
+                        _ => Pick::Below,
+                    })>
+                    <option value="below" selected=move || kind() == "below">{below.clone()}</option>
+                    <option value="at" selected=move || kind() == "at">"A time"</option>
+                    {special.map(|s| view! { <option value="special" selected=move || kind() == "special">{s}</option> })}
+                </select>
+                {move || match pick.get() {
+                    Pick::At(v) => Some(view! {
+                        <input class="input sel" type="datetime-local" aria-label=format!("{label}: time") prop:value=v
+                            on:input=move |e| pick.set(Pick::At(event_target_value(&e)))/>
+                    }),
+                    _ => None,
+                }}
+            </div>
+        </div>
+    }
+}
+
+#[component]
+pub fn DatesPopup(
+    which: Which,
+    base: String,
+    dates: Option<DatesShown>,
+    close: impl Fn() + Copy + Send + Sync + 'static,
+    done: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let busy = RwSignal::new(false);
+    let said_back = RwSignal::new(None::<String>);
+    let refused = RwSignal::new(None::<String>);
+    let dates = dates.unwrap_or(DatesShown {
+        open: None,
+        due: None,
+        late_due: None,
+        status: String::new(),
+        file: Default::default(),
+    });
+    let (title, body, go): (String, AnyView, AnyView) = match which {
+        Which::Course => course(&base, &dates, busy, said_back, refused, done),
+        Which::Student(d) => student(&base, &dates, d, busy, said_back, refused, done),
+        Which::Import => import(&base, busy, said_back, refused, done),
+        Which::Remove(email) => remove(&base, email, busy, said_back, refused, done),
+    };
+    view! {
+        <div class="backdrop">
+            <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dp-h">
+                <h2 class="dialog-h" id="dp-h">{title}</h2>
+                <div class="dialog-b stack g-4">
+                    <div class="stack g-4" class:is-hidden=move || said_back.with(Option::is_some)>{body}</div>
+                    {move || said_back.get().map(|s| view! { <p role="status">{s}</p> })}
+                    {move || refused.get().map(|m| view! {
+                        <div class="alert alert-fail small" role="alert"><div class="body"><span>{m}</span></div></div>
+                    })}
+                </div>
+                <div class="dialog-f">
+                    {move || if said_back.with(Option::is_some) {
+                        view! { <button class="btn btn-primary" type="button" on:click=move |_| close()>"Done"</button> }.into_any()
+                    } else {
+                        view! { <button class="btn btn-ghost" type="button" on:click=move |_| close()>"Cancel"</button> }.into_any()
+                    }}
+                    <span class:is-hidden=move || said_back.with(Option::is_some)>{go}</span>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+fn below_label(prefix: &str, value: Option<&str>) -> String {
+    match value {
+        Some(v) => format!("{prefix} ({})", said(v)),
+        None => format!("{prefix} (not set)"),
+    }
+}
+
+fn course(
+    base: &str,
+    d: &DatesShown,
+    busy: RwSignal<bool>,
+    said_back: RwSignal<Option<String>>,
+    refused: RwSignal<Option<String>>,
+    done: impl Fn() + Copy + Send + Sync + 'static,
+) -> (String, AnyView, AnyView) {
+    let course_value = |f: &Option<DateField>| {
+        f.as_ref()
+            .filter(|f| f.from == "course")
+            .map(|f| f.value.clone())
+    };
+    let start = [
+        course_value(&d.open),
+        course_value(&d.due),
+        course_value(&d.late_due),
+    ];
+    let picks = start
+        .clone()
+        .map(|v| RwSignal::new(pick_of(v.as_deref(), to_input)));
+    let [open, due, late] = picks;
+    let file = d.file.clone();
+    let path = format!("{base}/dates");
+    let save = move |_| {
+        let names = ["open", "due", "late_due"];
+        let specials = ["always", "none", "none"];
+        let mut set = serde_json::Map::new();
+        let mut reset = Vec::new();
+        for (i, p) in [open, due, late].iter().enumerate() {
+            let now = p.get_untracked();
+            if now == pick_of(start[i].as_deref(), to_input) {
+                continue;
+            }
+            match value_of(&now, specials[i], from_input) {
+                Some(v) => {
+                    set.insert(names[i].to_owned(), v.into());
+                }
+                None => reset.push(names[i]),
+            }
+        }
+        if set.is_empty() && reset.is_empty() {
+            return;
+        }
+        let path = path.clone();
+        busy.set(true);
+        refused.set(None);
+        leptos::task::spawn_local(async move {
+            let mut status = None;
+            if !set.is_empty() {
+                match crate::api::put::<DatesShown>(&path, &serde_json::Value::Object(set)).await {
+                    Ok(d) => status = Some(d.status),
+                    Err(p) => {
+                        refused.set(Some(p.message));
+                        busy.set(false);
+                        return;
+                    }
+                }
+            }
+            if !reset.is_empty() {
+                match crate::api::delete::<DatesShown>(&format!(
+                    "{path}?fields={}",
+                    reset.join(",")
+                ))
+                .await
+                {
+                    Ok(d) => status = Some(d.status),
+                    Err(p) => refused.set(Some(p.message)),
+                }
+            }
+            if let Some(s) = status {
+                said_back.set(Some(format!("Saved. It’s {s} now.")));
+                done();
+            }
+            busy.set(false);
+        });
+    };
+    let body = view! {
+        <p class="small muted">"Each date is the assignment file’s unless you set it here. “No deadline” takes the file’s away; without a due date there’s no late window either."</p>
+        <PickRow label="Opens" pick=open below=below_label("The file’s", file.open.as_deref()) special="Always"/>
+        <PickRow label="Due" pick=due below=below_label("The file’s", file.due.as_deref()) special="No deadline"/>
+        <PickRow label="Late until" pick=late below=below_label("The file’s", file.late_due.as_deref()) special="No late window"/>
+    }
+    .into_any();
+    let go = view! { <button class="btn btn-primary" type="button" disabled=move || busy.get() on:click=save>"Save"</button> }.into_any();
+    ("Change the assignment’s dates".to_owned(), body, go)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn student(
+    base: &str,
+    d: &DatesShown,
+    editing: Option<StudentDatesView>,
+    busy: RwSignal<bool>,
+    said_back: RwSignal<Option<String>>,
+    refused: RwSignal<Option<String>>,
+    done: impl Fn() + Copy + Send + Sync + 'static,
+) -> (String, AnyView, AnyView) {
+    let value = |f: &Option<DateField>| f.as_ref().map(|f| f.value.clone());
+    let (a_open, a_due, a_late) = (value(&d.open), value(&d.due), value(&d.late_due));
+    let email = RwSignal::new(
+        editing
+            .as_ref()
+            .map(|e| e.email.clone())
+            .unwrap_or_default(),
+    );
+    let note = RwSignal::new(editing.as_ref().map(|e| e.note.clone()).unwrap_or_default());
+    let open = RwSignal::new(pick_of(
+        editing.as_ref().and_then(|e| e.open.as_deref()),
+        to_input,
+    ));
+    let due = RwSignal::new(pick_of(
+        editing.as_ref().and_then(|e| e.due.as_deref()),
+        to_input,
+    ));
+    let late = RwSignal::new(pick_of(
+        editing.as_ref().and_then(|e| e.late_due.as_deref()),
+        to_input,
+    ));
+    let late_touched = RwSignal::new(editing.as_ref().is_some_and(|e| e.late_due.is_some()));
+    // A later due date takes late-until along, keeping the assignment's late window.
+    let below = (
+        a_due.as_deref().and_then(crate::time::millis),
+        a_late.as_deref().and_then(crate::time::millis),
+    );
+    Effect::new(move || {
+        if let Pick::At(v) = due.get()
+            && !late_touched.get_untracked()
+            && let Some(ms) = from_input(&v).as_deref().and_then(crate::time::millis)
+            && let Some(l) = grace_fill(below, ms)
+        {
+            let iso = String::from(
+                js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(l)).to_iso_string(),
+            );
+            late.set(Pick::At(to_input(&iso)));
+        }
+    });
+    Effect::new(move || {
+        late.track();
+        if !matches!(late.get_untracked(), Pick::Below)
+            && due.with_untracked(|d| matches!(d, Pick::Below))
+        {
+            late_touched.set(true);
+        }
+    });
+    let students = crate::cache::use_cached(
+        {
+            let course = base.split('/').nth(2).unwrap_or_default().to_owned();
+            move || format!("/courses/{course}/members?role=student")
+        },
+        crate::cache::Kind::Revalidate,
+        |path| async move { crate::api::get::<Vec<Member>>(&path).await },
+    );
+    let adding = editing.is_none();
+    let base = base.to_owned();
+    let save = move |_| {
+        let who = email.get_untracked().trim().to_lowercase();
+        if who.is_empty() {
+            return;
+        }
+        let mut body = serde_json::json!({ "note": note.get_untracked() });
+        for (k, p, special) in [
+            ("open", open, "always"),
+            ("due", due, "none"),
+            ("late_due", late, "none"),
+        ] {
+            if let Some(v) = value_of(&p.get_untracked(), special, from_input) {
+                body[k] = v.into();
+            }
+        }
+        let path = format!(
+            "{base}/dates/students/{}",
+            String::from(js_sys::encode_uri_component(&who))
+        );
+        busy.set(true);
+        refused.set(None);
+        leptos::task::spawn_local(async move {
+            match crate::api::put::<StudentDatesView>(&path, &body).await {
+                Ok(_) => {
+                    said_back.set(Some(format!("{who} has their own dates now.")));
+                    done();
+                }
+                Err(p) => refused.set(Some(p.message)),
+            }
+            busy.set(false);
+        });
+    };
+    let any = move || {
+        [open, due, late]
+            .iter()
+            .any(|p| !p.with(|p| matches!(p, Pick::Below)))
+    };
+    let body = view! {
+        {if adding {
+            view! {
+                <label class="stack g-1 small">"Student"
+                    <input class="input" type="email" list="dp-students" placeholder="their email" autocomplete="off"
+                        prop:value=move || email.get() on:input=move |e| email.set(event_target_value(&e))/>
+                </label>
+                <datalist id="dp-students">
+                    {move || students.get().and_then(Result::ok).map(|list| list.into_iter().map(|m| view! {
+                        <option value=m.email.clone()>{m.name.clone()}</option>
+                    }).collect_view())}
+                </datalist>
+            }.into_any()
+        } else {
+            view! { <p class="small">{move || email.get()}</p> }.into_any()
+        }}
+        <p class="small muted">"Each date is the assignment’s unless set here."</p>
+        <PickRow label="Opens" pick=open below=below_label("The assignment’s", a_open.as_deref()) special="Always"/>
+        <PickRow label="Due" pick=due below=below_label("The assignment’s", a_due.as_deref()) special="No deadline"/>
+        <PickRow label="Late until" pick=late below=below_label("The assignment’s", a_late.as_deref()) special="No late window"/>
+        <label class="stack g-1 small">"Note (staff see it)"
+            <input class="input" placeholder="e.g. DRC accommodation" prop:value=move || note.get() on:input=move |e| note.set(event_target_value(&e))/>
+        </label>
+    }
+    .into_any();
+    let go = view! {
+        <button class="btn btn-primary" type="button" disabled=move || busy.get() || !any() || email.with(|e| !e.contains('@'))
+            on:click=save>"Save"</button>
+    }
+    .into_any();
+    (
+        if adding {
+            "Give a student their own dates"
+        } else {
+            "Change their dates"
+        }
+        .to_owned(),
+        body,
+        go,
+    )
+}
+
+fn import(
+    base: &str,
+    busy: RwSignal<bool>,
+    said_back: RwSignal<Option<String>>,
+    refused: RwSignal<Option<String>>,
+    done: impl Fn() + Copy + Send + Sync + 'static,
+) -> (String, AnyView, AnyView) {
+    let file = RwSignal::new_local(None::<web_sys::File>);
+    let over = RwSignal::new(false);
+    let preview = RwSignal::new(None::<DatesImport>);
+    let input = NodeRef::<leptos::html::Input>::new();
+    let path = format!("{base}/dates/students/import");
+    let send = move |dry: bool| {
+        let Some(f) = file.get_untracked() else {
+            return;
+        };
+        let path = format!("{path}{}", if dry { "?dry_run=true" } else { "" });
+        busy.set(true);
+        refused.set(None);
+        leptos::task::spawn_local(async move {
+            match crate::api::post_file::<DatesImport>(&path, "text/csv", &f).await {
+                Ok(r) if dry => preview.set(Some(r)),
+                Ok(r) => {
+                    said_back.set(Some(import_line(&r, false)));
+                    done();
+                }
+                Err(p) => refused.set(Some(p.message)),
+            }
+            busy.set(false);
+        });
+    };
+    let send = StoredValue::new(send);
+    let take = move |f: Option<web_sys::File>| {
+        file.set(f);
+        preview.set(None);
+        refused.set(None);
+    };
+    let body = view! {
+        {move || match file.get() {
+            None => view! {
+                <div class=move || if over.get() { "drop is-over" } else { "drop" }
+                    on:dragover=move |e: web_sys::DragEvent| { e.prevent_default(); over.set(true); }
+                    on:dragleave=move |_| over.set(false)
+                    on:drop=move |e: web_sys::DragEvent| {
+                        e.prevent_default();
+                        over.set(false);
+                        take(e.data_transfer().and_then(|d| d.files()).and_then(|l| l.get(0)));
+                    }>
+                    <span class="dz-ic" aria-hidden="true"><Icon name="upload"/></span>
+                    <span class="strong">"Drop the dates file here"</span>
+                    <span class="small muted">"a .csv file"</span>
+                    <button class="btn btn-sm" type="button" on:click=move |_| { if let Some(i) = input.get() { i.click(); } }>"Choose file"</button>
+                </div>
+            }.into_any(),
+            Some(f) => view! {
+                <ul class="filelist"><li>
+                    <span class="fn">{f.name()}</span>
+                    <button class="btn-link small" type="button" on:click=move |_| take(None)>"Choose another"</button>
+                </li></ul>
+            }.into_any(),
+        }}
+        <input type="file" accept=".csv,text/csv" class="sr-only" tabindex="-1" aria-hidden="true" node_ref=input
+            on:change=move |_| take(input.get_untracked().and_then(|i| i.files()).and_then(|l| l.get(0)))/>
+        <details class="fmt" open>
+            <summary class="small">"The file’s format"</summary>
+            <div class="stack g-2 small">
+                <span>"A CSV with a header row: "<span class="mono">"email"</span>", then any of "<span class="mono">"open"</span>", "<span class="mono">"due"</span>", "<span class="mono">"late_due"</span>" and "<span class="mono">"note"</span>". Dates are RFC 3339 times with an offset; "<span class="mono">"none"</span>" takes a deadline away; an empty cell keeps the assignment’s."</span>
+                <pre class="code small">"email,due,late_due,note\nl.nguyen@ufl.edu,2026-12-22T23:59:00-05:00,2026-12-24T23:59:00-05:00,DRC\nf.acosta@ufl.edu,none,,"</pre>
+                <span>"A student listed again gets these dates instead of their old ones."</span>
+            </div>
+        </details>
+        {move || preview.get().map(|p| view! {
+            <div class="stack g-1"><span class="small strong">"Preview"</span>
+                <ul class="hist-list small" role="status">
+                    <li>{import_line(&p, true)}</li>
+                    {p.skipped.iter().map(|s| view! { <li>{format!("Line {} skipped: {}", s.line, s.why)}</li> }).collect_view()}
+                </ul>
+            </div>
+        })}
+    }
+    .into_any();
+    let go = view! {
+        {move || if preview.with(Option::is_none) {
+            view! { <button class="btn btn-primary" type="button" disabled=move || busy.get() || file.with(Option::is_none)
+                on:click=move |_| send.with_value(|s| s(true))><Icon name="eye" small=true/>"Preview"</button> }.into_any()
+        } else {
+            view! { <button class="btn btn-primary" type="button" disabled=move || busy.get()
+                on:click=move |_| send.with_value(|s| s(false))><Icon name="upload" small=true/>"Import"</button> }.into_any()
+        }}
+    }
+    .into_any();
+    ("Import students’ dates".to_owned(), body, go)
+}
+
+/// What an import did (or would do), in a line.
+pub fn import_line(r: &DatesImport, dry: bool) -> String {
+    let people = |n: usize| format!("{n} {}", if n == 1 { "student" } else { "students" });
+    match dry {
+        true => format!(
+            "{} would get their own dates; {} would have theirs replaced",
+            people(r.set),
+            people(r.replaced)
+        ),
+        false => format!(
+            "{} got their own dates; {} had theirs replaced",
+            people(r.set),
+            people(r.replaced)
+        ),
+    }
+}
+
+fn remove(
+    base: &str,
+    email: String,
+    busy: RwSignal<bool>,
+    said_back: RwSignal<Option<String>>,
+    refused: RwSignal<Option<String>>,
+    done: impl Fn() + Copy + Send + Sync + 'static,
+) -> (String, AnyView, AnyView) {
+    let path = format!(
+        "{base}/dates/students/{}",
+        String::from(js_sys::encode_uri_component(&email))
+    );
+    let who = email.clone();
+    let go = move |_| {
+        let (path, who) = (path.clone(), who.clone());
+        busy.set(true);
+        refused.set(None);
+        leptos::task::spawn_local(async move {
+            match crate::api::delete::<serde_json::Value>(&path).await {
+                Ok(_) => {
+                    said_back.set(Some(format!("{who} follows the assignment’s dates again.")));
+                    done();
+                }
+                Err(p) => refused.set(Some(p.message)),
+            }
+            busy.set(false);
+        });
+    };
+    let body =
+        view! { <p>{format!("{email} will follow the assignment’s dates again.")}</p> }.into_any();
+    let go = view! { <button class="btn btn-danger" type="button" disabled=move || busy.get() on:click=go>"Remove"</button> }.into_any();
+    ("Remove their own dates?".to_owned(), body, go)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_become_what_the_api_wants() {
+        let conv = |v: &str| Some(format!("{v}Z"));
+        assert_eq!(value_of(&Pick::Below, "none", conv), None);
+        assert_eq!(
+            value_of(&Pick::Special, "none", conv).as_deref(),
+            Some("none")
+        );
+        assert_eq!(
+            value_of(&Pick::At("2026-12-22T23:59".into()), "none", conv).as_deref(),
+            Some("2026-12-22T23:59Z")
+        );
+        assert_eq!(pick_of(Some("always"), |v| v.to_owned()), Pick::Special);
+        assert_eq!(pick_of(None, |v| v.to_owned()), Pick::Below);
+    }
+
+    #[test]
+    fn a_later_due_date_takes_the_late_window_along() {
+        let day = 86_400_000.0;
+        let below = (Some(10.0 * day), Some(12.0 * day));
+        assert_eq!(
+            grace_fill(below, 15.0 * day),
+            Some(17.0 * day),
+            "two days' grace kept"
+        );
+        assert_eq!(
+            grace_fill(below, 11.0 * day),
+            None,
+            "still inside the late window"
+        );
+        assert_eq!(
+            grace_fill((Some(10.0 * day), None), 15.0 * day),
+            None,
+            "no late window to keep"
+        );
+    }
+
+    #[test]
+    fn an_import_reads_as_a_line() {
+        let r = DatesImport {
+            set: 1,
+            replaced: 2,
+            skipped: vec![],
+        };
+        assert_eq!(
+            import_line(&r, true),
+            "1 student would get their own dates; 2 students would have theirs replaced"
+        );
+    }
+}

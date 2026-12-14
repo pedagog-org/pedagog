@@ -641,3 +641,9 @@ pre.out { max-height: 360px; overflow: auto; }
 @media (max-width: 760px) {
   .alist th:nth-child(5), .alist td:nth-child(5), .alist th:nth-child(6), .alist td:nth-child(6) { display: none; }
 }
+
+/* ---------- dates ---------- */
+.dates-kv dd { align-items: center; }
+.own-list { list-style: none; margin: 0; padding: 0; }
+.own-row { display: flex; gap: 12px; align-items: center; padding: 12px 20px; border-top: 1px solid var(--border); }
+.own-list .own-row:first-child { margin-top: 12px; }
