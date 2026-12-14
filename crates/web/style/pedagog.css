@@ -195,7 +195,7 @@ textarea.input { height: auto; min-height: 88px; padding: 10px 12px; line-height
 .b-accent { background: var(--accent-soft); color: var(--accent-text); border-color: transparent; }
 .b-outline { background: transparent; }
 .chip { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--r-full); font-size: 11.5px; font-weight: 500; background: var(--surface-3); color: var(--text-2); white-space: nowrap; }
-.chip-instructor { background: var(--accent-soft); color: var(--accent-text); }
+.chip-instructor { background: var(--staff-soft); color: var(--staff); }
 .chip-grader { background: var(--info-soft); color: var(--info); }
 .chip-student { background: var(--neutral-soft); color: var(--neutral); }
 .chip-admin { background: var(--staff-soft); color: var(--staff); }
