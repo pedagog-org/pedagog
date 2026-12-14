@@ -116,20 +116,31 @@ pub fn status_text(dates: &Dates, now: OffsetDateTime) -> String {
 }
 
 /// Each field's value in effect and where it comes from.
-fn dates_view(p: &Policy) -> serde_json::Value {
+fn dates_view(p: &Policy) -> pedagog_core::api::DatesShown {
+    use pedagog_core::api::{DateField, DatesShown, DatesView};
     let field = |course: Option<String>, file: Option<String>| match (course, file) {
-        (Some(c), _) => serde_json::json!({ "value": c, "from": "course" }),
-        (None, Some(f)) => serde_json::json!({ "value": f, "from": "file" }),
-        (None, None) => serde_json::Value::Null,
+        (Some(c), _) => Some(DateField {
+            value: c,
+            from: "course".into(),
+        }),
+        (None, Some(f)) => Some(DateField {
+            value: f,
+            from: "file".into(),
+        }),
+        (None, None) => None,
     };
     let (c, f) = (&p.course_dates, &p.file.dates);
-    let status = status_text(&p.dates(), OffsetDateTime::now_utc());
-    serde_json::json!({
-        "open": field(text(c.open), text(f.open)),
-        "due": field(text(c.due), text(f.due)),
-        "late_due": field(text(c.late_due), text(f.late_due)),
-        "status": status,
-    })
+    DatesShown {
+        open: field(text(c.open), text(f.open)),
+        due: field(text(c.due), text(f.due)),
+        late_due: field(text(c.late_due), text(f.late_due)),
+        status: status_text(&p.dates(), OffsetDateTime::now_utc()),
+        file: DatesView {
+            open: text(f.open),
+            due: text(f.due),
+            late_due: text(f.late_due),
+        },
+    }
 }
 
 /// `GET …/policy`: the dates in effect, field by field (anyone in the course).

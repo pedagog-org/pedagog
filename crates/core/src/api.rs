@@ -874,3 +874,25 @@ pub struct PolicyImport {
     pub replaced: usize,
     pub skipped: Vec<SkippedRow>,
 }
+
+/// One of an assignment's dates in effect, and where it comes from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DateField {
+    /// A time; `always` (open); or `none` (a deadline the course took away).
+    pub value: String,
+    /// `course` (an edit) or `file` (the assignment file's).
+    pub from: String,
+}
+
+/// `GET …/assignments/{a}/dates`: the dates in effect, field by field.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatesShown {
+    pub open: Option<DateField>,
+    pub due: Option<DateField>,
+    pub late_due: Option<DateField>,
+    /// "open", "open, late", or why it's closed.
+    pub status: String,
+    /// The assignment file's own dates, for "reset to the file's".
+    #[serde(default)]
+    pub file: DatesView,
+}
