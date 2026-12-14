@@ -429,7 +429,7 @@ fn MemberPeek(m: Member, ctx: PeekCtx) -> impl IntoView {
                         </label>
                     </div>
                     <label class="stack g-1 small">"Role"
-                        <select class="input" on:change=move |e| role_now.set(event_target_value(&e))>
+                        <select class="input sel" prop:value=move || role_now.get() on:change=move |e| role_now.set(event_target_value(&e))>
                             {["student", "grader", "instructor"].into_iter().map(|r| view! {
                                 <option value=r selected=move || role_now.with(|x| x == r)>{r}</option>
                             }).collect_view()}
@@ -638,6 +638,34 @@ mod browser {
         click(&page, ".pop-menu label:nth-of-type(2) input");
         settle(10).await;
         assert_eq!(names(&page), ["Mia Brandt"], "graders only");
+    }
+
+    #[wasm_bindgen_test]
+    async fn changes_wait_for_save_and_discard_puts_them_back() {
+        let page = list(true);
+        settle(10).await;
+        click(&page, ".mitem:nth-of-type(2)");
+        settle(10).await;
+        let select: web_sys::HtmlSelectElement = page
+            .query_selector(".tri-peek select, .inpeek select")
+            .unwrap()
+            .unwrap()
+            .unchecked_into();
+        assert_eq!(select.value(), "student");
+        select.set_value("grader");
+        select
+            .dispatch_event(&web_sys::Event::new("change").unwrap())
+            .unwrap();
+        settle(10).await;
+        assert!(text(&page, ".tri-peek, .inpeek").contains("Discard"));
+        click(&page, ".tri-peek .btn-ghost, .inpeek .btn-ghost");
+        settle(10).await;
+        assert_eq!(
+            select.value(),
+            "student",
+            "the dropdown shows the role again"
+        );
+        assert!(!text(&page, ".tri-peek, .inpeek").contains("Discard"));
     }
 
     #[wasm_bindgen_test]

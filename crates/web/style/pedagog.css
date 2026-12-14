@@ -620,3 +620,4 @@ pre.out { max-height: 360px; overflow: auto; }
 @media (max-width: 520px) { .grid2 { grid-template-columns: minmax(0, 1fr); } }
 .fmt > summary { cursor: pointer; color: var(--text-2); }
 .fmt[open] > summary { margin-bottom: 8px; }
+.input.sel { width: auto; min-width: 150px; align-self: flex-start; }

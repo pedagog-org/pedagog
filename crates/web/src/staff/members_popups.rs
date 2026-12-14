@@ -189,7 +189,7 @@ fn add(
             </label>
         </div>
         <label class="stack g-1 small">"Role"
-            <select class="input" on:change=move |e| role.set(event_target_value(&e))>
+            <select class="input sel" prop:value=move || role.get() on:change=move |e| role.set(event_target_value(&e))>
                 {["student", "grader", "instructor"].into_iter().map(|r| view! {
                     <option value=r selected=move || role.with(|x| x == r)>{r}</option>
                 }).collect_view()}
