@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO student_dates (assignment_id, user_id, dates, note, set_by)\n         VALUES ($1, $2, $3::text::jsonb, $4, $5)\n         ON CONFLICT (assignment_id, user_id) DO UPDATE\n           SET dates = EXCLUDED.dates, note = EXCLUDED.note,\n               set_by = EXCLUDED.set_by, set_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "eec59c5b2e08d81c38ee7c3232a31aeeac366bcb651502495df8ee1b0d361071"
+}

@@ -7,7 +7,9 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use pedagog_core::recipe::policy::{Acceptance, AssignmentPolicy, DateEdits, Dates, Instant, Open};
+use pedagog_core::recipe::policy::{
+    Acceptance, AssignmentPolicy, DateEdits, Dates, Deadline, Instant, Open,
+};
 use pedagog_core::results::Results;
 use pedagog_store::Assignment;
 use pedagog_store::db::assignments as db;
@@ -75,6 +77,11 @@ fn open_text(o: Option<Open>) -> Option<String> {
     o.map(String::from)
 }
 
+/// A deadline edit as text: a time, or `none`.
+fn deadline_text(d: Option<Deadline>) -> Option<String> {
+    d.map(String::from)
+}
+
 fn instant_text(i: Option<Instant>) -> Option<String> {
     i.map(String::from)
 }
@@ -99,8 +106,8 @@ fn dates_view(p: &Policy) -> serde_json::Value {
     let status = status_text(&p.dates(), OffsetDateTime::now_utc());
     serde_json::json!({
         "open": field(open_text(c.open), open_text(f.open)),
-        "due": field(instant_text(c.due), instant_text(f.due)),
-        "late_due": field(instant_text(c.late_due), instant_text(f.late_due)),
+        "due": field(deadline_text(c.due), instant_text(f.due)),
+        "late_due": field(deadline_text(c.late_due), instant_text(f.late_due)),
         "status": status,
     })
 }
@@ -136,10 +143,11 @@ pub async fn set_dates(
     let a = find(&state, &access.course.id, &slug).await?;
     let bad = |e: String| refused(StatusCode::BAD_REQUEST, e);
     let open = body.open.map(Open::try_from).transpose().map_err(bad)?;
-    let due = body.due.map(Instant::try_from).transpose().map_err(bad)?;
+    // A time, or `none`: no deadline, whatever the file says.
+    let due = body.due.map(Deadline::try_from).transpose().map_err(bad)?;
     let late_due = body
         .late_due
-        .map(Instant::try_from)
+        .map(Deadline::try_from)
         .transpose()
         .map_err(bad)?;
     if open.is_none() && due.is_none() && late_due.is_none() {
@@ -270,10 +278,10 @@ pub fn date_diff(file: &Dates, course: &DateEdits) -> Vec<serde_json::Value> {
         }
     };
     check("open", open_text(course.open), open_text(file.open));
-    check("due", instant_text(course.due), instant_text(file.due));
+    check("due", deadline_text(course.due), instant_text(file.due));
     check(
         "late_due",
-        instant_text(course.late_due),
+        deadline_text(course.late_due),
         instant_text(file.late_due),
     );
     out

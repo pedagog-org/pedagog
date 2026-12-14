@@ -9,6 +9,7 @@ use sqlx::postgres::PgPoolOptions;
 pub mod accounts;
 pub mod assignments;
 pub mod builds;
+pub mod dates;
 pub mod events;
 pub mod history;
 pub mod maintenance;

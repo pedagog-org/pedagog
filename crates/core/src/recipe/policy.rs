@@ -70,9 +70,53 @@ pub struct DateEdits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open: Option<Open>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub due: Option<Instant>,
+    pub due: Option<Deadline>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub late_due: Option<Instant>,
+    pub late_due: Option<Deadline>,
+}
+
+impl DateEdits {
+    pub fn is_empty(&self) -> bool {
+        self.open.is_none() && self.due.is_none() && self.late_due.is_none()
+    }
+}
+
+/// An edit of a deadline: a time, or `none` (no deadline, whatever is below).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Deadline {
+    None,
+    At(Instant),
+}
+
+impl Deadline {
+    pub fn at(self) -> Option<Instant> {
+        match self {
+            Deadline::None => None,
+            Deadline::At(i) => Some(i),
+        }
+    }
+}
+
+impl TryFrom<String> for Deadline {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        if s == "none" {
+            Ok(Deadline::None)
+        } else {
+            Instant::try_from(s).map(Deadline::At)
+        }
+    }
+}
+
+impl From<Deadline> for String {
+    fn from(d: Deadline) -> Self {
+        match d {
+            Deadline::None => "none".to_owned(),
+            Deadline::At(i) => i.into(),
+        }
+    }
 }
 
 /// When submissions open.
@@ -181,10 +225,26 @@ impl Dates {
     /// The course's edits over the file's defaults, field by field (unchecked:
     /// call [`checked`](Self::checked) before saving edits).
     pub fn merged(file: &Dates, course: &DateEdits) -> Dates {
+        Dates::over(file, course)
+    }
+
+    /// `edits` over `base`, field by field: the file's dates under the
+    /// course's, those under a student's own. No due date means no late
+    /// window either.
+    pub fn over(base: &Dates, edits: &DateEdits) -> Dates {
+        let due = match edits.due {
+            Some(d) => d.at(),
+            None => base.due,
+        };
+        let late_due = match (edits.due, edits.late_due) {
+            (Some(Deadline::None), _) => None,
+            (_, Some(d)) => d.at(),
+            (_, None) => base.late_due,
+        };
         Dates {
-            open: course.open.or(file.open),
-            due: course.due.or(file.due),
-            late_due: course.late_due.or(file.late_due),
+            open: edits.open.or(base.open),
+            due,
+            late_due: late_due.filter(|_| due.is_some()),
         }
     }
 
@@ -321,6 +381,38 @@ impl Visibility {
 mod tests {
     use super::*;
 
+    #[test]
+    fn edits_layer_field_by_field_and_none_removes_a_deadline() {
+        let at = |s: &str| Instant::try_from(s.to_owned()).unwrap();
+        let file = Dates {
+            open: Some(Open::Always),
+            due: Some(at("2026-10-20T23:59:00Z")),
+            late_due: Some(at("2026-10-22T23:59:00Z")),
+        };
+        let course: DateEdits = serde_json::from_str(r#"{"due": "2026-10-21T23:59:00Z"}"#).unwrap();
+        let student: DateEdits =
+            serde_json::from_str(r#"{"late_due": "2026-10-25T23:59:00Z"}"#).unwrap();
+        let mine = Dates::over(&Dates::merged(&file, &course), &student);
+        assert_eq!(
+            (mine.due, mine.late_due),
+            (
+                Some(at("2026-10-21T23:59:00Z")),
+                Some(at("2026-10-25T23:59:00Z"))
+            )
+        );
+        let none: DateEdits = serde_json::from_str(r#"{"due": "none"}"#).unwrap();
+        let open_ended = Dates::merged(&file, &none);
+        assert_eq!(
+            (open_ended.due, open_ended.late_due),
+            (None, None),
+            "no due, no late window"
+        );
+        assert_eq!(serde_json::to_string(&none).unwrap(), r#"{"due":"none"}"#);
+        let no_late: DateEdits = serde_json::from_str(r#"{"late_due": "none"}"#).unwrap();
+        assert_eq!(Dates::merged(&file, &no_late).late_due, None);
+        assert_eq!(Dates::merged(&file, &no_late).due, file.due);
+    }
+
     fn policy(yaml: &str) -> Result<AssignmentPolicy, String> {
         serde_yaml::from_str(yaml).map_err(|e| e.to_string())
     }
@@ -424,12 +516,12 @@ mod tests {
     fn course_edits_override_field_by_field() {
         let file = policy(DATES).unwrap().dates;
         let course = DateEdits {
-            due: Some(Instant(at("2026-09-15T23:59:00-04:00"))),
+            due: Some(Deadline::At(Instant(at("2026-09-15T23:59:00-04:00")))),
             ..Default::default()
         };
         let merged = Dates::merged(&file, &course);
         assert_eq!(merged.open, file.open);
-        assert_eq!(merged.due, course.due);
+        assert_eq!(merged.due, course.due.and_then(Deadline::at));
         assert_eq!(merged.late_due, file.late_due);
 
         // An edit that needs the file's due date reads back fine on its own.
