@@ -60,11 +60,12 @@ pub fn earlier(course: &Dates, mine: &Dates) -> bool {
     before(mine.due, course.due) || before(mine.late_due, course.late_due)
 }
 
+/// A CSV's rows (`email`, edits, note) and `(line, why)` for those skipped.
+pub type Rows = (Vec<(String, DateEdits, String)>, Vec<(usize, String)>);
+
 /// A dates CSV: `email,open,due,late_due,note` with a header; empty cells
 /// leave that date to the course. Returns the rows and `(line, why)` skips.
-pub fn parse_csv(
-    text: &str,
-) -> Result<(Vec<(String, DateEdits, String)>, Vec<(usize, String)>), String> {
+pub fn parse_csv(text: &str) -> Result<Rows, String> {
     let mut reader = csv::ReaderBuilder::new()
         .flexible(true)
         .trim(csv::Trim::All)
