@@ -1870,6 +1870,117 @@ fn web_live(e: &Env) -> Result<String> {
     })
 }
 
+/// An instructor imports a roster in the browser (preview, then import), then
+/// drops the new student and restores them.
+fn web_members(e: &Env) -> Result<String> {
+    let (course, prof) = (e.course.clone(), Persona::new("prof", &e.prof.email));
+    let newbie = format!("e2e-newbie-{}@{D}", std::process::id());
+    let csv = e.file("roster.csv");
+    std::fs::write(
+        &csv,
+        format!(
+            "email,name\n{newbie},\"Newman, Bea\"\n{},\n",
+            student("good").email
+        ),
+    )
+    .map_err(|x| x.to_string())?;
+    let csv = csv.display().to_string();
+    in_browser("web-members", |c| async move {
+        use fantoccini::Locator;
+        log_in(&c, &prof).await?;
+        c.goto(&format!("{}/courses/{course}/members", base()))
+            .await
+            .map_err(cmd)?;
+        let click = |css: String| {
+            let c = c.clone();
+            async move {
+                element(&c, Duration::from_secs(30), &css)
+                    .await?
+                    .click()
+                    .await
+                    .map_err(cmd)
+            }
+        };
+        let by_text = |text: &'static str| {
+            let c = c.clone();
+            async move {
+                c.wait()
+                    .at_most(Duration::from_secs(30))
+                    .for_element(Locator::XPath(&format!("//button[contains(., '{text}')]")))
+                    .await
+                    .map_err(|x| format!("waiting for {text}: {x}"))?
+                    .click()
+                    .await
+                    .map_err(cmd)
+            }
+        };
+        by_text("Import roster").await?;
+        element(&c, Duration::from_secs(10), "input[type=file]")
+            .await?
+            .send_keys(&csv)
+            .await
+            .map_err(cmd)?;
+        by_text("Preview").await?;
+        let preview = element(&c, Duration::from_secs(30), ".dialog-b [role=status]")
+            .await?
+            .text()
+            .await
+            .map_err(cmd)?;
+        require(
+            preview.contains("1 person would be added")
+                && preview.contains("1 person already enrolled"),
+            || format!("the preview says {preview:?}"),
+        )?;
+        click(".dialog-f .btn-primary".into()).await?;
+        c.wait()
+            .at_most(Duration::from_secs(30))
+            .for_element(Locator::XPath("//*[contains(., 'Imported')]/following-sibling::ul[contains(., '1 person added')] | //ul[@role='status'][contains(., '1 person added')]"))
+            .await
+            .map_err(|x| format!("waiting for the import's result: {x}"))?;
+        by_text("Close").await?;
+        c.goto(&format!("{}/courses/{course}/members", base()))
+            .await
+            .map_err(cmd)?;
+        let row = "//button[contains(@class,'mitem')][.//*[contains(., 'Bea Newman')]]".to_owned();
+        c.wait()
+            .at_most(Duration::from_secs(30))
+            .for_element(Locator::XPath(&row))
+            .await
+            .map_err(|x| format!("waiting for Bea Newman's row: {x}"))?
+            .click()
+            .await
+            .map_err(cmd)?;
+        by_text("Drop").await?;
+        click(".dialog-f .btn-danger".into()).await?;
+        c.wait()
+            .at_most(Duration::from_secs(30))
+            .for_element(Locator::XPath(
+                "//*[@role='status'][contains(., 'Dropped')]",
+            ))
+            .await
+            .map_err(|x| format!("waiting for the drop: {x}"))?;
+        click("button[aria-label='Show dropped members']".into()).await?;
+        c.wait()
+            .at_most(Duration::from_secs(30))
+            .for_element(Locator::XPath(&format!(
+                "{row}[.//*[contains(., 'dropped')]]"
+            )))
+            .await
+            .map_err(|x| format!("waiting for the dropped badge: {x}"))?;
+        by_text("Restore").await?;
+        c.wait()
+            .at_most(Duration::from_secs(30))
+            .for_element(Locator::XPath(
+                "//*[@role='status'][contains(., 'Restored')]",
+            ))
+            .await
+            .map_err(|x| format!("waiting for the restore: {x}"))?;
+        Ok(format!(
+            "imported {newbie} in the browser (preview first), dropped and restored them"
+        ))
+    })
+}
+
 type Check = fn(&Env) -> Result<String>;
 
 /// A check: what it builds on, its lane (checks in a lane share state, such as
@@ -2067,6 +2178,7 @@ const CHECKS: &[Spec] = &[
         &["upload_example_validates"],
         BROWSER,
     ),
+    spec("web_members", web_members, &[], BROWSER),
     spec("nested_feedback", nested_feedback, &[], NESTED),
     spec("staff_web_upload", staff_web_upload, &[], STAFF),
     spec(

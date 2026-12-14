@@ -169,6 +169,11 @@ fn one_off(a: &str, b: &str) -> bool {
 /// Every word typed matches some word of the name or email, in any order:
 /// as part of it, or from four letters on, with one typo.
 pub fn matches(r: &ResultRow, search: &str) -> bool {
+    fuzzy(&format!("{} {}", r.name, r.email), search)
+}
+
+/// [`matches`] over any text.
+pub fn fuzzy(text: &str, search: &str) -> bool {
     let words = |s: &str| -> Vec<String> {
         s.to_lowercase()
             .split(|c: char| !c.is_alphanumeric())
@@ -177,7 +182,7 @@ pub fn matches(r: &ResultRow, search: &str) -> bool {
             .collect()
     };
     let typed = words(search);
-    let have = words(&format!("{} {}", r.name, r.email));
+    let have = words(text);
     typed.iter().all(|t| {
         have.iter().any(|w| {
             w.contains(t.as_str())

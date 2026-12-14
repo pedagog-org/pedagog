@@ -43,6 +43,7 @@ fn App() -> impl IntoView {
                 <Route path=path!("/") view=pages::home::Home/>
                 <Route path=path!("/courses/:course") view=pages::course::Course/>
                 <Route path=path!("/courses/:course/upload") view=staff::upload::Upload/>
+                <Route path=path!("/courses/:course/members") view=staff::members::Members/>
                 <Route path=path!("/courses/:course/assignments/:assignment") view=pages::assignment::Assignment/>
                 <Route path=path!("/courses/:course/assignments/:assignment/upload") view=staff::upload::Upload/>
                 <Route path=path!("/courses/:course/assignments/:assignment/builds/:build") view=staff::build::Build/>

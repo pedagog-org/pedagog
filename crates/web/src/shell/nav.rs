@@ -45,7 +45,8 @@ pub fn CourseNav(course: Signal<String>) -> impl IntoView {
                                     let on = if tail.is_empty() { path == here || path.starts_with(&format!("{here}/assignments")) } else { path.starts_with(&here) };
                                     on.then_some("page")
                                 };
-                                view! { <A href=href attr:class="navlink" attr:aria-current=cur>{label}</A> }
+                                // `exact`: the router would also mark /courses/c current under every course page.
+                                view! { <A href=href exact=true attr:class="navlink" attr:aria-current=cur>{label}</A> }
                             })
                             .collect_view()
                     }}

@@ -30,6 +30,11 @@ pub fn Course() -> impl IntoView {
                     <h1 class="title">"Assignments"</h1>
                     <p class="muted small">"Times are in your time zone ("<abbr class="t" title=zone_long.clone()>{zone.clone()}</abbr>")."</p>
                 </div>
+                {move || (!student() && crate::staff::manages(&session, &course.get())).then(|| view! {
+                    <A href=format!("/courses/{}/upload", course.get()) attr:class="btn btn-sm">
+                        <crate::components::icons::Icon name="upload" small=true/>"Upload assignment"
+                    </A>
+                })}
             </div>
             {move || if student() { view! { <StudentList course=course/> }.into_any() } else { view! { <crate::staff::list::StaffList course=course/> }.into_any() }}
         </Shell>
