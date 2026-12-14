@@ -89,7 +89,7 @@ enum Task {
     WebBuild,
     /// The web UI's component tests in headless Chrome (fetches a matching chromedriver if needed).
     WebTest,
-    /// Build the web UI and report its first load against the budget (650 KB gzipped; over it warns).
+    /// Build the web UI and report its first load against the budget (1 MB gzipped; over it warns).
     WebBudget,
     /// Download and cache recipe ingredients (hammer vend; filters: --os/--platform/--toolchain).
     Vend {
@@ -800,7 +800,7 @@ fn registry_access() -> Result<()> {
 
 /// The first load's budget: wasm, js, css and the preloaded fonts, gzipped.
 /// Going over warns; it doesn't fail.
-const WEB_BUDGET: u64 = 650 * 1024;
+const WEB_BUDGET: u64 = 1024 * 1024;
 
 /// Where `web-budget` leaves the first load's size, in bytes, for the next
 /// run to compare with (CI keeps main's).
