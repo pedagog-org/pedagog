@@ -1951,6 +1951,7 @@ fn web_members(e: &Env) -> Result<String> {
             .await
             .map_err(cmd)?;
         by_text("Drop").await?;
+        click(".dialog-f .btn-danger".into()).await?;
         c.wait()
             .at_most(Duration::from_secs(30))
             .for_element(Locator::XPath(

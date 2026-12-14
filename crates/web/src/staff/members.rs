@@ -406,16 +406,24 @@ fn MemberPeek(m: Member, ctx: PeekCtx) -> impl IntoView {
     };
     let membership = StoredValue::new(membership);
     let who = shown(&m);
+    // A popup: dropping takes their access (restorable), so it asks first.
     let confirm = move || {
         let who = who.clone();
         confirming.get().then(|| view! {
-            <div class="alert alert-fail small">
-                <div class="body stack g-2">
-                    <span>{if mine { "Drop yourself from this course? You lose access; an instructor can restore you.".to_owned() } else { format!("Drop {who}? They lose access and keep their history; you can restore them.") }}</span>
-                    <div class="row g-2">
-                        <button class="btn btn-sm btn-danger" type="button" disabled=move || busy.get()
+            <div class="backdrop">
+                <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="drop-h">
+                    <h2 class="dialog-h" id="drop-h">{if mine { "Drop yourself?".to_owned() } else { format!("Drop {who}?") }}</h2>
+                    <div class="dialog-b">
+                        <p>{if mine {
+                            "You lose access to this course. An instructor can restore you.".to_owned()
+                        } else {
+                            "They lose access to this course and keep their submissions and history. You can restore them later.".to_owned()
+                        }}</p>
+                    </div>
+                    <div class="dialog-f">
+                        <button class="btn btn-ghost" type="button" on:click=move |_| confirming.set(false)>"Cancel"</button>
+                        <button class="btn btn-danger" type="button" disabled=move || busy.get()
                             on:click=move |_| membership.with_value(|f| f(true))>{if mine { "Drop myself" } else { "Drop" }}</button>
-                        <button class="btn btn-sm btn-ghost" type="button" on:click=move |_| confirming.set(false)>"Cancel"</button>
                     </div>
                 </div>
             </div>
@@ -463,7 +471,7 @@ fn MemberPeek(m: Member, ctx: PeekCtx) -> impl IntoView {
                         })}
                         <span class="spacer"></span>
                         <button class="btn btn-sm btn-danger-outline" type="button" disabled=move || busy.get() || confirming.get()
-                            on:click=move |_| confirming.set(true)>{if mine { "Drop myself…" } else { "Drop…" }}</button>
+                            on:click=move |_| confirming.set(true)>{if mine { "Drop myself" } else { "Drop" }}</button>
                     </div>
                 </div>
             })}
@@ -485,7 +493,7 @@ fn MemberPeek(m: Member, ctx: PeekCtx) -> impl IntoView {
                     <div class="row g-2">
                         <span class="spacer"></span>
                         <button class="btn btn-sm btn-danger-outline" type="button" disabled=move || busy.get() || confirming.get()
-                            on:click=move |_| confirming.set(true)>"Drop myself…"</button>
+                            on:click=move |_| confirming.set(true)>"Drop myself"</button>
                     </div>
                     {confirm}
                 }.into_any()),
