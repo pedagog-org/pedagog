@@ -406,6 +406,21 @@ fn MemberPeek(m: Member, ctx: PeekCtx) -> impl IntoView {
     };
     let membership = StoredValue::new(membership);
     let who = shown(&m);
+    let confirm = move || {
+        let who = who.clone();
+        confirming.get().then(|| view! {
+            <div class="alert alert-fail small">
+                <div class="body stack g-2">
+                    <span>{if mine { "Drop yourself from this course? You lose access; an instructor can restore you.".to_owned() } else { format!("Drop {who}? They lose access and keep their history; you can restore them.") }}</span>
+                    <div class="row g-2">
+                        <button class="btn btn-sm btn-danger" type="button" disabled=move || busy.get()
+                            on:click=move |_| membership.with_value(|f| f(true))>{if mine { "Drop myself" } else { "Drop" }}</button>
+                        <button class="btn btn-sm btn-ghost" type="button" on:click=move |_| confirming.set(false)>"Cancel"</button>
+                    </div>
+                </div>
+            </div>
+        })
+    };
     view! {
         <div class="card-head">
             <span class="stack"><span class="strong">{shown(&m)}</span><span class="xs faint">{m.email.clone()}</span></span>
@@ -446,6 +461,9 @@ fn MemberPeek(m: Member, ctx: PeekCtx) -> impl IntoView {
                                     role_now.set(r.clone());
                                 } }>"Discard"</button>
                         })}
+                        <span class="spacer"></span>
+                        <button class="btn btn-sm btn-danger-outline" type="button" disabled=move || busy.get() || confirming.get()
+                            on:click=move |_| confirming.set(true)>{if mine { "Drop myself…" } else { "Drop…" }}</button>
                     </div>
                 </div>
             })}
@@ -462,25 +480,14 @@ fn MemberPeek(m: Member, ctx: PeekCtx) -> impl IntoView {
                         </button>
                     </div>
                 }.into_any()),
-                (false, true, _) | (false, false, true) => Some(view! {
-                    <div class="divider"></div>
-                    {move || if confirming.get() {
-                        view! {
-                            <div class="stack g-2">
-                                <span class="small">{if mine { "Drop yourself from this course? You lose access; an instructor can restore you.".to_owned() } else { format!("Drop {who}? They lose access and keep their history; you can restore them.") }}</span>
-                                <div class="row g-2">
-                                    <button class="btn btn-sm btn-danger" type="button" disabled=move || busy.get()
-                                        on:click=move |_| membership.with_value(|f| f(true))>{if mine { "Drop myself" } else { "Drop" }}</button>
-                                    <button class="btn btn-sm btn-ghost" type="button" on:click=move |_| confirming.set(false)>"Cancel"</button>
-                                </div>
-                            </div>
-                        }.into_any()
-                    } else {
-                        view! {
-                            <div><button class="btn btn-sm btn-danger" type="button" disabled=move || busy.get()
-                                on:click=move |_| confirming.set(true)>{if mine { "Drop myself…" } else { "Drop…" }}</button></div>
-                        }.into_any()
-                    }}
+                (false, true, _) => Some(view! { {confirm} }.into_any()),
+                (false, false, true) => Some(view! {
+                    <div class="row g-2">
+                        <span class="spacer"></span>
+                        <button class="btn btn-sm btn-danger-outline" type="button" disabled=move || busy.get() || confirming.get()
+                            on:click=move |_| confirming.set(true)>"Drop myself…"</button>
+                    </div>
+                    {confirm}
                 }.into_any()),
                 _ => None,
             }}
