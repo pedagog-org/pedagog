@@ -22,7 +22,8 @@ const PAGE: usize = 50;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Filter {
     pub search: String,
-    pub role: Option<&'static str>,
+    /// The roles shown; none chosen shows everyone.
+    pub roles: Vec<&'static str>,
     pub dropped: bool,
 }
 
@@ -31,7 +32,7 @@ pub fn arrange<'a>(members: &'a [Member], f: &Filter) -> Vec<&'a Member> {
     let mut out: Vec<&Member> = members
         .iter()
         .filter(|m| f.dropped || m.dropped_at.is_none())
-        .filter(|m| f.role.is_none_or(|r| m.role == r))
+        .filter(|m| f.roles.is_empty() || f.roles.contains(&m.role.as_str()))
         .filter(|m| fuzzy(&format!("{} {}", m.name, m.email), &f.search))
         .collect();
     out.sort_by_cached_key(|m| {
@@ -39,6 +40,25 @@ pub fn arrange<'a>(members: &'a [Member], f: &Filter) -> Vec<&'a Member> {
     });
     out
 }
+
+/// The filter's hover box: "Everyone", or the roles chosen.
+pub fn roles_said(roles: &[&str]) -> String {
+    if roles.is_empty() {
+        return "Everyone".to_owned();
+    }
+    let plural: Vec<String> = ROLES
+        .iter()
+        .filter(|(r, _)| roles.contains(r))
+        .map(|(_, label)| (*label).to_owned())
+        .collect();
+    format!("Only {}", plural.join(" and ").to_lowercase())
+}
+
+const ROLES: [(&str, &str); 3] = [
+    ("instructor", "Instructors"),
+    ("grader", "Graders"),
+    ("student", "Students"),
+];
 
 /// "12 students · 3 staff" (active ones).
 pub fn tally(members: &[Member]) -> String {
@@ -119,7 +139,7 @@ pub fn Members() -> impl IntoView {
                 </div>
                 {move || manages.get().then(|| view! {
                     <div class="row g-2">
-                        <button class="btn btn-sm" type="button" on:click=move |_| popup.set(Some(Which::Add))><Icon name="usercheck" small=true/>"Add people"</button>
+                        <button class="btn btn-sm" type="button" on:click=move |_| popup.set(Some(Which::Add))><Icon name="usercheck" small=true/>"Add a person"</button>
                         <button class="btn btn-sm" type="button" on:click=move |_| popup.set(Some(Which::Import))><Icon name="upload" small=true/>"Import roster"</button>
                     </div>
                 })}
@@ -178,12 +198,6 @@ fn List(
         ctx.said.set(None);
         ctx.refused.set(None);
     });
-    let roles: [(Option<&'static str>, &'static str); 4] = [
-        (None, "Everyone"),
-        (Some("instructor"), "Instructors"),
-        (Some("grader"), "Graders"),
-        (Some("student"), "Students"),
-    ];
     view! {
         <div class="toolbar rtools">
             <div class="search">
@@ -193,21 +207,28 @@ fn List(
                     on:input=move |e| filter.update(|f| f.search = event_target_value(&e))/>
             </div>
             <div class="pop-wrap">
-                <button type="button" class="btn btn-sm btn-ghost icon-btn" class:is-on=move || filter.with(|f| f.role.is_some())
-                    data-tip=move || filter.with(|f| roles.iter().find(|r| r.0 == f.role).map_or("Everyone", |r| r.1).to_owned())
+                <button type="button" class="btn btn-sm btn-ghost icon-btn" class:is-on=move || filter.with(|f| !f.roles.is_empty())
+                    data-tip=move || filter.with(|f| roles_said(&f.roles))
                     aria-label="Role" aria-haspopup="true" aria-expanded=move || menu.get().to_string() on:click=move |_| menu.update(|m| *m = !*m)>
                     <Icon name="filter"/>
                 </button>
                 {move || menu.get().then(|| view! {
-                    <div class="menu pop-menu sp-menu" role="menu">
-                        {roles.iter().map(|&(r, label)| view! {
-                            <button type="button" class="menu-item" class:is-active=move || filter.with(|f| f.role == r) role="menuitemradio"
-                                aria-checked=move || filter.with(|f| f.role == r).to_string()
-                                on:click=move |_| { filter.update(|f| f.role = r); menu.set(false); }>
-                                <span class="strong5">{label}</span>
-                                {move || filter.with(|f| f.role == r).then(|| view! { <Icon name="check"/> })}
-                            </button>
+                    <div class="menu pop-menu" role="group" aria-label="Roles shown">
+                        <span class="xs faint">"Filter by"</span>
+                        {ROLES.iter().map(|&(r, label)| view! {
+                            <label class="check small">
+                                <input type="checkbox" prop:checked=move || filter.with(|f| f.roles.contains(&r))
+                                    on:change=move |e| {
+                                        let on = event_target_checked(&e);
+                                        filter.update(|f| {
+                                            f.roles.retain(|x| *x != r);
+                                            if on { f.roles.push(r); }
+                                        });
+                                    }/>
+                                <span>{label}</span>
+                            </label>
                         }).collect_view()}
+                        <span class="xs faint">"None ticked shows everyone."</span>
                     </div>
                 })}
             </div>
@@ -291,26 +312,86 @@ fn MemberPeek(m: Member, ctx: PeekCtx) -> impl IntoView {
     let given = RwSignal::new(m.given.clone().unwrap_or_default());
     let family = RwSignal::new(m.family.clone().unwrap_or_default());
     let dropped = m.dropped_at.is_some();
-    let role = m.role.clone();
     let mine = ctx.me.get_value() == email;
-    let run = {
+    let role_now = RwSignal::new(m.role.clone());
+    let confirming = RwSignal::new(false);
+    let (given0, family0, role0) = (
+        given.get_untracked(),
+        family.get_untracked(),
+        m.role.clone(),
+    );
+    let changed = {
+        let (g, f, r) = (given0.clone(), family0.clone(), role0.clone());
+        move || given.with(|x| *x != g) || family.with(|x| *x != f) || role_now.with(|x| *x != r)
+    };
+    let changed = StoredValue::new(changed);
+    let complete =
+        move || given.with(|g| !g.trim().is_empty()) && family.with(|f| !f.trim().is_empty());
+    // Nothing happens until Save: the names, then the role, as changed.
+    let save = {
         let path = path.clone();
-        move |what: &'static str, body: serde_json::Value| {
+        move |_| {
             let path = path.clone();
+            let names = (given.get_untracked(), family.get_untracked());
+            let names_changed = names.0 != given0 || names.1 != family0;
+            let role = role_now.get_untracked();
+            let role_changed = role != role0;
             busy.set(true);
             refused.set(None);
             said.set(None);
             leptos::task::spawn_local(async move {
-                let done = match what {
-                    "drop" => crate::api::delete::<serde_json::Value>(&path)
+                let mut lines = Vec::new();
+                let mut failed = None;
+                if names_changed {
+                    let body =
+                        serde_json::json!({ "given": names.0.trim(), "family": names.1.trim() });
+                    match crate::api::put::<serde_json::Value>(&format!("{path}/name"), &body).await
+                    {
+                        Ok(_) => lines.push("Names saved.".to_owned()),
+                        Err(p) => failed = Some(p.message),
+                    }
+                }
+                if role_changed && failed.is_none() {
+                    match crate::api::put::<MemberChange>(
+                        &path,
+                        &serde_json::json!({ "role": role }),
+                    )
+                    .await
+                    {
+                        Ok(c) => lines.push(change_line(&c)),
+                        Err(p) => failed = Some(p.message),
+                    }
+                }
+                if !lines.is_empty() {
+                    said.set(Some(lines.join(" ")));
+                    ctx.refresh.with_value(|r| r());
+                }
+                refused.set(failed);
+                busy.set(false);
+            });
+        }
+    };
+    let membership = {
+        let path = path.clone();
+        let role = m.role.clone();
+        move |drop: bool| {
+            let path = path.clone();
+            let role = role.clone();
+            busy.set(true);
+            refused.set(None);
+            said.set(None);
+            confirming.set(false);
+            leptos::task::spawn_local(async move {
+                let done = if drop {
+                    crate::api::delete::<serde_json::Value>(&path)
                         .await
-                        .map(|_| "Dropped. They keep their history.".to_owned()),
-                    "names" => crate::api::put::<serde_json::Value>(&format!("{path}/name"), &body)
+                        .map(|_| {
+                            "Dropped. They keep their history, and can be restored.".to_owned()
+                        })
+                } else {
+                    crate::api::put::<MemberChange>(&path, &serde_json::json!({ "role": role }))
                         .await
-                        .map(|_| "Names saved.".to_owned()),
-                    _ => crate::api::put::<MemberChange>(&path, &body)
-                        .await
-                        .map(|c| change_line(&c)),
+                        .map(|c| change_line(&c))
                 };
                 match done {
                     Ok(s) => {
@@ -323,9 +404,8 @@ fn MemberPeek(m: Member, ctx: PeekCtx) -> impl IntoView {
             });
         }
     };
-    let run = StoredValue::new(run);
-    let set_role =
-        move |r: &'static str| run.with_value(|f| f("role", serde_json::json!({ "role": r })));
+    let membership = StoredValue::new(membership);
+    let who = shown(&m);
     view! {
         <div class="card-head">
             <span class="stack"><span class="strong">{shown(&m)}</span><span class="xs faint">{m.email.clone()}</span></span>
@@ -338,47 +418,72 @@ fn MemberPeek(m: Member, ctx: PeekCtx) -> impl IntoView {
                 {m.dropped_at.clone().map(|d| view! { <dt>"Dropped"</dt><dd>{when(&d)}</dd> })}
                 {m.preferred.clone().map(|p| view! { <dt>"Goes by"</dt><dd>{p}<span class="faint">" (set by them)"</span></dd> })}
             </dl>
-            {ctx.manages.then(|| view! {
-                <div class="stack g-2">
-                    <span class="label" id="mp-role">"Role"</span>
-                    <div class="seg" role="group" aria-labelledby="mp-role">
-                        {["instructor", "grader", "student"].into_iter().map(|r| {
-                            let on = role == r;
-                            view! { <button type="button" aria-pressed=on.to_string() disabled=move || busy.get() || dropped on:click=move |_| if !on { set_role(r) }>{r}</button> }
-                        }).collect_view()}
+            {(ctx.manages && !dropped).then(|| view! {
+                <div class="stack g-3">
+                    <div class="grid2">
+                        <label class="stack g-1 small">"Given name"
+                            <input class="input" prop:value=move || given.get() on:input=move |e| given.set(event_target_value(&e))/>
+                        </label>
+                        <label class="stack g-1 small">"Family name"
+                            <input class="input" prop:value=move || family.get() on:input=move |e| family.set(event_target_value(&e))/>
+                        </label>
                     </div>
-                </div>
-                <div class="stack g-2">
-                    <span class="label">"Names"</span>
-                    <div class="row g-2 nw">
-                        <input class="input" aria-label="Given name" placeholder="Given" prop:value=move || given.get() on:input=move |e| given.set(event_target_value(&e))/>
-                        <input class="input" aria-label="Family name" placeholder="Family" prop:value=move || family.get() on:input=move |e| family.set(event_target_value(&e))/>
+                    <label class="stack g-1 small">"Role"
+                        <select class="input" on:change=move |e| role_now.set(event_target_value(&e))>
+                            {["student", "grader", "instructor"].into_iter().map(|r| view! {
+                                <option value=r selected=move || role_now.with(|x| x == r)>{r}</option>
+                            }).collect_view()}
+                        </select>
+                    </label>
+                    <div class="row g-2">
+                        <button class="btn btn-sm btn-primary" type="button" on:click=save
+                            disabled=move || busy.get() || !changed.with_value(|c| c()) || !complete()>"Save changes"</button>
+                        {move || changed.with_value(|c| c()).then(|| view! {
+                            <button class="btn btn-sm btn-ghost" type="button"
+                                on:click={ let (g, f, r) = (m.given.clone(), m.family.clone(), m.role.clone()); move |_| {
+                                    given.set(g.clone().unwrap_or_default());
+                                    family.set(f.clone().unwrap_or_default());
+                                    role_now.set(r.clone());
+                                } }>"Discard"</button>
+                        })}
                     </div>
-                    <div><button class="btn btn-sm" type="button" disabled=move || busy.get()
-                        on:click=move |_| run.with_value(|f| f("names", serde_json::json!({ "given": given.get_untracked(), "family": family.get_untracked() })))>"Save names"</button></div>
                 </div>
             })}
             {move || said.get().map(|s| view! { <p class="small" role="status">{s}</p> })}
             {move || refused.get().map(|m| view! {
                 <div class="alert alert-fail small" role="alert"><div class="body"><span>{m}</span></div></div>
             })}
-            <div class="row g-2">
-                {match (dropped, ctx.manages, mine) {
-                    (true, true, _) => Some(view! {
+            {match (dropped, ctx.manages, mine) {
+                (true, true, _) => Some(view! {
+                    <div class="row g-2">
                         <button class="btn btn-sm" type="button" disabled=move || busy.get()
-                            on:click={ let r = role.clone(); move |_| run.with_value(|f| f("role", serde_json::json!({ "role": r }))) }>
+                            on:click=move |_| membership.with_value(|f| f(false))>
                             <Icon name="undo" small=true/>"Restore"
                         </button>
-                    }.into_any()),
-                    (false, true, _) | (false, false, true) => Some(view! {
-                        <button class="btn btn-sm btn-ghost" type="button" disabled=move || busy.get()
-                            on:click=move |_| run.with_value(|f| f("drop", serde_json::Value::Null))>
-                            {if mine { "Drop myself" } else { "Drop" }}
-                        </button>
-                    }.into_any()),
-                    _ => None,
-                }}
-            </div>
+                    </div>
+                }.into_any()),
+                (false, true, _) | (false, false, true) => Some(view! {
+                    <div class="divider"></div>
+                    {move || if confirming.get() {
+                        view! {
+                            <div class="stack g-2">
+                                <span class="small">{if mine { "Drop yourself from this course? You lose access; an instructor can restore you.".to_owned() } else { format!("Drop {who}? They lose access and keep their history; you can restore them.") }}</span>
+                                <div class="row g-2">
+                                    <button class="btn btn-sm btn-danger" type="button" disabled=move || busy.get()
+                                        on:click=move |_| membership.with_value(|f| f(true))>{if mine { "Drop myself" } else { "Drop" }}</button>
+                                    <button class="btn btn-sm btn-ghost" type="button" on:click=move |_| confirming.set(false)>"Cancel"</button>
+                                </div>
+                            </div>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <div><button class="btn btn-sm btn-danger" type="button" disabled=move || busy.get()
+                                on:click=move |_| confirming.set(true)>{if mine { "Drop myself…" } else { "Drop…" }}</button></div>
+                        }.into_any()
+                    }}
+                }.into_any()),
+                _ => None,
+            }}
         </div>
     }
 }
@@ -430,7 +535,7 @@ pub(crate) mod tests {
         );
         let f = Filter {
             dropped: true,
-            role: Some("student"),
+            roles: vec!["student"],
             ..Default::default()
         };
         assert_eq!(
@@ -442,6 +547,16 @@ pub(crate) mod tests {
             ..Default::default()
         };
         assert_eq!(emails(&f), ["f.acosta@ufl.edu"], "one typo");
+        let f = Filter {
+            roles: vec!["instructor", "grader"],
+            ..Default::default()
+        };
+        assert_eq!(emails(&f), ["m.brandt@ufl.edu"], "several roles at once");
+        assert_eq!(
+            roles_said(&["grader", "instructor"]),
+            "Only instructors and graders"
+        );
+        assert_eq!(roles_said(&[]), "Everyone");
         assert_eq!(tally(&all), "2 students · 1 staff");
     }
 
@@ -520,7 +635,7 @@ mod browser {
         assert_eq!(names(&page).len(), 3);
         click(&page, "button[aria-label=Role]");
         settle(10).await;
-        click(&page, ".sp-menu .menu-item:nth-of-type(3)");
+        click(&page, ".pop-menu label:nth-of-type(2) input");
         settle(10).await;
         assert_eq!(names(&page), ["Mia Brandt"], "graders only");
     }
@@ -533,7 +648,7 @@ mod browser {
         settle(10).await;
         let peek = text(&page, ".tri-peek, .inpeek");
         assert!(
-            peek.contains("Save names") && peek.contains("Role"),
+            peek.contains("Save changes") && peek.contains("Role"),
             "{peek}"
         );
         let grader = list(false);

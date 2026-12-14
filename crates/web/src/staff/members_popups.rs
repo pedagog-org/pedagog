@@ -133,76 +133,80 @@ fn add(
     course: String,
     done: impl Fn() + Copy + Send + Sync + 'static,
 ) -> (String, AnyView, AnyView) {
-    let emails = RwSignal::new(String::new());
-    let role = RwSignal::new("student");
+    let email = RwSignal::new(String::new());
     let given = RwSignal::new(String::new());
     let family = RwSignal::new(String::new());
+    let role = RwSignal::new("student".to_owned());
     let busy = RwSignal::new(false);
-    let results = RwSignal::new(None::<Vec<String>>);
-    let one = move || emails.with(|e| split_emails(e).len() == 1);
+    let said = RwSignal::new(None::<String>);
+    let refused = RwSignal::new(None::<String>);
+    let ready = move || {
+        split_emails(&email.get()).len() == 1
+            && email.with(|e| e.contains('@'))
+            && given.with(|g| !g.trim().is_empty())
+            && family.with(|f| !f.trim().is_empty())
+    };
     let go = move |_| {
-        let list = split_emails(&emails.get_untracked());
-        if list.is_empty() {
+        if !ready() {
             return;
         }
-        let single = list.len() == 1;
-        let names = (given.get_untracked(), family.get_untracked());
-        let (course, r) = (course.clone(), role.get_untracked());
+        let address = split_emails(&email.get_untracked()).remove(0);
+        let body = serde_json::json!({
+            "role": role.get_untracked(),
+            "given": given.get_untracked().trim(),
+            "family": family.get_untracked().trim(),
+        });
+        let path = format!(
+            "/courses/{course}/members/{}",
+            String::from(js_sys::encode_uri_component(&address))
+        );
         busy.set(true);
+        refused.set(None);
         leptos::task::spawn_local(async move {
-            let mut lines = Vec::new();
-            for email in &list {
-                let mut body = serde_json::json!({ "role": r });
-                if single {
-                    for (k, v) in [("given", &names.0), ("family", &names.1)] {
-                        if !v.trim().is_empty() {
-                            body[k] = serde_json::json!(v.trim());
-                        }
-                    }
+            match crate::api::put::<MemberChange>(&path, &body).await {
+                Ok(c) => {
+                    said.set(Some(change_line(&c)));
+                    email.set(String::new());
+                    given.set(String::new());
+                    family.set(String::new());
+                    done();
                 }
-                let path = format!(
-                    "/courses/{course}/members/{}",
-                    String::from(js_sys::encode_uri_component(email))
-                );
-                lines.push(match crate::api::put::<MemberChange>(&path, &body).await {
-                    Ok(c) => change_line(&c),
-                    Err(p) => format!("{email}: {}", p.message),
-                });
+                Err(p) => refused.set(Some(p.message)),
             }
-            results.set(Some(lines));
             busy.set(false);
-            done();
         });
     };
     let body = view! {
-        <label class="stack g-1 small">
-            "Emails (one per line, or separated by commas)"
-            <textarea class="input" rows="4" prop:value=move || emails.get() on:input=move |e| emails.set(event_target_value(&e))></textarea>
+        <label class="stack g-1 small">"Email"
+            <input class="input" type="email" autocomplete="off" prop:value=move || email.get() on:input=move |e| email.set(event_target_value(&e))/>
         </label>
-        <div class="stack g-2">
-            <span class="label" id="ap-role">"Role"</span>
-            <div class="seg" role="group" aria-labelledby="ap-role">
-                {["student", "grader", "instructor"].into_iter().map(|r| view! {
-                    <button type="button" aria-pressed=move || (role.get() == r).to_string() on:click=move |_| role.set(r)>{r}</button>
-                }).collect_view()}
-            </div>
+        <div class="grid2">
+            <label class="stack g-1 small">"Given name"
+                <input class="input" prop:value=move || given.get() on:input=move |e| given.set(event_target_value(&e))/>
+            </label>
+            <label class="stack g-1 small">"Family name"
+                <input class="input" prop:value=move || family.get() on:input=move |e| family.set(event_target_value(&e))/>
+            </label>
         </div>
-        {move || one().then(|| view! {
-            <div class="row g-2 nw">
-                <input class="input" aria-label="Given name" placeholder="Given name (optional)" prop:value=move || given.get() on:input=move |e| given.set(event_target_value(&e))/>
-                <input class="input" aria-label="Family name" placeholder="Family name (optional)" prop:value=move || family.get() on:input=move |e| family.set(event_target_value(&e))/>
-            </div>
+        <label class="stack g-1 small">"Role"
+            <select class="input" on:change=move |e| role.set(event_target_value(&e))>
+                {["student", "grader", "instructor"].into_iter().map(|r| view! {
+                    <option value=r selected=move || role.with(|x| x == r)>{r}</option>
+                }).collect_view()}
+            </select>
+        </label>
+        <span class="hint">"Someone already in the course gets this role; someone dropped is restored."</span>
+        {move || said.get().map(|s| view! { <p class="small" role="status">{s}". Add another, or close."</p> })}
+        {move || refused.get().map(|m| view! {
+            <div class="alert alert-fail small" role="alert"><div class="body"><span>{m}</span></div></div>
         })}
-        {move || results.get().map(lines_view)}
     }
     .into_any();
     let go = view! {
-        <button class="btn btn-primary" type="button" disabled=move || busy.get() || emails.with(|e| split_emails(e).is_empty()) on:click=go>
-            {move || match emails.with(|e| split_emails(e).len()) { 0 | 1 => "Add".to_owned(), n => format!("Add {n}") }}
-        </button>
+        <button class="btn btn-primary" type="button" disabled=move || busy.get() || !ready() on:click=go>"Add"</button>
     }
     .into_any();
-    ("Add people".to_owned(), body, go)
+    ("Add a person".to_owned(), body, go)
 }
 
 fn import(
@@ -256,22 +260,64 @@ fn import(
         });
     };
     let send = StoredValue::new(send);
-    let picked = move |_| {
-        let f = input
-            .get_untracked()
-            .and_then(|i| i.files())
-            .and_then(|l| l.get(0));
+    let over = RwSignal::new(false);
+    let take = move |f: Option<web_sys::File>| {
         file.set(f);
         preview.set(None);
         result.set(None);
+        refused.set(None);
+    };
+    let picked = move |_| {
+        take(
+            input
+                .get_untracked()
+                .and_then(|i| i.files())
+                .and_then(|l| l.get(0)),
+        )
     };
     let body = view! {
-        <p class="small muted">"A CSV with an email column (and optionally a name), or Canvas’s gradebook export. Students are added; staff in the file are left alone."</p>
-        <input class="input" type="file" accept=".csv,text/csv" aria-label="Roster file" node_ref=input on:change=picked/>
+        {move || match file.get() {
+            None => view! {
+                <div class=move || if over.get() { "drop is-over" } else { "drop" }
+                    on:dragover=move |e: web_sys::DragEvent| { e.prevent_default(); over.set(true); }
+                    on:dragleave=move |_| over.set(false)
+                    on:drop=move |e: web_sys::DragEvent| {
+                        e.prevent_default();
+                        over.set(false);
+                        take(e.data_transfer().and_then(|d| d.files()).and_then(|l| l.get(0)));
+                    }>
+                    <span class="dz-ic" aria-hidden="true"><Icon name="upload"/></span>
+                    <span class="strong">"Drop the roster here"</span>
+                    <span class="small muted">"a .csv file"</span>
+                    <button class="btn btn-sm" type="button" on:click=move |_| { if let Some(i) = input.get() { i.click(); } }>"Choose file"</button>
+                </div>
+            }.into_any(),
+            Some(f) => view! {
+                <ul class="filelist">
+                    <li>
+                        <span class="fn">{f.name()}</span>
+                        <span class="row g-2 nw">
+                            <span class="xs faint">{crate::describe::size(f.size() as u64)}</span>
+                            <button class="btn-link small" type="button" on:click=move |_| take(None)>"Choose another"</button>
+                        </span>
+                    </li>
+                </ul>
+            }.into_any(),
+        }}
+        <input type="file" accept=".csv,text/csv" class="sr-only" tabindex="-1" aria-hidden="true" node_ref=input on:change=picked/>
+        <details class="fmt" open>
+            <summary class="small">"The file’s format"</summary>
+            <div class="stack g-2 small">
+                <span>"A CSV with a header row and an "<span class="mono">"email"</span>" column; a "<span class="mono">"name"</span>" column is optional (“Last, First” or “First Last”):"</span>
+                <pre class="code small">"email,name\nf.acosta@ufl.edu,\"Acosta, Farah\"\nl.nguyen@ufl.edu,Linh Nguyen"</pre>
+                <span>"Or Canvas’s gradebook export as it downloads: its SIS login becomes the email, and its points row and test student are skipped."</span>
+            </div>
+        </details>
         <label class="check small">
             <input type="checkbox" prop:checked=move || sync.get() on:change=move |e| { sync.set(event_target_checked(&e)); preview.set(None); }/>
             <span>"Also drop students not in the file"</span>
         </label>
+        <span class="hint">"Students are added or restored; staff in the file are left alone."</span>
         {move || preview.get().filter(|_| result.with(Option::is_none)).map(|p| view! {
             <div class="stack g-1"><span class="small strong">"Preview"</span>{lines_view(preview_lines(&p, sync.get_untracked()))}</div>
         })}
