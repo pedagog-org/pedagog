@@ -2025,6 +2025,96 @@ fn web_members(e: &Env) -> Result<String> {
     })
 }
 
+/// An instructor gives the late student a later due date on the Dates tab;
+/// after the course's deadline, that student's submission is on time.
+fn web_dates(e: &Env) -> Result<String> {
+    let late = student("late");
+    let sol = solution(e);
+    let dates = |args: &[&str]| {
+        let mut all = vec!["dates"];
+        all.extend_from_slice(args);
+        all.extend_from_slice(&["-c", &e.course]);
+        e.prof.says(&all)
+    };
+    dates(&["set", UPLOAD_ID, "--due", &at(-2), "--late-due", &at(-1)])?;
+    let (course, prof, email) = (
+        e.course.clone(),
+        Persona::new("prof", &e.prof.email),
+        late.email.clone(),
+    );
+    let said = in_browser("web-dates", |c| async move {
+        log_in(&c, &prof).await?;
+        c.goto(&format!(
+            "{}/courses/{course}/assignments/{UPLOAD_ID}/dates",
+            base()
+        ))
+        .await
+        .map_err(cmd)?;
+        c.wait()
+            .at_most(Duration::from_secs(30))
+            .for_element(fantoccini::Locator::XPath(
+                "//button[contains(., 'Add a student')]",
+            ))
+            .await
+            .map_err(|x| format!("waiting for Add a student: {x}"))?
+            .click()
+            .await
+            .map_err(cmd)?;
+        element(&c, Duration::from_secs(10), ".dialog input[type=email]")
+            .await?
+            .send_keys(&email)
+            .await
+            .map_err(cmd)?;
+        c.execute(
+            "const s = document.querySelectorAll('.dialog select')[1]; s.value = 'at';
+             s.dispatchEvent(new Event('change', { bubbles: true })); return null;",
+            vec![],
+        )
+        .await
+        .map_err(cmd)?;
+        element(&c, Duration::from_secs(10), "input[aria-label='Due: time']").await?;
+        c.execute(
+            "const d = new Date(Date.now() + 86400000), p = n => String(n).padStart(2, '0');
+             const i = document.querySelector(\"input[aria-label='Due: time']\");
+             i.value = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+             i.dispatchEvent(new Event('input', { bubbles: true })); return null;",
+            vec![],
+        )
+        .await
+        .map_err(cmd)?;
+        element(
+            &c,
+            Duration::from_secs(10),
+            "input[aria-label='Late until: time']",
+        )
+        .await?;
+        element(&c, Duration::from_secs(10), ".dialog-f .btn-primary")
+            .await?
+            .click()
+            .await
+            .map_err(cmd)?;
+        element(&c, Duration::from_secs(30), ".dialog-b [role=status]")
+            .await?
+            .text()
+            .await
+            .map_err(cmd)
+    });
+    let result = said.and_then(|said| {
+        require(said.contains("has their own dates now"), || {
+            format!("the popup said {said:?}")
+        })?;
+        let (_, out) = e.submit(&late, UPLOAD_ID, &[&sol])?;
+        require(
+            !out.contains("late by") && !flat(&out).contains("deadline has passed"),
+            || format!("with their own date: {out}"),
+        )
+    });
+    dates(&["clear", UPLOAD_ID, "--for", &late.email])?;
+    dates(&["clear", UPLOAD_ID])?;
+    result?;
+    Ok("gave a student a later due date on the Dates tab; past the course's deadline, their submission was on time".into())
+}
+
 type Check = fn(&Env) -> Result<String>;
 
 /// A check: what it builds on, its lane (checks in a lane share state, such as
@@ -2222,6 +2312,12 @@ const CHECKS: &[Spec] = &[
         UPLOAD,
     ),
     spec("web_live", web_live, &["web_student"], UPLOAD),
+    spec(
+        "web_dates",
+        web_dates,
+        &["late_closed_and_on_behalf"],
+        UPLOAD,
+    ),
     spec(
         "web_login",
         web_login,

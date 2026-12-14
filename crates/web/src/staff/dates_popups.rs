@@ -595,3 +595,75 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod browser {
+    use leptos_router::components::Router;
+    use pedagog_core::api::DatesView;
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_test::*;
+
+    use super::*;
+    use crate::testing::{all, mount, settle};
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    fn assignment() -> DatesShown {
+        let f = |v: &str| {
+            Some(DateField {
+                value: v.into(),
+                from: "file".into(),
+            })
+        };
+        DatesShown {
+            open: None,
+            due: f("2026-12-10T23:59:00Z"),
+            late_due: f("2026-12-12T23:59:00Z"),
+            status: "closed".into(),
+            file: DatesView::default(),
+        }
+    }
+
+    #[wasm_bindgen_test]
+    async fn a_later_due_date_fills_in_late_until() {
+        let page = mount(|| {
+            view! {
+                <Router>
+                    <DatesPopup which=Which::Student(None) base="/courses/c/assignments/a".into() dates=Some(assignment())
+                        close=|| () done=|| ()/>
+                </Router>
+            }
+        });
+        settle(10).await;
+        let selects: Vec<web_sys::HtmlSelectElement> = all(&page, "select")
+            .into_iter()
+            .map(|e| e.unchecked_into())
+            .collect();
+        assert_eq!(selects.len(), 3);
+        selects[1].set_value("at");
+        selects[1]
+            .dispatch_event(&web_sys::Event::new("change").unwrap())
+            .unwrap();
+        settle(10).await;
+        let due: web_sys::HtmlInputElement = page
+            .query_selector("input[aria-label='Due: time']")
+            .unwrap()
+            .unwrap()
+            .unchecked_into();
+        let later = crate::time::to_input("2026-12-20T23:59:00Z").unwrap();
+        due.set_value(&later);
+        due.dispatch_event(&web_sys::Event::new("input").unwrap())
+            .unwrap();
+        settle(20).await;
+        let late: web_sys::HtmlInputElement = page
+            .query_selector("input[aria-label='Late until: time']")
+            .unwrap()
+            .expect("late-until moved to a time")
+            .unchecked_into();
+        assert_eq!(
+            Some(late.value()),
+            crate::time::to_input("2026-12-22T23:59:00Z"),
+            "two days' grace kept"
+        );
+    }
+}
