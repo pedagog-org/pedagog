@@ -131,7 +131,7 @@ pub fn StaffList(course: Signal<String>) -> impl IntoView {
                 let keys: Vec<Keys> = list.iter().map(keys_of).collect();
                 view! {
                     <div class="table-wrap">
-                        <table class="dt">
+                        <table class="dt alist">
                             <thead><tr>
                                 {head(Col::Name, "Assignment", false)}
                                 {head(Col::Window, "Window", false)}

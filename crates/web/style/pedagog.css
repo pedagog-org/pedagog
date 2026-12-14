@@ -629,3 +629,8 @@ pre.out { max-height: 360px; overflow: auto; }
 .th-sort:hover, .th-sort.on { color: var(--text); }
 .th-sort:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 2px; }
 .dt th.num .th-sort { flex-direction: row-reverse; }
+/* Staff assignments: one line per cell, scrolling sideways rather than squishing names. */
+.alist th, .alist td { white-space: nowrap; }
+@media (max-width: 760px) {
+  .alist th:nth-child(5), .alist td:nth-child(5), .alist th:nth-child(6), .alist td:nth-child(6) { display: none; }
+}
