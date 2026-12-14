@@ -883,6 +883,50 @@ fn late_closed_and_on_behalf(e: &Env) -> Result<String> {
     Ok("late after due, refused after late due, staff submit on a student's behalf".into())
 }
 
+/// A student's own due date (an extension) lets them submit on time after
+/// the course's has passed; without it they're refused.
+fn own_dates(e: &Env) -> Result<String> {
+    let late = student("late");
+    let sol = solution(e);
+    let dates = |args: &[&str]| {
+        let mut all = vec!["dates"];
+        all.extend_from_slice(args);
+        all.extend_from_slice(&["-c", &e.course]);
+        e.prof.says(&all)
+    };
+    dates(&["set", UPLOAD_ID, "--due", &at(-2), "--late-due", &at(-1)])?;
+    let (_, set) = dates(&[
+        "set",
+        UPLOAD_ID,
+        "--for",
+        &late.email,
+        "--due",
+        &at(24),
+        "--late-due",
+        &at(48),
+        "--note",
+        "extension",
+    ])?;
+    require(
+        set.contains(&late.email) && set.contains("(extension)"),
+        || format!("set: {set}"),
+    )?;
+    let (_, listed) = dates(&["students", UPLOAD_ID])?;
+    require(listed.contains(&late.email), || {
+        format!("students: {listed}")
+    })?;
+    let (_, mine) = e.submit(&late, UPLOAD_ID, &[&sol])?;
+    let on_time = !mine.contains("late by") && !flat(&mine).contains("deadline has passed");
+    dates(&["clear", UPLOAD_ID, "--for", &late.email])?;
+    let (_, after) = e.submit(&late, UPLOAD_ID, &[&sol])?;
+    dates(&["clear", UPLOAD_ID])?;
+    require(on_time, || format!("with their own date: {mine}"))?;
+    require(flat(&after).contains("deadline has passed"), || {
+        format!("without: {after}")
+    })?;
+    Ok("a student's own due date let them submit on time after the course's passed; cleared, they're refused".into())
+}
+
 fn regrade_and_notice(e: &Env) -> Result<String> {
     let v2 = e.file("v2");
     copy_dir(&root().join(UPLOAD_EXAMPLE), &v2)?;
@@ -2109,6 +2153,12 @@ const CHECKS: &[Spec] = &[
         "late_closed_and_on_behalf",
         late_closed_and_on_behalf,
         &["upload_example_validates"],
+        UPLOAD,
+    ),
+    spec(
+        "own_dates",
+        own_dates,
+        &["late_closed_and_on_behalf"],
         UPLOAD,
     ),
     spec(
