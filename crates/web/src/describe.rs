@@ -28,6 +28,8 @@ pub struct Moments {
     pub open: Option<Moment>,
     pub due: Option<Moment>,
     pub late_due: Option<Moment>,
+    /// Late work is accepted forever (`late_due: always`).
+    pub late_always: bool,
 }
 
 /// "9/10" without trailing zeros: `9.5/10`.
@@ -70,6 +72,8 @@ pub fn when_line(window: Window, m: &Moments, now: f64) -> String {
                 let mut line = format!("Due {} · {}", due.text, rel(due));
                 if let Some(late) = &m.late_due {
                     line.push_str(&format!(" · late until {}", late.day));
+                } else if m.late_always {
+                    line.push_str(" · late work accepted any time");
                 }
                 line
             }
@@ -79,6 +83,7 @@ pub fn when_line(window: Window, m: &Moments, now: f64) -> String {
             let due = m.due.as_ref().map(|d| d.day.clone()).unwrap_or_default();
             match &m.late_due {
                 Some(late) => format!("Was due {due} · late until {}", late.text),
+                None if m.late_always => format!("Was due {due} · late work still accepted"),
                 None => format!("Was due {due}"),
             }
         }
@@ -182,6 +187,7 @@ mod tests {
             open: at(-DAY, "Mon, Oct 12", "9:00 AM"),
             due: at(3.0 * DAY, "Fri, Oct 23", "11:59 PM"),
             late_due: at(5.0 * DAY, "Sun, Oct 25", "11:59 PM"),
+            late_always: false,
         };
         assert_eq!(
             when_line(Window::Open, &m, 0.0),
@@ -194,6 +200,19 @@ mod tests {
         assert_eq!(
             when_line(Window::Closed, &m, 9.0 * DAY),
             "Closed: the deadline passed Sun, Oct 25"
+        );
+        let forever = Moments {
+            late_due: None,
+            late_always: true,
+            ..m.clone()
+        };
+        assert_eq!(
+            when_line(Window::Open, &forever, 0.0),
+            "Due Fri, Oct 23 · 11:59 PM · in 3 days · late work accepted any time"
+        );
+        assert_eq!(
+            when_line(Window::OpenLate, &forever, 400.0 * DAY),
+            "Was due Fri, Oct 23 · late work still accepted"
         );
         let upcoming = Moments {
             open: at(6.0 * DAY, "Mon, Oct 26", "9:00 AM"),

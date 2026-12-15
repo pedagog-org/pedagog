@@ -185,6 +185,7 @@ fn Page(
                     <span style="font-size: 20px; font-weight: 600">{due.as_ref().map_or("No deadline".to_owned(), |d| d.day.clone())}</span>
                     <span class="small muted">{match (&due, &late) {
                         (Some(d), Some(l)) => format!("{} · late until {}", d.text, l.day),
+                        (Some(d), None) if m.late_always => format!("{} · late work any time", d.text),
                         (Some(d), None) => d.text.clone(),
                         _ => a.status.clone(),
                     }}</span>

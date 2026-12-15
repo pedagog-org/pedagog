@@ -5,7 +5,7 @@
 use leptos::prelude::*;
 use pedagog_core::api::{DateField, DatesImport, DatesShown, Member, StudentDatesView};
 
-use super::dates::said;
+use super::dates::{said, said_late};
 use crate::components::icons::Icon;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -25,28 +25,25 @@ pub enum Which {
 pub enum Pick {
     Below,
     At(String),
-    Special,
+    /// `always` or `none`.
+    Special(String),
 }
 
 /// A stored value as a pick.
 fn pick_of(value: Option<&str>, to_input: impl Fn(&str) -> String) -> Pick {
     match value {
         None => Pick::Below,
-        Some("always" | "none") => Pick::Special,
+        Some(v @ ("always" | "none")) => Pick::Special(v.to_owned()),
         Some(v) => Pick::At(to_input(v)),
     }
 }
 
-/// A pick as the api wants it (`None`: leave it to what's below), given the
-/// special word and a converter from `datetime-local` to RFC 3339.
-pub fn value_of(
-    p: &Pick,
-    special: &str,
-    from_input: impl Fn(&str) -> Option<String>,
-) -> Option<String> {
+/// A pick as the api wants it (`None`: leave it to what's below), given a
+/// converter from `datetime-local` to RFC 3339.
+pub fn value_of(p: &Pick, from_input: impl Fn(&str) -> Option<String>) -> Option<String> {
     match p {
         Pick::Below => None,
-        Pick::Special => Some(special.to_owned()),
+        Pick::Special(word) => Some(word.clone()),
         Pick::At(v) => from_input(v),
     }
 }
@@ -80,6 +77,10 @@ fn from_input(v: &str) -> Option<String> {
     crate::time::from_input(v)
 }
 
+const OPENS: &[(&str, &str)] = &[("always", "Always")];
+const DUE: &[(&str, &str)] = &[("none", "No deadline")];
+const LATE: &[(&str, &str)] = &[("none", "Never"), ("always", "Always")];
+
 /// One date's row: a choice of what's below, a time, or the special value.
 #[component]
 fn PickRow(
@@ -88,13 +89,14 @@ fn PickRow(
     below: String,
     /// The date below, which a new time starts from.
     start: Option<String>,
-    #[prop(optional)] special: Option<&'static str>,
+    /// The special words it offers and their labels (`none` → "Never").
+    specials: &'static [(&'static str, &'static str)],
 ) -> impl IntoView {
     let start = StoredValue::new(start);
     let kind = move || match pick.get() {
-        Pick::Below => "below",
-        Pick::At(_) => "at",
-        Pick::Special => "special",
+        Pick::Below => "below".to_owned(),
+        Pick::At(_) => "at".to_owned(),
+        Pick::Special(w) => w,
     };
     view! {
         <div class="stack g-1">
@@ -103,12 +105,12 @@ fn PickRow(
                 <select class="input sel" aria-label=label prop:value=kind
                     on:change=move |e| pick.set(match event_target_value(&e).as_str() {
                         "at" => Pick::At(match pick.get_untracked() { Pick::At(v) => v, _ => start.with_value(|s| start_at(s.as_deref(), crate::time::to_input, || to_input(&crate::time::iso_now()))) }),
-                        "special" => Pick::Special,
-                        _ => Pick::Below,
+                        "below" => Pick::Below,
+                        w => Pick::Special(w.to_owned()),
                     })>
                     <option value="below" selected=move || kind() == "below">{below.clone()}</option>
                     <option value="at" selected=move || kind() == "at">"A time"</option>
-                    {special.map(|s| view! { <option value="special" selected=move || kind() == "special">{s}</option> })}
+                    {specials.iter().map(|&(w, s)| view! { <option value=w selected=move || kind() == w>{s}</option> }).collect_view()}
                 </select>
                 {move || match pick.get() {
                     Pick::At(v) => Some(view! {
@@ -295,9 +297,9 @@ pub fn DatesPopup(
     }
 }
 
-fn below_label(prefix: &str, value: Option<&str>) -> String {
+fn below_label(prefix: &str, value: Option<&str>, say: fn(&str) -> String) -> String {
     match value {
-        Some(v) => format!("{prefix} ({})", said(v)),
+        Some(v) => format!("{prefix} ({})", say(v)),
         None => format!("{prefix} (not set)"),
     }
 }
@@ -328,7 +330,6 @@ fn course(
     let path = format!("{base}/dates");
     let save = move |_| {
         let names = ["open", "due", "late_due"];
-        let specials = ["always", "none", "none"];
         let mut set = serde_json::Map::new();
         let mut reset = Vec::new();
         for (i, p) in [open, due, late].iter().enumerate() {
@@ -336,7 +337,7 @@ fn course(
             if now == pick_of(start[i].as_deref(), to_input) {
                 continue;
             }
-            match value_of(&now, specials[i], from_input) {
+            match value_of(&now, from_input) {
                 Some(v) => {
                     set.insert(names[i].to_owned(), v.into());
                 }
@@ -381,9 +382,9 @@ fn course(
     };
     let body = view! {
         <p class="small muted">"Each date is the assignment file’s unless you set it here. “No deadline” takes the file’s away; without a due date there’s no late window either."</p>
-        <PickRow label="Opens" pick=open below=below_label("The file’s", file.open.as_deref()) start=file.open.clone() special="Always"/>
-        <PickRow label="Due" pick=due below=below_label("The file’s", file.due.as_deref()) start=file.due.clone() special="No deadline"/>
-        <PickRow label="Late until" pick=late below=below_label("The file’s", file.late_due.as_deref()) start=file.late_due.clone() special="No late window"/>
+        <PickRow label="Opens" pick=open below=below_label("The file’s", file.open.as_deref(), said) start=file.open.clone() specials=OPENS/>
+        <PickRow label="Due" pick=due below=below_label("The file’s", file.due.as_deref(), said) start=file.due.clone() specials=DUE/>
+        <PickRow label="Late until" pick=late below=below_label("The file’s", file.late_due.as_deref(), said_late) start=file.late_due.clone() specials=LATE/>
     }
     .into_any();
     let go = view! { <button class="btn btn-primary" type="button" disabled=move || busy.get() on:click=save>"Save"</button> }.into_any();
@@ -463,12 +464,8 @@ fn student(
             return;
         }
         let mut body = serde_json::json!({ "note": note.get_untracked() });
-        for (k, p, special) in [
-            ("open", open, "always"),
-            ("due", due, "none"),
-            ("late_due", late, "none"),
-        ] {
-            if let Some(v) = value_of(&p.get_untracked(), special, from_input) {
+        for (k, p) in [("open", open), ("due", due), ("late_due", late)] {
+            if let Some(v) = value_of(&p.get_untracked(), from_input) {
                 body[k] = v.into();
             }
         }
@@ -504,9 +501,9 @@ fn student(
             view! { <div class="stack g-1 small">"Student"<Picked name=name email=email.get_untracked()/></div> }.into_any()
         }}
         <p class="small muted">"Each date is the assignment’s unless set here."</p>
-        <PickRow label="Opens" pick=open below=below_label("The assignment’s", a_open.as_deref()) start=a_open.clone() special="Always"/>
-        <PickRow label="Due" pick=due below=below_label("The assignment’s", a_due.as_deref()) start=a_due.clone() special="No deadline"/>
-        <PickRow label="Late until" pick=late below=below_label("The assignment’s", a_late.as_deref()) start=a_late.clone() special="No late window"/>
+        <PickRow label="Opens" pick=open below=below_label("The assignment’s", a_open.as_deref(), said) start=a_open.clone() specials=OPENS/>
+        <PickRow label="Due" pick=due below=below_label("The assignment’s", a_due.as_deref(), said) start=a_due.clone() specials=DUE/>
+        <PickRow label="Late until" pick=late below=below_label("The assignment’s", a_late.as_deref(), said_late) start=a_late.clone() specials=LATE/>
         <label class="stack g-1 small">"Note (staff see it)"
             <input class="input" placeholder="e.g. DRC accommodation" prop:value=move || note.get() on:input=move |e| note.set(event_target_value(&e))/>
         </label>
@@ -681,16 +678,19 @@ mod tests {
     #[test]
     fn picks_become_what_the_api_wants() {
         let conv = |v: &str| Some(format!("{v}Z"));
-        assert_eq!(value_of(&Pick::Below, "none", conv), None);
+        assert_eq!(value_of(&Pick::Below, conv), None);
         assert_eq!(
-            value_of(&Pick::Special, "none", conv).as_deref(),
-            Some("none")
+            value_of(&Pick::Special("always".into()), conv).as_deref(),
+            Some("always")
         );
         assert_eq!(
-            value_of(&Pick::At("2026-12-22T23:59".into()), "none", conv).as_deref(),
+            value_of(&Pick::At("2026-12-22T23:59".into()), conv).as_deref(),
             Some("2026-12-22T23:59Z")
         );
-        assert_eq!(pick_of(Some("always"), |v| v.to_owned()), Pick::Special);
+        assert_eq!(
+            pick_of(Some("none"), |v| v.to_owned()),
+            Pick::Special("none".into())
+        );
         assert_eq!(pick_of(None, |v| v.to_owned()), Pick::Below);
     }
 
@@ -813,6 +813,17 @@ mod browser {
             .map(|e| e.unchecked_into())
             .collect();
         assert_eq!(selects.len(), 3);
+        let words = |i: usize| -> Vec<String> {
+            (0..selects[i].length())
+                .filter_map(|o| selects[i].item(o))
+                .map(|o| o.text_content().unwrap_or_default())
+                .collect()
+        };
+        assert_eq!(
+            words(2)[1..],
+            ["A time", "Never", "Always"],
+            "late until offers never and always"
+        );
         selects[1].set_value("at");
         selects[1]
             .dispatch_event(&web_sys::Event::new("change").unwrap())

@@ -24,15 +24,28 @@ pub fn said(value: &str) -> String {
     }
 }
 
+/// A late-until date as people read it: a time, "never" or "always".
+pub fn said_late(value: &str) -> String {
+    match value {
+        "none" => "never".to_owned(),
+        v => said(v),
+    }
+}
+
 /// A student's own dates in a line: "due Dec 22 · 11:59 PM, late until …".
 pub fn own_line(d: &StudentDatesView, said: impl Fn(&str) -> String) -> String {
+    let late = |v: &str| match v {
+        "none" => "no late work".to_owned(),
+        "always" => "late work any time".to_owned(),
+        v => format!("late until {}", said(v)),
+    };
     [
-        ("opens", &d.open),
-        ("due", &d.due),
-        ("late until", &d.late_due),
+        d.open.as_deref().map(|v| format!("opens {}", said(v))),
+        d.due.as_deref().map(|v| format!("due {}", said(v))),
+        d.late_due.as_deref().map(late),
     ]
     .into_iter()
-    .filter_map(|(label, v)| v.as_deref().map(|v| format!("{label} {}", said(v))))
+    .flatten()
     .collect::<Vec<_>>()
     .join(", ")
 }
@@ -100,9 +113,9 @@ pub fn Dates() -> impl IntoView {
                             Some(Err(p)) => view! { <Failed problem=p/> }.into_any(),
                             Some(Ok(d)) => view! {
                                 <dl class="kv dates-kv">
-                                    {field_row("Opens", d.open.clone())}
-                                    {field_row("Due", d.due.clone())}
-                                    {field_row("Late until", d.late_due.clone())}
+                                    {field_row("Opens", d.open.clone(), said)}
+                                    {field_row("Due", d.due.clone(), said)}
+                                    {field_row("Late until", d.late_due.clone(), said_late)}
                                 </dl>
                             }.into_any(),
                         }}
@@ -193,12 +206,12 @@ pub fn Dates() -> impl IntoView {
     }
 }
 
-fn field_row(label: &'static str, f: Option<DateField>) -> AnyView {
+fn field_row(label: &'static str, f: Option<DateField>, say: fn(&str) -> String) -> AnyView {
     match f {
         Some(f) => view! {
             <dt>{label}</dt>
             <dd class="row g-2">
-                <span>{said(&f.value)}</span>
+                <span>{say(&f.value)}</span>
                 <span class=if f.from == "course" { "chip chip-staff" } else { "chip" }
                     data-tip=if f.from == "course" { "Set for this course" } else { "From the assignment file" }>
                     {if f.from == "course" { "course" } else { "file" }}
@@ -234,6 +247,11 @@ mod tests {
                 v.to_owned()
             }
         };
-        assert_eq!(own_line(&d, plain), "due D, late until no deadline");
+        assert_eq!(own_line(&d, plain), "due D, no late work");
+        let forever = StudentDatesView {
+            late_due: Some("always".into()),
+            ..d
+        };
+        assert_eq!(own_line(&forever, plain), "due D, late work any time");
     }
 }
