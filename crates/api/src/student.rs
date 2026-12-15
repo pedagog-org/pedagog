@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use pedagog_core::api::{
     DatesView, HomeCourse, Mine, MyCourses, StaffItem, StudentAssignment, SubmitRules, Window,
 };
-use pedagog_core::recipe::policy::{Dates, Open};
+use pedagog_core::recipe::policy::{Dates, Late, Open};
 use pedagog_core::recipe::submission::SubmissionRules;
 use pedagog_store::db::{accounts, assignments as builds_db, submissions as db};
 use pedagog_store::{Assignment, CourseRole};
@@ -108,7 +108,11 @@ pub async fn rules(state: &AppState, a: &Assignment) -> Result<Option<SubmitRule
 /// within a week; soonest first.
 pub fn soon(dates: &Dates, a: &StudentAssignment, now: OffsetDateTime) -> Option<OffsetDateTime> {
     match a.window {
-        Window::OpenLate => dates.late_due.map(|i| i.0),
+        Window::OpenLate => match dates.late_due.and_then(Late::at) {
+            Some(late) => Some(late.0),
+            // Late work taken always: like no deadline, until submitted.
+            None => a.mine.is_none().then_some(now + SOON),
+        },
         Window::Open => match dates.due {
             Some(due) => (due.0 - now <= SOON).then_some(due.0),
             None => a.mine.is_none().then_some(now + SOON),
@@ -283,7 +287,7 @@ mod tests {
         );
 
         let late = Dates {
-            late_due: Some(Instant(at("2026-10-30T23:59:00Z"))),
+            late_due: Some(Late::At(Instant(at("2026-10-30T23:59:00Z")))),
             ..due("2026-10-19T23:59:00Z")
         };
         assert_eq!(
@@ -291,6 +295,15 @@ mod tests {
             Some(at("2026-10-30T23:59:00Z")),
             "open late shows however far off"
         );
+        let forever = Dates {
+            late_due: Some(Late::Always),
+            ..due("2026-10-19T23:59:00Z")
+        };
+        assert!(
+            soon(&forever, &item(Window::OpenLate, false), now).is_some(),
+            "late forever, not submitted"
+        );
+        assert!(soon(&forever, &item(Window::OpenLate, true), now).is_none());
 
         let opening = |d: &str| Dates {
             open: Some(Open::At(Instant(at(d)))),

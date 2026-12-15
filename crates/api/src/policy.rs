@@ -8,7 +8,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use pedagog_core::recipe::policy::{
-    Acceptance, AssignmentPolicy, DateEdits, Dates, Deadline, Instant, Open,
+    Acceptance, AssignmentPolicy, DateEdits, Dates, Deadline, LateEdit, Open,
 };
 use pedagog_core::results::Results;
 use pedagog_store::Assignment;
@@ -101,17 +101,9 @@ pub async fn policy_of(state: &AppState, a: &Assignment) -> Result<Policy, ApiEr
     })
 }
 
-fn open_text(o: Option<Open>) -> Option<String> {
-    o.map(String::from)
-}
-
-/// A deadline edit as text: a time, or `none`.
-fn deadline_text(d: Option<Deadline>) -> Option<String> {
-    d.map(String::from)
-}
-
-fn instant_text(i: Option<Instant>) -> Option<String> {
-    i.map(String::from)
+/// A date or a date edit as text: a time, `always` or `none`.
+fn text(v: Option<impl Into<String>>) -> Option<String> {
+    v.map(Into::into)
 }
 
 /// The window in words: "open", "open, late", or why it's closed.
@@ -133,9 +125,9 @@ fn dates_view(p: &Policy) -> serde_json::Value {
     let (c, f) = (&p.course_dates, &p.file.dates);
     let status = status_text(&p.dates(), OffsetDateTime::now_utc());
     serde_json::json!({
-        "open": field(open_text(c.open), open_text(f.open)),
-        "due": field(deadline_text(c.due), instant_text(f.due)),
-        "late_due": field(deadline_text(c.late_due), instant_text(f.late_due)),
+        "open": field(text(c.open), text(f.open)),
+        "due": field(text(c.due), text(f.due)),
+        "late_due": field(text(c.late_due), text(f.late_due)),
         "status": status,
     })
 }
@@ -175,7 +167,7 @@ pub async fn set_dates(
     let due = body.due.map(Deadline::try_from).transpose().map_err(bad)?;
     let late_due = body
         .late_due
-        .map(Deadline::try_from)
+        .map(LateEdit::try_from)
         .transpose()
         .map_err(bad)?;
     if open.is_none() && due.is_none() && late_due.is_none() {
@@ -305,13 +297,9 @@ pub fn date_diff(file: &Dates, course: &DateEdits) -> Vec<serde_json::Value> {
             out.push(serde_json::json!({ "field": field, "course": c, "file": f }));
         }
     };
-    check("open", open_text(course.open), open_text(file.open));
-    check("due", deadline_text(course.due), instant_text(file.due));
-    check(
-        "late_due",
-        deadline_text(course.late_due),
-        instant_text(file.late_due),
-    );
+    check("open", text(course.open), text(file.open));
+    check("due", text(course.due), text(file.due));
+    check("late_due", text(course.late_due), text(file.late_due));
     out
 }
 
@@ -434,6 +422,23 @@ pub(crate) mod tests {
                 .status(),
             400,
             "no offset"
+        );
+
+        let forever =
+            json(set(prof.clone(), serde_json::json!({"late_due": "always"})).await).await;
+        assert_eq!(
+            (
+                forever["late_due"]["value"].as_str(),
+                forever["status"].as_str()
+            ),
+            (Some("always"), Some("open, late"))
+        );
+        assert_eq!(
+            set(prof.clone(), serde_json::json!({"due": "always"}))
+                .await
+                .status(),
+            400,
+            "a due date can't be always"
         );
 
         let cleared =

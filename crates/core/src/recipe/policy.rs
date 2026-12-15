@@ -56,9 +56,10 @@ pub struct Dates {
     /// After this, submissions are late.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub due: Option<Instant>,
-    /// After this, submissions are refused (default: `due`).
+    /// After this, submissions are refused (default: `due`); `always` takes
+    /// late work forever.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub late_due: Option<Instant>,
+    pub late_due: Option<Late>,
 }
 
 /// A course's edits to an assignment's dates, field by field. Unlike
@@ -72,7 +73,7 @@ pub struct DateEdits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<Deadline>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub late_due: Option<Deadline>,
+    pub late_due: Option<LateEdit>,
 }
 
 impl DateEdits {
@@ -115,6 +116,83 @@ impl From<Deadline> for String {
         match d {
             Deadline::None => "none".to_owned(),
             Deadline::At(i) => i.into(),
+        }
+    }
+}
+
+/// When late submissions stop: a time, or `always` (never).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Late {
+    Always,
+    At(Instant),
+}
+
+impl Late {
+    pub fn at(self) -> Option<Instant> {
+        match self {
+            Late::Always => None,
+            Late::At(i) => Some(i),
+        }
+    }
+}
+
+impl TryFrom<String> for Late {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        if s == "always" {
+            Ok(Late::Always)
+        } else {
+            Instant::try_from(s).map(Late::At)
+        }
+    }
+}
+
+impl From<Late> for String {
+    fn from(l: Late) -> Self {
+        match l {
+            Late::Always => "always".to_owned(),
+            Late::At(i) => i.into(),
+        }
+    }
+}
+
+/// An edit of when late submissions stop: a time, `always`, or `none` (no
+/// late work, whatever is below).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum LateEdit {
+    None,
+    Set(Late),
+}
+
+impl LateEdit {
+    pub fn late(self) -> Option<Late> {
+        match self {
+            LateEdit::None => None,
+            LateEdit::Set(l) => Some(l),
+        }
+    }
+}
+
+impl TryFrom<String> for LateEdit {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        if s == "none" {
+            Ok(LateEdit::None)
+        } else {
+            Late::try_from(s).map(LateEdit::Set)
+        }
+    }
+}
+
+impl From<LateEdit> for String {
+    fn from(e: LateEdit) -> Self {
+        match e {
+            LateEdit::None => "none".to_owned(),
+            LateEdit::Set(l) => l.into(),
         }
     }
 }
@@ -177,7 +255,7 @@ impl From<Open> for String {
 struct RawDates {
     open: Option<Open>,
     due: Option<Instant>,
-    late_due: Option<Instant>,
+    late_due: Option<Late>,
 }
 
 impl TryFrom<RawDates> for Dates {
@@ -214,7 +292,7 @@ impl Dates {
         {
             return Err("open is after due".to_owned());
         }
-        if let (Some(due), Some(late)) = (self.due, self.late_due)
+        if let (Some(due), Some(Late::At(late))) = (self.due, self.late_due)
             && due > late
         {
             return Err("due is after late_due".to_owned());
@@ -238,7 +316,7 @@ impl Dates {
         };
         let late_due = match (edits.due, edits.late_due) {
             (Some(Deadline::None), _) => None,
-            (_, Some(d)) => d.at(),
+            (_, Some(l)) => l.late(),
             (_, None) => base.late_due,
         };
         Dates {
@@ -252,9 +330,13 @@ impl Dates {
         self.open.is_none() && self.due.is_none() && self.late_due.is_none()
     }
 
-    /// The last moment submissions are accepted (`late_due`, else `due`), if any.
+    /// The last moment submissions are accepted (`late_due`, else `due`), if
+    /// any: late work taken `always` never ends.
     pub fn end(&self) -> Option<OffsetDateTime> {
-        self.late_due.or(self.due).map(|i| i.0)
+        match self.late_due {
+            Some(late) => late.at().map(|i| i.0),
+            None => self.due.map(|i| i.0),
+        }
     }
 
     /// Whether a submission at `now` is accepted.
@@ -387,7 +469,7 @@ mod tests {
         let file = Dates {
             open: Some(Open::Always),
             due: Some(at("2026-10-20T23:59:00Z")),
-            late_due: Some(at("2026-10-22T23:59:00Z")),
+            late_due: Some(Late::At(at("2026-10-22T23:59:00Z"))),
         };
         let course: DateEdits = serde_json::from_str(r#"{"due": "2026-10-21T23:59:00Z"}"#).unwrap();
         let student: DateEdits =
@@ -397,7 +479,7 @@ mod tests {
             (mine.due, mine.late_due),
             (
                 Some(at("2026-10-21T23:59:00Z")),
-                Some(at("2026-10-25T23:59:00Z"))
+                Some(Late::At(at("2026-10-25T23:59:00Z")))
             )
         );
         let none: DateEdits = serde_json::from_str(r#"{"due": "none"}"#).unwrap();
@@ -411,6 +493,40 @@ mod tests {
         let no_late: DateEdits = serde_json::from_str(r#"{"late_due": "none"}"#).unwrap();
         assert_eq!(Dates::merged(&file, &no_late).late_due, None);
         assert_eq!(Dates::merged(&file, &no_late).due, file.due);
+    }
+
+    #[test]
+    fn late_work_taken_always_never_closes_or_ends() {
+        let at = |s: &str| OffsetDateTime::parse(s, &Rfc3339).unwrap();
+        let dates: Dates =
+            serde_yaml::from_str("due: \"2026-10-20T23:59:00Z\"\nlate_due: always\n").unwrap();
+        assert_eq!(dates.late_due, Some(Late::Always));
+        let years_on = at("2036-01-01T00:00:00Z");
+        assert_eq!(dates.acceptance(years_on), Acceptance::Late);
+        assert_eq!(dates.end(), None);
+        assert!(!dates.ended(years_on), "after_end waits for a release");
+        assert_eq!(
+            Dates::over(
+                &dates,
+                &serde_json::from_str(r#"{"late_due": "none"}"#).unwrap()
+            )
+            .end(),
+            Some(at("2026-10-20T23:59:00Z")),
+            "a student's `none` takes the late window away"
+        );
+        let edit: DateEdits = serde_json::from_str(r#"{"late_due": "always"}"#).unwrap();
+        assert_eq!(
+            serde_json::to_string(&edit).unwrap(),
+            r#"{"late_due":"always"}"#
+        );
+        assert!(
+            serde_yaml::from_str::<Dates>("late_due: always\n").is_err(),
+            "needs a due date"
+        );
+        assert!(
+            serde_json::from_str::<DateEdits>(r#"{"due": "always"}"#).is_err(),
+            "due can't be always"
+        );
     }
 
     fn policy(yaml: &str) -> Result<AssignmentPolicy, String> {

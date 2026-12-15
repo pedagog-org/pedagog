@@ -509,7 +509,8 @@ pub enum DatesCmd {
         /// After this, submissions are late.
         #[arg(long, value_name = "TIME")]
         due: Option<String>,
-        /// After this, submissions are refused.
+        /// After this, submissions are refused; `always` takes late work
+        /// forever, `none` none at all.
         #[arg(long, value_name = "TIME")]
         late_due: Option<String>,
     },

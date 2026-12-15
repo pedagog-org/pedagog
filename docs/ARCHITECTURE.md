@@ -146,7 +146,7 @@ assignment:
   dates:
     open: "2026-09-01T14:00:00-04:00"
     due: "2026-09-01T16:00:00-04:00"
-    late_due: "2026-09-02T16:00:00-04:00"   # absent = late submissions not accepted
+    late_due: "2026-09-02T16:00:00-04:00"   # absent = late submissions not accepted; `always` = accepted forever
   duration: 120m           # workspace platform: max session length
   attempts: 1
   late_policy:
@@ -292,7 +292,7 @@ Assignments belong to a course: a numeric id keys them, and the `id` in `assignm
   - `jobs` judges the results: missing, unparseable or inconsistent results are `invalid` (not stored); consistent results where the solution disagrees with the tests are `failed` (stored, with the mismatches); otherwise `passed`. A `passed` or `skipped` build becomes the assignment's current build; a failure never replaces it.
   - Deadline `PEDAGOG_VALIDATION_DEADLINE` (10 min), resources `PEDAGOG_VALIDATION_CPU`/`PEDAGOG_VALIDATION_MEMORY` (1 CPU, 1 GiB).
 - **Policy:** the file's `assignment:` policy (dates, visibility defaults) is saved on each build, so the current build's policy is the file's. The course's policy sits over it on the assignment and applies at once, without building:
-  - **Dates:** `hammer dates show|set|clear` edits `open`, `due` and `late_due` field by field; the merged dates must be in order. A deadline may be set to `none`, which takes away the file's (no due date means no late window). Every member sees them (and whether the assignment is open, late or closed).
+  - **Dates:** `hammer dates show|set|clear` edits `open`, `due` and `late_due` field by field; the merged dates must be in order. A deadline may be set to `none`, which takes away the file's (no due date means no late window). `late_due` may also be `always`: late work is accepted forever, and the assignment never ends, so `after_end` results wait for a release. Every member sees them (and whether the assignment is open, late or closed).
   - **Students' own dates** (`student_dates`, an extension or accommodation): edits over the course's, field by field, with a note and who set them. Instructors and admins set them one at a time (`PUT …/dates/students/<email>`, `hammer dates set --for`) or from a CSV (`email,open,due,late_due,note`, with a dry run; `hammer dates import`); graders read them (`hammer dates students`). A student's effective dates (their own, else the course's, else the file's) drive their submit refusals, lateness, window, `after_end` visibility and notices; the staff results rows use each student's own and mark them (`own_dates`). Own dates are absolute: they stay when the course's change, and the list flags any now earlier than the course's.
   - **Release:** `hammer results release [--undo]` shows what's `after_publish` (and `after_end` early); taking it back warns that students may have seen them.
   - **Re-uploads** keep the course's date edits and say at once where they differ from the file's; `hammer upload --take-dates` drops the edits when that build becomes current.

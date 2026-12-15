@@ -10,7 +10,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use pedagog_core::api::{DatesImport, SkippedRow, StudentDatesView};
-use pedagog_core::recipe::policy::{DateEdits, Dates, Deadline, Open};
+use pedagog_core::recipe::policy::{DateEdits, Dates, Deadline, Late, LateEdit, Open};
 use pedagog_store::db::{accounts, dates as db};
 use serde::Deserialize;
 
@@ -46,7 +46,7 @@ pub fn edits_of(
     let edits = DateEdits {
         open: some(open).map(Open::try_from).transpose()?,
         due: some(due).map(Deadline::try_from).transpose()?,
-        late_due: some(late_due).map(Deadline::try_from).transpose()?,
+        late_due: some(late_due).map(LateEdit::try_from).transpose()?,
     };
     if edits.is_empty() {
         return Err("give at least one of open, due or late_due".to_owned());
@@ -56,8 +56,12 @@ pub fn edits_of(
 
 /// Whether a student's own deadline is now earlier than the course's.
 pub fn earlier(course: &Dates, mine: &Dates) -> bool {
-    let before = |a: Option<_>, b: Option<_>| matches!((a, b), (Some(x), Some(y)) if x < y);
-    before(mine.due, course.due) || before(mine.late_due, course.late_due)
+    let late_before = match (mine.late_due, course.late_due) {
+        (Some(Late::At(x)), Some(Late::At(y))) => x < y,
+        (Some(Late::At(_)), Some(Late::Always)) => true,
+        _ => false,
+    };
+    matches!((mine.due, course.due), (Some(x), Some(y)) if x < y) || late_before
 }
 
 /// A CSV's rows (`email`, edits, note) and `(line, why)` for those skipped.
@@ -315,6 +319,21 @@ mod tests {
         assert!(!earlier(
             &d("2026-10-22T00:00:00Z"),
             &d("2026-10-24T00:00:00Z")
+        ));
+        let late = |l: Late| Dates {
+            late_due: Some(l),
+            ..d("2026-10-20T00:00:00Z")
+        };
+        let at = |s: &str| {
+            Late::At(pedagog_core::recipe::policy::Instant::try_from(s.to_owned()).unwrap())
+        };
+        assert!(
+            earlier(&late(Late::Always), &late(at("2026-10-25T00:00:00Z"))),
+            "late work taken always outlasts any time"
+        );
+        assert!(!earlier(
+            &late(at("2026-10-25T00:00:00Z")),
+            &late(Late::Always)
         ));
     }
 
