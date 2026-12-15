@@ -1,0 +1,8 @@
+[
+  {
+    "identifier": { "id": "pedagog.spike" },
+    "version": "0.0.1",
+    "location": { "$mid": 1, "path": "/opt/pedagog/ext/pedagog", "scheme": "file" },
+    "metadata": { "installedTimestamp": 1797292800000, "source": "vsix" }
+  }
+]

@@ -1,0 +1,7 @@
+# pedagog's code-server fork, installed as the workspace recipe does (ubuntu-22 + the deb).
+# Build context: a folder holding code-server_4.127.0-pedagog.1_arm64.deb (the release asset).
+FROM docker.io/library/ubuntu:22.04
+COPY code-server_4.127.0-pedagog.1_arm64.deb /tmp/code-server.deb
+RUN dpkg -i /tmp/code-server.deb && rm /tmp/code-server.deb \
+ && useradd -m -u 1000 -s /bin/bash coder
+USER coder

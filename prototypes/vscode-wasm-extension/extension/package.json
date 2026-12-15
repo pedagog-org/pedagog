@@ -1,0 +1,21 @@
+{
+  "name": "spike",
+  "publisher": "pedagog",
+  "displayName": "Pedagog (spike)",
+  "description": "Throwaway: a Rust WebAssembly extension in code-server.",
+  "version": "0.0.1",
+  "license": "AGPL-3.0-only",
+  "engines": { "vscode": "^1.90.0" },
+  "main": "./pkg/pedagog_ext.js",
+  "extensionKind": ["workspace"],
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "commands": [{ "command": "pedagog.ping", "title": "Pedagog: Ping the agent" }],
+    "viewsContainers": {
+      "activitybar": [{ "id": "pedagog", "title": "Pedagog", "icon": "media/icon.svg" }]
+    },
+    "views": {
+      "pedagog": [{ "type": "webview", "id": "pedagog.sidebar", "name": "Session" }]
+    }
+  }
+}

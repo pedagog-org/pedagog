@@ -1,0 +1,30 @@
+# code-server at the recipe's version, with one baked extensions folder per loading option.
+# /opt/pedagog/ext/pedagog is NOT baked: run.sh mounts it read-only at start, as an
+# init container would fill it.
+ARG BASE=docker.io/codercom/code-server:4.127.0
+FROM ${BASE}
+USER root
+
+# Option 1: the baked extensions.json points at /opt/pedagog/ext/pedagog.
+COPY opt1-extensions.json /var/lib/code-server/ext-opt1/extensions.json
+
+# Option 2: a symlink in the baked folder, with an ordinary relativeLocation entry.
+COPY opt2-extensions.json /var/lib/code-server/ext-opt2/extensions.json
+RUN ln -s /opt/pedagog/ext/pedagog /var/lib/code-server/ext-opt2/pedagog.spike-0.0.1
+
+# Option 2b: the symlink alone, with an empty extensions.json.
+RUN mkdir -p /var/lib/code-server/ext-opt2b \
+ && printf '[]' > /var/lib/code-server/ext-opt2b/extensions.json \
+ && ln -s /opt/pedagog/ext/pedagog /var/lib/code-server/ext-opt2b/pedagog.spike-0.0.1
+
+# Option 3: a custom built-in folder: links to code-server's built-ins plus pedagog.
+RUN mkdir -p /var/lib/code-server/builtin-opt3 \
+ && for d in /usr/lib/code-server/lib/vscode/extensions/*; do ln -s "$d" /var/lib/code-server/builtin-opt3/; done \
+ && ln -s /opt/pedagog/ext/pedagog /var/lib/code-server/builtin-opt3/pedagog.spike
+
+# An empty user folder, for options 3 and "none".
+RUN mkdir -p /var/lib/code-server/ext-empty && printf '[]' > /var/lib/code-server/ext-empty/extensions.json
+
+# Root-owned and read-only, as in the workspace recipe.
+RUN chown -R root:root /var/lib/code-server && chmod -R a=rX /var/lib/code-server && mkdir -p /opt/pedagog/ext
+USER coder

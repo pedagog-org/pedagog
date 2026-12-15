@@ -1,0 +1,14 @@
+[package]
+name = "pedagog-ext"
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+js-sys = "0.3"
+# Pinned to the repo's Cargo.lock, so the installed wasm-bindgen CLI matches.
+wasm-bindgen = "=0.2.126"
+wasm-bindgen-futures = "0.4"

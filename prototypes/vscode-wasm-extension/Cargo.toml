@@ -1,0 +1,12 @@
+# Throwaway prototype (see README.md). Its own workspace, so it stays out of the repo's.
+[workspace]
+resolver = "3"
+members = ["ext", "webview"]
+
+# Same settings as the repo's `web` profile.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
