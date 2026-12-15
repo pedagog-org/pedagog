@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <style>
+    .ink { fill: #151920; } .bar { fill: #2a3fb3; }
+    @media (prefers-color-scheme: dark) { .ink { fill: #e9ebef; } .bar { fill: #a3b1ff; } }
+  </style>
+  <rect class="ink" x="11" y="10" width="10" height="44" rx="3.5"/>
+  <rect class="bar" x="25" y="10" width="28" height="10" rx="3.5"/>
+  <rect class="bar" x="25" y="24" width="28" height="10" rx="3.5"/>
+  <rect class="ink" x="25" y="38" width="9" height="14" rx="2"/>
+</svg>
