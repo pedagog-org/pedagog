@@ -51,3 +51,57 @@ pub fn Shell(
         .into_any()
     }
 }
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod tests {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_test::*;
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    /// In a 780px-wide frame (its media queries use its own width), between
+    /// the phone breakpoint (760px) and the sidebar's 232px plus the content's
+    /// 560px basis (792px), where the content used to wrap under the sidebar.
+    #[wasm_bindgen_test]
+    async fn the_content_stays_beside_the_sidebar_above_the_phone_width() {
+        let document = web_sys::window()
+            .and_then(|w| w.document())
+            .expect("a document");
+        let frame = document.create_element("iframe").expect("an iframe");
+        frame
+            .set_attribute("style", "width: 780px; height: 300px; border: 0")
+            .expect("a style");
+        frame
+            .set_attribute(
+                "srcdoc",
+                &format!(
+                    "<style>body {{ margin: 0 }} {}</style><div class=\"layout\"><div class=\"nav-col\">nav</div><main class=\"main\">content</main></div>",
+                    include_str!("../../style/pedagog.css")
+                ),
+            )
+            .expect("the page");
+        document
+            .body()
+            .expect("a body")
+            .append_child(&frame)
+            .expect("appended");
+        crate::testing::settle(300).await;
+        let inner: web_sys::Document = js_sys::Reflect::get(&frame, &"contentDocument".into())
+            .expect("its document")
+            .unchecked_into();
+        let top = |sel: &str| {
+            inner
+                .query_selector(sel)
+                .ok()
+                .flatten()
+                .expect("rendered")
+                .unchecked_into::<web_sys::HtmlElement>()
+                .offset_top()
+        };
+        assert_eq!(
+            top(".main"),
+            top(".nav-col"),
+            "the content wrapped under the sidebar"
+        );
+    }
+}
