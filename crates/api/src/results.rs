@@ -224,7 +224,7 @@ pub(crate) async fn page(
             activated_by: c.and_then(|c| c.activated_by.clone()),
             late: s.and_then(|s| lateness(&p.dates_for(Some(user)), s)),
             late_minutes: s.and_then(|s| late_minutes(&p.dates_for(Some(user)), s)),
-            own_dates: p.own_dates(user),
+            own_policy: p.own_policy(user),
             status: run.map(|r| run_state(r.status)),
             regrading: run.is_some_and(|r| {
                 r.reason == RunReason::Regrade

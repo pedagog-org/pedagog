@@ -1,6 +1,6 @@
 //! End to end on the kind cluster, through the api: personas log in with codes
 //! from Mailpit into a fresh course; upload → Kaniko build → validation →
-//! verdict; egress; submissions → admission → grading; roles; dates;
+//! verdict; egress; submissions → admission → grading; roles; policies;
 //! regrades and their notices; visibility before and after release;
 //! activation.
 //!
@@ -217,7 +217,7 @@ fn example_validates(e: &Env) -> Result<String> {
     })?;
     // Open, so a submission is refused for its platform (later), not its dates.
     e.prof.says(&[
-        "dates", "set", EXAMPLE_ID, "--open", "always", "-c", &e.course,
+        "policy", "set", EXAMPLE_ID, "--open", "always", "-c", &e.course,
     ])?;
     Ok("example validates (10/10)".into())
 }
@@ -431,7 +431,7 @@ nc -z -w 3 {node} 10250 && echo node-open || echo node-blocked"
 fn upload_example_validates(e: &Env) -> Result<String> {
     let (_, out) = e.upload(&path(UPLOAD_EXAMPLE), &["--wait"])?;
     let (dated, dates) = e.prof.says(&[
-        "dates", "set", UPLOAD_ID, "--open", "always", "-c", &e.course,
+        "policy", "set", UPLOAD_ID, "--open", "always", "-c", &e.course,
     ])?;
     require(
         out.contains("validation passed: 10.0 / 10.0") && dated,
@@ -832,7 +832,7 @@ fn late_closed_and_on_behalf(e: &Env) -> Result<String> {
     let late = student("late");
     let sol = solution(e);
     e.prof.says(&[
-        "dates",
+        "policy",
         "set",
         UPLOAD_ID,
         "--due",
@@ -845,7 +845,7 @@ fn late_closed_and_on_behalf(e: &Env) -> Result<String> {
     let (_, out) = e.submit(&late, UPLOAD_ID, &[&sol])?;
     require(out.contains("late by"), || format!("late: {out}"))?;
     e.prof.says(&[
-        "dates",
+        "policy",
         "set",
         UPLOAD_ID,
         "--due",
@@ -871,7 +871,7 @@ fn late_closed_and_on_behalf(e: &Env) -> Result<String> {
         || format!("on behalf: {out} / {mine}"),
     );
     e.prof.says(&[
-        "dates",
+        "policy",
         "clear",
         UPLOAD_ID,
         "--due",
@@ -885,17 +885,17 @@ fn late_closed_and_on_behalf(e: &Env) -> Result<String> {
 
 /// A student's own due date (an extension) lets them submit on time after
 /// the course's has passed; without it they're refused.
-fn own_dates(e: &Env) -> Result<String> {
+fn own_policy(e: &Env) -> Result<String> {
     let late = student("late");
     let sol = solution(e);
-    let dates = |args: &[&str]| {
-        let mut all = vec!["dates"];
+    let policy = |args: &[&str]| {
+        let mut all = vec!["policy"];
         all.extend_from_slice(args);
         all.extend_from_slice(&["-c", &e.course]);
         e.prof.says(&all)
     };
-    dates(&["set", UPLOAD_ID, "--due", &at(-2), "--late-due", &at(-1)])?;
-    let (_, set) = dates(&[
+    policy(&["set", UPLOAD_ID, "--due", &at(-2), "--late-due", &at(-1)])?;
+    let (_, set) = policy(&[
         "set",
         UPLOAD_ID,
         "--for",
@@ -911,15 +911,15 @@ fn own_dates(e: &Env) -> Result<String> {
         set.contains(&late.email) && set.contains("(extension)"),
         || format!("set: {set}"),
     )?;
-    let (_, listed) = dates(&["students", UPLOAD_ID])?;
+    let (_, listed) = policy(&["students", UPLOAD_ID])?;
     require(listed.contains(&late.email), || {
         format!("students: {listed}")
     })?;
     let (_, mine) = e.submit(&late, UPLOAD_ID, &[&sol])?;
     let on_time = !mine.contains("late by") && !flat(&mine).contains("deadline has passed");
-    dates(&["clear", UPLOAD_ID, "--for", &late.email])?;
+    policy(&["clear", UPLOAD_ID, "--for", &late.email])?;
     let (_, after) = e.submit(&late, UPLOAD_ID, &[&sol])?;
-    dates(&["clear", UPLOAD_ID])?;
+    policy(&["clear", UPLOAD_ID])?;
     require(on_time, || format!("with their own date: {mine}"))?;
     require(flat(&after).contains("deadline has passed"), || {
         format!("without: {after}")
@@ -1411,7 +1411,7 @@ fn nested_feedback(e: &Env) -> Result<String> {
     let who = student("nested");
     let (_, out) = e.upload(&path(NESTED_EXAMPLE), &["--wait"])?;
     let (dated, dates) = e.prof.says(&[
-        "dates", "set", NESTED_ID, "--open", "always", "-c", &e.course,
+        "policy", "set", NESTED_ID, "--open", "always", "-c", &e.course,
     ])?;
     require(
         out.contains("validation passed: 34.0 / 32.0") && dated,
@@ -1703,7 +1703,7 @@ fn web_results(e: &Env) -> Result<String> {
     let late = student("late").email;
     // Lateness follows the current dates: everything so far arrived after this due.
     e.prof.says(&[
-        "dates",
+        "policy",
         "set",
         UPLOAD_ID,
         "--due",
@@ -1772,7 +1772,7 @@ fn web_results(e: &Env) -> Result<String> {
         ))
     });
     e.prof.says(&[
-        "dates",
+        "policy",
         "clear",
         UPLOAD_ID,
         "--due",
@@ -2156,8 +2156,8 @@ const CHECKS: &[Spec] = &[
         UPLOAD,
     ),
     spec(
-        "own_dates",
-        own_dates,
+        "own_policy",
+        own_policy,
         &["late_closed_and_on_behalf"],
         UPLOAD,
     ),

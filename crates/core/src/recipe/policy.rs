@@ -1,4 +1,4 @@
-//! The `assignment:` block: when submissions are accepted (`dates`).
+//! The `policy:` block: when submissions are accepted (`dates`).
 //! Everything is optional; the file's values are defaults that a course can
 //! edit field by field. What students see of their results is the tests'
 //! own (`@visibility`); `results:` here is retired.
@@ -21,12 +21,12 @@ pub struct AssignmentPolicy {
 }
 
 impl AssignmentPolicy {
-    /// What an upload's `assignment:` block may no longer say.
+    /// What an upload's `policy:` block may no longer say.
     pub fn problems(&self) -> Vec<String> {
         if self.results.is_some() {
             vec![
-                "assignment.results: visibility lives in the tests now (@visibility on each \
-                 test); remove assignment.results and upload again"
+                "policy.results: visibility lives in the tests now (@visibility on each \
+                 test); remove policy.results and upload again"
                     .to_owned(),
             ]
         } else {
@@ -80,6 +80,15 @@ impl DateEdits {
     pub fn is_empty(&self) -> bool {
         self.open.is_none() && self.due.is_none() && self.late_due.is_none()
     }
+}
+
+/// Edits to an assignment's policy, group by group (the course's over the
+/// file's, a student's own over the course's), as stored: `{"dates": {...}}`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyEdits {
+    #[serde(default)]
+    pub dates: DateEdits,
 }
 
 /// An edit of a deadline: a time, or `none` (no deadline, whatever is below).
@@ -651,6 +660,28 @@ mod tests {
         let p = policy(DATES).unwrap();
         let json = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<AssignmentPolicy>(&json).unwrap(), p);
+    }
+
+    #[test]
+    fn policy_edits_are_stored_by_group() {
+        let edits = PolicyEdits {
+            dates: DateEdits {
+                due: Some(Deadline::None),
+                ..Default::default()
+            },
+        };
+        let json = serde_json::to_string(&edits).unwrap();
+        assert_eq!(json, r#"{"dates":{"due":"none"}}"#);
+        assert_eq!(serde_json::from_str::<PolicyEdits>(&json).unwrap(), edits);
+        assert_eq!(
+            serde_json::from_str::<PolicyEdits>("{}").unwrap(),
+            PolicyEdits::default(),
+            "nothing edited"
+        );
+        assert!(
+            serde_json::from_str::<PolicyEdits>(r#"{"due":"none"}"#).is_err(),
+            "dates sit in their group"
+        );
     }
 
     #[test]

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE assignments\n                SET current_build_id = $2, current_since = now(), updated_at = now(),\n                    policy_overrides = CASE WHEN $3 THEN policy_overrides - 'dates' ELSE policy_overrides END\n              WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "84c5d068eb80639c4f461a9be11677d18cc7e685f6100a69db9d086a83d82a1c"
+}

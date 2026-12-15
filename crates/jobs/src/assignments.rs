@@ -50,7 +50,7 @@ pub struct Plan {
     pub ingredients: Vec<Needed>,
     pub has_solution: bool,
     pub settings: RunSettings,
-    /// The file's `assignment:` policy as JSON.
+    /// The file's `policy:` block as JSON.
     pub policy: String,
     /// Who started this attempt.
     pub uploaded_by: Option<i64>,
@@ -576,7 +576,7 @@ pub(crate) async fn plan_for(state: &AppState, upload: &AssignmentUpload) -> any
     let bytes = state.objects.get(&upload.object_key).await?;
     let config = state.config.clone();
     let checked = tokio::task::spawn_blocking(move || {
-        intake::check_upload(
+        intake::check_stored(
             &bytes,
             &config.limits,
             &config.recipes_dir,

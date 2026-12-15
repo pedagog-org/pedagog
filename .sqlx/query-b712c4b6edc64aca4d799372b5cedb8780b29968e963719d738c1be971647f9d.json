@@ -1,11 +1,11 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT date_overrides::text AS \"date_overrides!\",\n                  to_char(released_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS released_at\n             FROM assignments WHERE id = $1",
+  "query": "SELECT policy_overrides::text AS \"policy_overrides!\",\n                  to_char(released_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS released_at\n             FROM assignments WHERE id = $1",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "date_overrides!",
+        "name": "policy_overrides!",
         "type_info": "Text",
         "origin": "Expression"
       },
@@ -26,5 +26,5 @@
       null
     ]
   },
-  "hash": "f7c46795f4c4a9afea072611ddfc623ae9340d31f4f157d31a0718feada602a7"
+  "hash": "b712c4b6edc64aca4d799372b5cedb8780b29968e963719d738c1be971647f9d"
 }

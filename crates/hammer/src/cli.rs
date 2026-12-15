@@ -54,9 +54,10 @@ pub enum Command {
     Use(UseArgs),
     /// Your submissions to an assignment (or a student's, for staff).
     Submissions(SubmissionsArgs),
-    /// An assignment's dates in this course: the file's, with the course's edits.
+    /// An assignment's policy in this course (its dates): the file's, with the
+    /// course's edits, and students' own.
     #[command(subcommand)]
-    Dates(DatesCmd),
+    Policy(PolicyCmd),
     /// (Retired: what students see is set in the tests.)
     #[command(hide = true)]
     Visibility {
@@ -482,7 +483,7 @@ pub enum AssignmentsCmd {
 }
 
 #[derive(clap::Subcommand)]
-pub enum DatesCmd {
+pub enum PolicyCmd {
     /// The dates in effect and where each comes from (anyone in the course).
     Show {
         assignment: String,
@@ -491,13 +492,13 @@ pub enum DatesCmd {
     },
     /// Edit the course's dates (RFC 3339 with an offset, e.g.
     /// 2026-09-08T23:59:00-04:00; `none` takes a deadline away); other fields
-    /// keep their values. With --for, set one student's own dates instead
+    /// keep their values. With --for, set one student's own policy instead
     /// (replacing any they had).
     Set {
         assignment: String,
         #[arg(short = 'c', long)]
         course: Option<String>,
-        /// A student's email: their own dates (an extension).
+        /// A student's email: their own policy (an extension).
         #[arg(long = "for", value_name = "EMAIL")]
         for_: Option<String>,
         /// With --for: why (shown to staff).
@@ -515,12 +516,12 @@ pub enum DatesCmd {
         late_due: Option<String>,
     },
     /// Drop the course's edits (all, or the fields given): the file's apply
-    /// again. With --for, a student's own dates go (the course's apply).
+    /// again. With --for, a student's own policy goes (the course's applies).
     Clear {
         assignment: String,
         #[arg(short = 'c', long)]
         course: Option<String>,
-        /// A student's email: drop their own dates.
+        /// A student's email: drop their own policy.
         #[arg(long = "for", value_name = "EMAIL", conflicts_with_all = ["open", "due", "late_due"])]
         for_: Option<String>,
         #[arg(long)]
@@ -530,14 +531,14 @@ pub enum DatesCmd {
         #[arg(long)]
         late_due: bool,
     },
-    /// The students with their own dates (staff).
+    /// The students with their own policy (staff).
     Students {
         assignment: String,
         #[arg(short = 'c', long)]
         course: Option<String>,
     },
-    /// Set students' own dates from a CSV: `email,open,due,late_due,note` with
-    /// a header; empty cells follow the course's.
+    /// Set students' own policies from a CSV: `email,open,due,late_due,note`
+    /// with a header; empty cells follow the course's.
     Import {
         assignment: String,
         file: PathBuf,

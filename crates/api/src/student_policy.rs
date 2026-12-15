@@ -1,6 +1,7 @@
-//! Students' own dates for an assignment (extensions, accommodations): edits
-//! over the course's dates, field by field. Instructors and admins set them
-//! one at a time or from a CSV; graders read them.
+//! Students' own policies for an assignment (extensions, accommodations):
+//! edits over the course's, group by group (today, the dates), field by field.
+//! Instructors and admins set them one at a time or from a CSV; graders read
+//! them.
 
 use std::collections::HashMap;
 
@@ -9,9 +10,9 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use pedagog_core::api::{DatesImport, SkippedRow, StudentDatesView};
-use pedagog_core::recipe::policy::{DateEdits, Dates, Deadline, Late, LateEdit, Open};
-use pedagog_store::db::{accounts, dates as db};
+use pedagog_core::api::{PolicyImport, SkippedRow, StudentPolicyView};
+use pedagog_core::recipe::policy::{DateEdits, Dates, Deadline, Late, LateEdit, Open, PolicyEdits};
+use pedagog_store::db::{accounts, policies as db};
 use serde::Deserialize;
 
 use crate::assignments::find;
@@ -22,9 +23,10 @@ use crate::policy::policy_of;
 use crate::state::AppState;
 use crate::users::valid_email;
 
-/// One student's dates as text: a time, `always` (open), or `none` (deadlines).
+/// `PUT …/policy/students/{email}`: one student's own policy, its dates as
+/// text: a time, `always` (open), or `none` (deadlines).
 #[derive(Clone, Debug, Default, Deserialize)]
-pub struct DatesBody {
+pub struct StudentPolicyBody {
     open: Option<String>,
     due: Option<String>,
     late_due: Option<String>,
@@ -67,8 +69,8 @@ pub fn earlier(course: &Dates, mine: &Dates) -> bool {
 /// A CSV's rows (`email`, edits, note) and `(line, why)` for those skipped.
 pub type Rows = (Vec<(String, DateEdits, String)>, Vec<(usize, String)>);
 
-/// A dates CSV: `email,open,due,late_due,note` with a header; empty cells
-/// leave that date to the course. Returns the rows and `(line, why)` skips.
+/// A students' own policy CSV: `email,open,due,late_due,note` with a header;
+/// empty cells leave that date to the course. Returns the rows and `(line, why)` skips.
 pub fn parse_csv(text: &str) -> Result<Rows, String> {
     let mut reader = csv::ReaderBuilder::new()
         .flexible(true)
@@ -102,10 +104,11 @@ pub fn parse_csv(text: &str) -> Result<Rows, String> {
     Ok((rows, skipped))
 }
 
-fn view(d: &db::StudentDates, course: &Dates) -> Result<StudentDatesView, ApiError> {
-    let edits: DateEdits =
-        serde_json::from_str(&d.dates).map_err(|e| internal("reading a student's dates", e))?;
-    Ok(StudentDatesView {
+fn view(d: &db::StudentPolicy, course: &Dates) -> Result<StudentPolicyView, ApiError> {
+    let own: PolicyEdits =
+        serde_json::from_str(&d.policy).map_err(|e| internal("reading a student's policy", e))?;
+    let edits = own.dates;
+    Ok(StudentPolicyView {
         email: d.email.clone(),
         name: d.name.clone(),
         open: edits.open.map(String::from),
@@ -118,7 +121,12 @@ fn view(d: &db::StudentDates, course: &Dates) -> Result<StudentDatesView, ApiErr
     })
 }
 
-/// `GET …/dates/students` (staff): who has their own dates.
+/// A student's own policy as stored: their date edits in the `dates` group.
+fn policy_json(dates: DateEdits) -> Result<String, ApiError> {
+    serde_json::to_string(&PolicyEdits { dates }).map_err(|e| internal("writing the policy", e))
+}
+
+/// `GET …/policy/students` (staff): who has their own policy.
 pub async fn list(
     State(state): State<AppState>,
     current: CurrentUser,
@@ -129,7 +137,7 @@ pub async fn list(
     let course_dates = policy_of(&state, &a).await?.dates();
     let rows = db::of_assignment(&state.pool, a.id)
         .await
-        .map_err(|e| internal("reading students' dates", e))?;
+        .map_err(|e| internal("reading students' policies", e))?;
     let out = rows
         .iter()
         .map(|d| view(d, &course_dates))
@@ -149,12 +157,12 @@ async fn member_id(state: &AppState, course: &str, email: &str) -> Result<i64, A
         .ok_or_else(|| refused(StatusCode::NOT_FOUND, format!("{email} isn't in {course}")))
 }
 
-/// `PUT …/dates/students/{email}`: set a student's own dates (replacing any).
+/// `PUT …/policy/students/{email}`: set a student's own policy (replacing any).
 pub async fn set(
     State(state): State<AppState>,
     current: CurrentUser,
     Path((course, slug, email)): Path<(String, String, String)>,
-    Json(body): Json<DatesBody>,
+    Json(body): Json<StudentPolicyBody>,
 ) -> Result<Response, ApiError> {
     let access = require(&state, &course, &current, Need::Manage).await?;
     let a = find(&state, &access.course.id, &slug).await?;
@@ -171,22 +179,22 @@ pub async fn set(
     Dates::over(&course_dates, &edits)
         .checked()
         .map_err(|e| bad(format!("those dates don't work: {e}")))?;
-    let json = serde_json::to_string(&edits).map_err(|e| internal("writing the dates", e))?;
+    let json = policy_json(edits)?;
     db::set(&state.pool, a.id, user, &json, &body.note, current.user.id)
         .await
-        .map_err(|e| internal("saving the dates", e))?;
-    tracing::info!(by = current.user.id, %course, assignment = %slug, user, "student dates set");
+        .map_err(|e| internal("saving the policy", e))?;
+    tracing::info!(by = current.user.id, %course, assignment = %slug, user, "student policy set");
     let rows = db::of_assignment(&state.pool, a.id)
         .await
-        .map_err(|e| internal("reading students' dates", e))?;
+        .map_err(|e| internal("reading students' policies", e))?;
     let row = rows
         .iter()
         .find(|d| d.user_id == user)
-        .ok_or_else(|| internal("reading the dates", "gone"))?;
+        .ok_or_else(|| internal("reading the policy", "gone"))?;
     Ok(Json(view(row, &course_dates)?).into_response())
 }
 
-/// `DELETE …/dates/students/{email}`: back to the course's dates.
+/// `DELETE …/policy/students/{email}`: back to the course's policy.
 pub async fn clear(
     State(state): State<AppState>,
     current: CurrentUser,
@@ -198,8 +206,8 @@ pub async fn clear(
     let user = member_id(&state, &access.course.id, &email).await?;
     let had = db::clear(&state.pool, a.id, user)
         .await
-        .map_err(|e| internal("clearing the dates", e))?;
-    tracing::info!(by = current.user.id, %course, assignment = %slug, user, had, "student dates cleared");
+        .map_err(|e| internal("clearing the policy", e))?;
+    tracing::info!(by = current.user.id, %course, assignment = %slug, user, had, "student policy cleared");
     Ok(Json(serde_json::json!({ "email": email, "cleared": had })).into_response())
 }
 
@@ -209,8 +217,8 @@ pub struct ImportQuery {
     dry_run: bool,
 }
 
-/// `POST …/dates/students/import` (CSV body): set many students' dates;
-/// with `dry_run`, only say what would happen.
+/// `POST …/policy/students/import` (CSV body): set many students' own
+/// policies; with `dry_run`, only say what would happen.
 pub async fn import(
     State(state): State<AppState>,
     current: CurrentUser,
@@ -233,11 +241,11 @@ pub async fn import(
     let course_dates = policy_of(&state, &a).await?.dates();
     let had: std::collections::HashSet<i64> = db::of_assignment(&state.pool, a.id)
         .await
-        .map_err(|e| internal("reading students' dates", e))?
+        .map_err(|e| internal("reading students' policies", e))?
         .into_iter()
         .map(|d| d.user_id)
         .collect();
-    let mut out = DatesImport {
+    let mut out = PolicyImport {
         skipped: bad
             .into_iter()
             .map(|(line, why)| SkippedRow { line, why })
@@ -271,13 +279,12 @@ pub async fn import(
     out.skipped.sort_by_key(|s| s.line);
     if !q.dry_run {
         for (user, edits, note) in &todo {
-            let json =
-                serde_json::to_string(edits).map_err(|e| internal("writing the dates", e))?;
+            let json = policy_json(*edits)?;
             db::set(&state.pool, a.id, *user, &json, note, current.user.id)
                 .await
-                .map_err(|e| internal("saving the dates", e))?;
+                .map_err(|e| internal("saving the policy", e))?;
         }
-        tracing::info!(by = current.user.id, %course, assignment = %slug, set = out.set, replaced = out.replaced, "student dates imported");
+        tracing::info!(by = current.user.id, %course, assignment = %slug, set = out.set, replaced = out.replaced, "student policies imported");
     }
     Ok(Json(out).into_response())
 }
@@ -291,7 +298,7 @@ mod tests {
     use crate::testing::{delete, get, json, login, post_csv, put_json, serve};
 
     #[test]
-    fn a_dates_csv_reads_each_row_and_reports_the_bad_ones() {
+    fn a_policy_csv_reads_each_row_and_reports_the_bad_ones() {
         let csv = "email,due,late_due,note\n\
                    A@ufl.edu,2026-10-22T23:59:00Z,,DRC\n\
                    b@ufl.edu,,,\n\
@@ -307,7 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn own_dates_earlier_than_the_courses_are_flagged() {
+    fn own_deadlines_earlier_than_the_courses_are_flagged() {
         let d = |due: &str| Dates {
             due: Some(pedagog_core::recipe::policy::Instant::try_from(due.to_owned()).unwrap()),
             ..Default::default()
@@ -346,7 +353,7 @@ mod tests {
         assert_eq!(page["window"], "closed", "the file's due date has passed");
 
         let ta = login(&url, &outbox, "ta@ufl.edu").await;
-        let mine = format!("{url}{BASE}/dates/students/alice@ufl.edu");
+        let mine = format!("{url}{BASE}/policy/students/alice@ufl.edu");
         let body = serde_json::json!({ "due": "2999-01-01T00:00:00Z", "note": "DRC" });
         assert_eq!(
             put_json(&mine, body.clone(), &ta).await.status(),
@@ -368,12 +375,12 @@ mod tests {
 
         let page = json(get(&format!("{url}{BASE}"), &alice).await).await;
         assert_eq!(page["window"], "open", "her own due date");
-        let list = json(get(&format!("{url}{BASE}/dates/students"), &ta).await).await;
+        let list = json(get(&format!("{url}{BASE}/policy/students"), &ta).await).await;
         assert_eq!(list[0]["note"], "DRC");
 
         let preview = json(
             post_csv(
-                &format!("{url}{BASE}/dates/students/import?dry_run=true"),
+                &format!("{url}{BASE}/policy/students/import?dry_run=true"),
                 &prof,
                 "email,due\nalice@ufl.edu,2999-02-01T00:00:00Z\nzed@ufl.edu,2999-02-01T00:00:00Z\n",
             )
@@ -396,7 +403,7 @@ mod tests {
 
         // The course can take the file's deadline away.
         let r = put_json(
-            &format!("{url}{BASE}/dates"),
+            &format!("{url}{BASE}/policy"),
             serde_json::json!({ "due": "none" }),
             &prof,
         )

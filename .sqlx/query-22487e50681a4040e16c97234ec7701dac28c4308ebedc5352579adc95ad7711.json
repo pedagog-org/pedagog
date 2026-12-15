@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE assignments SET date_overrides = $2::text::jsonb WHERE id = $1",
+  "query": "UPDATE assignments SET policy_overrides = $2::text::jsonb WHERE id = $1",
   "describe": {
     "columns": [],
     "parameters": {
@@ -11,5 +11,5 @@
     },
     "nullable": []
   },
-  "hash": "919034f8b8d1189307f50e25084506ee3883a65debaec99760ca1069733fe7a0"
+  "hash": "22487e50681a4040e16c97234ec7701dac28c4308ebedc5352579adc95ad7711"
 }

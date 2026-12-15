@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT d.user_id, u.email, u.name, d.dates::text AS \"dates!\", d.note,\n                  b.email AS \"set_by?\",\n                  to_char(d.set_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"set_at!\"\n             FROM student_dates d\n             JOIN users u ON u.id = d.user_id\n             LEFT JOIN users b ON b.id = d.set_by\n            WHERE d.assignment_id = $1\n            ORDER BY u.email",
+  "query": "SELECT p.user_id, u.email, u.name, p.policy::text AS \"policy!\", p.note,\n                  b.email AS \"set_by?\",\n                  to_char(p.set_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"set_at!\"\n             FROM student_policies p\n             JOIN users u ON u.id = p.user_id\n             LEFT JOIN users b ON b.id = p.set_by\n            WHERE p.assignment_id = $1\n            ORDER BY u.email",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "student_dates",
+            "table": "student_policies",
             "name": "user_id"
           }
         }
@@ -38,7 +38,7 @@
       },
       {
         "ordinal": 3,
-        "name": "dates!",
+        "name": "policy!",
         "type_info": "Text",
         "origin": "Expression"
       },
@@ -48,7 +48,7 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "student_dates",
+            "table": "student_policies",
             "name": "note"
           }
         }
@@ -86,5 +86,5 @@
       null
     ]
   },
-  "hash": "5b5646fa9383f66b3f41270652c0d02f51406f5600d6ac23d026d21b2515bf44"
+  "hash": "0ed94d61a0beca63bc7ce1c6f139b9c31c5a91fb1a0fb9aabf8c04c1d6ce8f7b"
 }

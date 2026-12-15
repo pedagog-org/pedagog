@@ -42,7 +42,7 @@ pub struct Uploaded {
     /// Things the uploader should know that don't block the upload.
     pub warnings: Vec<String>,
     pub build: Decision,
-    /// The file's `assignment:` policy (dates, visibility defaults).
+    /// The file's `policy:` block (dates).
     pub policy: serde_json::Value,
 }
 
@@ -169,6 +169,27 @@ pub fn check_upload(
     recipes: &Path,
     registry: &str,
 ) -> Result<Checked, Refused> {
+    check(bytes, limits, recipes, registry, true)
+}
+
+/// [`check_upload`] for an upload stored before (a rebuild): keys renamed
+/// since it was uploaded read as they did.
+pub fn check_stored(
+    bytes: &[u8],
+    limits: &Limits,
+    recipes: &Path,
+    registry: &str,
+) -> Result<Checked, Refused> {
+    check(bytes, limits, recipes, registry, false)
+}
+
+fn check(
+    bytes: &[u8],
+    limits: &Limits,
+    recipes: &Path,
+    registry: &str,
+    new: bool,
+) -> Result<Checked, Refused> {
     let inspected = archive::inspect(bytes, limits).map_err(|e| match e {
         ArchiveError::TooLarge(m) => refused(StatusCode::PAYLOAD_TOO_LARGE, m),
         ArchiveError::Invalid(m) => refused(StatusCode::BAD_REQUEST, m),
@@ -176,6 +197,12 @@ pub fn check_upload(
     let unprocessable = |m: String| refused(StatusCode::UNPROCESSABLE_ENTITY, m);
     let assignment: AssignmentYaml = serde_yaml::from_str(&inspected.assignment_yaml)
         .map_err(|e| unprocessable(format!("{}: {e}", archive::ASSIGNMENT_FILE)))?;
+    if let Some(renamed) = assignment.renamed().filter(|_| new) {
+        return Err(unprocessable(format!(
+            "{}: {renamed}",
+            archive::ASSIGNMENT_FILE
+        )));
+    }
     let files = AssignmentFiles::detect(&assignment.files, |d| inspected.dirs.contains(d))
         .map_err(unprocessable)?;
     if let Some(problem) = files.problems(&assignment).into_iter().next() {
@@ -316,7 +343,7 @@ pub async fn upload(
 
     let tree_hash = checked.tree_hash.clone();
     let warnings = checked.warnings.clone();
-    let policy = serde_json::to_value(&checked.assignment.assignment)
+    let policy = serde_json::to_value(checked.assignment.policy_block())
         .map_err(|e| internal("reading the policy", e))?;
     let mut plan = Plan::from_checked(checked, &assignment, upload.id, key)
         .map_err(|e| internal("planning the build", e))?;
@@ -462,7 +489,7 @@ impl Plan {
             ingredients: checked.ingredients,
             has_solution: checked.has_solution,
             settings: RunSettings::of(&checked.assignment),
-            policy: serde_json::to_string(&checked.assignment.assignment)?,
+            policy: serde_json::to_string(checked.assignment.policy_block())?,
             uploaded_by: None,
             rebuild_of: None,
         })
@@ -672,8 +699,29 @@ mod tests {
     }
 
     #[test]
+    fn the_old_policy_key_is_refused_in_new_uploads_and_read_in_stored_ones() {
+        let yml = "id: x\nname: X\nenvironment:\n  os: ubuntu-22\n  platform:\n    kind: workspace\nassignment:\n  dates:\n    due: 2026-10-20T23:59:00Z\n";
+        let bytes = example(&[], Some(yml));
+        let err = check_upload(&bytes, &LIMITS, &recipes(), REGISTRY).unwrap_err();
+        assert_eq!(err.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(err.error.contains("renamed to `policy:`"), "{}", err.error);
+        let stored = check_stored(&bytes, &LIMITS, &recipes(), REGISTRY).unwrap();
+        assert!(
+            stored.assignment.policy_block().dates.due.is_some(),
+            "a rebuild reads it as it was"
+        );
+        let renamed = yml.replace("assignment:", "policy:");
+        let checked =
+            check_upload(&example(&[], Some(&renamed)), &LIMITS, &recipes(), REGISTRY).unwrap();
+        assert_eq!(
+            checked.assignment.policy_block(),
+            stored.assignment.policy_block()
+        );
+    }
+
+    #[test]
     fn a_results_block_is_refused() {
-        let yml = "id: x\nname: X\nenvironment:\n  os: ubuntu-22\n  platform:\n    kind: workspace\nassignment:\n  results:\n    visibility: { error: hidden }\n";
+        let yml = "id: x\nname: X\nenvironment:\n  os: ubuntu-22\n  platform:\n    kind: workspace\npolicy:\n  results:\n    visibility: { error: hidden }\n";
         let err =
             check_upload(&example(&[], Some(yml)), &LIMITS, &recipes(), REGISTRY).unwrap_err();
         assert_eq!(err.status, StatusCode::UNPROCESSABLE_ENTITY);

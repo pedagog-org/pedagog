@@ -1,14 +1,14 @@
-//! The course's policy for an assignment, over the file's: dates (edited field
-//! by field), and releasing results. Edits are database writes and apply at
-//! once; they never build. What students see of each test is the test's own
-//! (`@visibility`): there's nothing to edit here.
+//! The course's policy for an assignment, over the file's (`…/policy`): dates,
+//! edited field by field; and releasing results. Edits are database writes and
+//! apply at once; they never build. What students see of each test is the
+//! test's own (`@visibility`): there's nothing to edit here.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use pedagog_core::recipe::policy::{
-    Acceptance, AssignmentPolicy, DateEdits, Dates, Deadline, LateEdit, Open,
+    Acceptance, AssignmentPolicy, DateEdits, Dates, Deadline, LateEdit, Open, PolicyEdits,
 };
 use pedagog_core::results::Results;
 use pedagog_store::Assignment;
@@ -30,7 +30,7 @@ pub struct Policy {
     pub released_at: Option<String>,
     /// The current build's validation results, to list tests from.
     pub tests: Option<Results>,
-    /// Students' own dates, by user id: edits over the course's.
+    /// Students' own policies' dates, by user id: edits over the course's.
     pub students: std::collections::HashMap<i64, DateEdits>,
 }
 
@@ -49,8 +49,8 @@ impl Policy {
         }
     }
 
-    /// Whether `user` has their own dates.
-    pub fn own_dates(&self, user: i64) -> bool {
+    /// Whether `user` has their own policy.
+    pub fn own_policy(&self, user: i64) -> bool {
         self.students.contains_key(&user)
     }
 }
@@ -80,21 +80,21 @@ pub async fn policy_of(state: &AppState, a: &Assignment) -> Result<Policy, ApiEr
     let course = db::course_policy(&state.pool, a.id)
         .await
         .map_err(|e| internal("reading the course's policy", e))?;
-    let students = pedagog_store::db::dates::of_assignment(&state.pool, a.id)
+    let students = pedagog_store::db::policies::of_assignment(&state.pool, a.id)
         .await
-        .map_err(|e| internal("reading students' own dates", e))?
+        .map_err(|e| internal("reading students' own policies", e))?
         .into_iter()
         .map(|d| {
-            Ok((
-                d.user_id,
-                serde_json::from_str(&d.dates).map_err(bad_json("reading a student's dates"))?,
-            ))
+            let own: PolicyEdits =
+                serde_json::from_str(&d.policy).map_err(bad_json("reading a student's policy"))?;
+            Ok((d.user_id, own.dates))
         })
         .collect::<Result<_, ApiError>>()?;
+    let course_edits: PolicyEdits = serde_json::from_str(&course.policy_overrides)
+        .map_err(bad_json("reading the course's policy"))?;
     Ok(Policy {
         file,
-        course_dates: serde_json::from_str(&course.date_overrides)
-            .map_err(bad_json("reading the course's dates"))?,
+        course_dates: course_edits.dates,
         released_at: course.released_at,
         tests,
         students,
@@ -132,8 +132,8 @@ fn dates_view(p: &Policy) -> serde_json::Value {
     })
 }
 
-/// The dates in effect, field by field (anyone in the course).
-pub async fn show_dates(
+/// `GET …/policy`: the dates in effect, field by field (anyone in the course).
+pub async fn show(
     State(state): State<AppState>,
     current: CurrentUser,
     Path((course, slug)): Path<(String, String)>,
@@ -143,8 +143,9 @@ pub async fn show_dates(
     Ok(Json(dates_view(&policy_of(&state, &a).await?)).into_response())
 }
 
+/// `PUT …/policy`: the course's date edits.
 #[derive(Deserialize)]
-pub struct DatesBody {
+pub struct PolicyBody {
     /// A time, or `always`.
     open: Option<String>,
     due: Option<String>,
@@ -153,11 +154,11 @@ pub struct DatesBody {
 
 /// Edit the course's dates: only the given fields change; the result, over
 /// the file's, must be in order.
-pub async fn set_dates(
+pub async fn set(
     State(state): State<AppState>,
     current: CurrentUser,
     Path((course, slug)): Path<(String, String)>,
-    Json(body): Json<DatesBody>,
+    Json(body): Json<PolicyBody>,
 ) -> Result<Response, ApiError> {
     let access = require(&state, &course, &current, Need::Manage).await?;
     let a = find(&state, &access.course.id, &slug).await?;
@@ -174,15 +175,16 @@ pub async fn set_dates(
         return Err(bad("give --open, --due or --late-due".to_owned()));
     }
     let file = policy_of(&state, &a).await?.file.dates;
-    db::edit_date_overrides(&state.pool, a.id, |old| {
-        let mut dates: DateEdits = serde_json::from_str(old).map_err(|e| e.to_string())?;
+    db::edit_policy_overrides(&state.pool, a.id, |old| {
+        let mut edits: PolicyEdits = serde_json::from_str(old).map_err(|e| e.to_string())?;
+        let dates = &mut edits.dates;
         dates.open = open.or(dates.open);
         dates.due = due.or(dates.due);
         dates.late_due = late_due.or(dates.late_due);
-        Dates::merged(&file, &dates)
+        Dates::merged(&file, dates)
             .checked()
             .map_err(|e| format!("those dates don't work: {e}"))?;
-        serde_json::to_string(&dates).map_err(|e| e.to_string())
+        serde_json::to_string(&edits).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| internal("saving the dates", e))?
@@ -198,7 +200,7 @@ pub struct ClearQuery {
 }
 
 /// Drop some (or all) of the course's date edits; the file's apply again.
-pub async fn clear_dates(
+pub async fn clear(
     State(state): State<AppState>,
     current: CurrentUser,
     Path((course, slug)): Path<(String, String)>,
@@ -220,8 +222,9 @@ pub async fn clear_dates(
         ));
     }
     let file = policy_of(&state, &a).await?.file.dates;
-    db::edit_date_overrides(&state.pool, a.id, |old| {
-        let mut dates: DateEdits = serde_json::from_str(old).map_err(|e| e.to_string())?;
+    db::edit_policy_overrides(&state.pool, a.id, |old| {
+        let mut edits: PolicyEdits = serde_json::from_str(old).map_err(|e| e.to_string())?;
+        let dates = &mut edits.dates;
         for f in &fields {
             match f.as_str() {
                 "open" => dates.open = None,
@@ -229,10 +232,10 @@ pub async fn clear_dates(
                 _ => dates.late_due = None,
             }
         }
-        Dates::merged(&file, &dates)
+        Dates::merged(&file, dates)
             .checked()
             .map_err(|e| format!("the dates left wouldn't work: {e}"))?;
-        serde_json::to_string(&dates).map_err(|e| e.to_string())
+        serde_json::to_string(&edits).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| internal("saving the dates", e))?
@@ -378,7 +381,7 @@ pub(crate) mod tests {
         course(&pool).await?;
         let (url, outbox) = serve(pool.clone()).await;
         let alice = login(&url, &outbox, "alice@ufl.edu").await;
-        let shown = json(get(&format!("{url}{BASE}/dates"), &alice).await).await;
+        let shown = json(get(&format!("{url}{BASE}/policy"), &alice).await).await;
         assert_eq!(shown["due"]["from"], "file");
         assert!(
             shown["status"].as_str().unwrap().contains("closed"),
@@ -389,7 +392,7 @@ pub(crate) mod tests {
         let ta = login(&url, &outbox, "ta@ufl.edu").await;
         let set = |token: String, body: serde_json::Value| {
             let url = url.clone();
-            async move { put_json(&format!("{url}{BASE}/dates"), body, &token).await }
+            async move { put_json(&format!("{url}{BASE}/policy"), body, &token).await }
         };
         assert_eq!(
             set(ta, serde_json::json!({"due": "2999-01-01T00:00:00Z"}))
@@ -442,10 +445,10 @@ pub(crate) mod tests {
         );
 
         let cleared =
-            json(delete(&format!("{url}{BASE}/dates?fields=late-due"), &prof).await).await;
+            json(delete(&format!("{url}{BASE}/policy?fields=late-due"), &prof).await).await;
         assert_eq!(cleared["late_due"], serde_json::Value::Null);
         assert_eq!(
-            delete(&format!("{url}{BASE}/dates?fields=nope"), &prof)
+            delete(&format!("{url}{BASE}/policy?fields=nope"), &prof)
                 .await
                 .status(),
             400

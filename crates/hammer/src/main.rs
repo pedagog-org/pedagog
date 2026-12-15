@@ -14,7 +14,7 @@ use clap::Parser;
 use miette::{GraphicalReportHandler, MietteDiagnostic, Report, Result, Severity, miette};
 
 use cli::{
-    AssignmentsCmd, Cli, Command, CoursesCmd, DatesCmd, Format, LoginArgs, MembersCmd, PlanArgs,
+    AssignmentsCmd, Cli, Command, CoursesCmd, Format, LoginArgs, MembersCmd, PlanArgs, PolicyCmd,
     ResultsCmd, SubmissionsArgs, SubmitArgs, UploadArgs, UseArgs, UsersCmd, VendArgs,
 };
 use pedagog_core::recipe::assignment::{AssignmentYaml, FileSources};
@@ -62,7 +62,7 @@ fn main() -> Result<()> {
         Command::Assignments(cmd) => run_assignments(cmd),
         Command::Use(args) => run_use(args),
         Command::Submissions(args) => run_submissions(args),
-        Command::Dates(cmd) => run_dates(cmd),
+        Command::Policy(cmd) => run_policy(cmd),
         Command::Visibility { .. } => Err(miette!(
             "course visibility overrides are gone: what students see is set in the tests \
              (@visibility on each test); change it there and upload a new version"
@@ -108,7 +108,8 @@ fn run_plan(args: PlanArgs) -> Result<()> {
             let assignment: AssignmentYaml =
                 serde_yaml::from_str(&src).map_err(|e| miette!("{}", e))?;
             let files = detect_files(&path, &assignment.files)?;
-            if let Some(problem) = files.problems(&assignment).into_iter().next() {
+            let renamed = assignment.renamed().into_iter();
+            if let Some(problem) = renamed.chain(files.problems(&assignment)).next() {
                 return Err(miette!("{problem}"));
             }
             resolve(&assignment, &store)
@@ -343,13 +344,16 @@ fn assignment_path(course: Option<String>, assignment: &str) -> Result<(manage::
     ))
 }
 
-fn run_dates(cmd: DatesCmd) -> Result<()> {
+fn run_policy(cmd: PolicyCmd) -> Result<()> {
     let lines = match cmd {
-        DatesCmd::Show { assignment, course } => {
+        PolicyCmd::Show { assignment, course } => {
             let (api, a) = assignment_path(course, &assignment)?;
-            manage::dates(&api.get(&format!("{a}/dates")).map_err(|e| miette!("{e}"))?)
+            manage::policy(
+                &api.get(&format!("{a}/policy"))
+                    .map_err(|e| miette!("{e}"))?,
+            )
         }
-        DatesCmd::Set {
+        PolicyCmd::Set {
             assignment,
             course,
             for_: Some(email),
@@ -361,16 +365,16 @@ fn run_dates(cmd: DatesCmd) -> Result<()> {
             let (api, a) = assignment_path(course, &assignment)?;
             let set = api
                 .put(
-                    &format!("{a}/dates/students/{}", segment(&email)),
+                    &format!("{a}/policy/students/{}", segment(&email)),
                     &serde_json::json!({
                         "open": open, "due": due, "late_due": late_due,
                         "note": note.unwrap_or_default(),
                     }),
                 )
                 .map_err(|e| miette!("{e}"))?;
-            manage::student_dates(&serde_json::json!([set]))
+            manage::student_policies(&serde_json::json!([set]))
         }
-        DatesCmd::Set {
+        PolicyCmd::Set {
             assignment,
             course,
             for_: None,
@@ -380,15 +384,15 @@ fn run_dates(cmd: DatesCmd) -> Result<()> {
             late_due,
         } => {
             let (api, a) = assignment_path(course, &assignment)?;
-            manage::dates(
+            manage::policy(
                 &api.put(
-                    &format!("{a}/dates"),
+                    &format!("{a}/policy"),
                     &serde_json::json!({ "open": open, "due": due, "late_due": late_due }),
                 )
                 .map_err(|e| miette!("{e}"))?,
             )
         }
-        DatesCmd::Clear {
+        PolicyCmd::Clear {
             assignment,
             course,
             for_: Some(email),
@@ -396,22 +400,22 @@ fn run_dates(cmd: DatesCmd) -> Result<()> {
         } => {
             let (api, a) = assignment_path(course, &assignment)?;
             let r = api
-                .delete(&format!("{a}/dates/students/{}", segment(&email)))
+                .delete(&format!("{a}/policy/students/{}", segment(&email)))
                 .map_err(|e| miette!("{e}"))?;
             vec![if r["cleared"] == true {
-                format!("{email} follows the course's dates again")
+                format!("{email} follows the course's policy again")
             } else {
-                format!("{email} had no dates of their own")
+                format!("{email} had no policy of their own")
             }]
         }
-        DatesCmd::Students { assignment, course } => {
+        PolicyCmd::Students { assignment, course } => {
             let (api, a) = assignment_path(course, &assignment)?;
-            manage::student_dates(
-                &api.get(&format!("{a}/dates/students"))
+            manage::student_policies(
+                &api.get(&format!("{a}/policy/students"))
                     .map_err(|e| miette!("{e}"))?,
             )
         }
-        DatesCmd::Import {
+        PolicyCmd::Import {
             assignment,
             file,
             course,
@@ -422,13 +426,13 @@ fn run_dates(cmd: DatesCmd) -> Result<()> {
             let csv = std::fs::read_to_string(&file)
                 .map_err(|e| miette!("cannot read {}: {e}", file.display()))?;
             let q = if dry_run { "?dry_run=true" } else { "" };
-            manage::dates_imported(
-                &api.post_text(&format!("{a}/dates/students/import{q}"), "text/csv", csv)
+            manage::policy_imported(
+                &api.post_text(&format!("{a}/policy/students/import{q}"), "text/csv", csv)
                     .map_err(|e| miette!("{e}"))?,
                 dry_run,
             )
         }
-        DatesCmd::Clear {
+        PolicyCmd::Clear {
             assignment,
             course,
             for_: None,
@@ -442,8 +446,8 @@ fn run_dates(cmd: DatesCmd) -> Result<()> {
                 .filter_map(|(f, on)| on.then_some(f))
                 .collect();
             let q = manage::query(&[("fields", (!fields.is_empty()).then(|| fields.join(",")))]);
-            manage::dates(
-                &api.delete(&format!("{a}/dates{q}"))
+            manage::policy(
+                &api.delete(&format!("{a}/policy{q}"))
                     .map_err(|e| miette!("{e}"))?,
             )
         }
@@ -1102,7 +1106,8 @@ fn run_upload(args: UploadArgs) -> Result<()> {
         .map_err(|e| miette!("cannot read {}: {}", assignment_path.display(), e))?;
     let assignment: AssignmentYaml = serde_yaml::from_str(&src).map_err(|e| miette!("{}", e))?;
     let files = detect_files(&assignment_path, &assignment.files)?;
-    if let Some(problem) = files.problems(&assignment).into_iter().next() {
+    let renamed = assignment.renamed().into_iter();
+    if let Some(problem) = renamed.chain(files.problems(&assignment)).next() {
         return Err(miette!("{problem}"));
     }
     let configured = std::env::var_os("HAMMER_RECIPES").is_some() || !args.recipes.is_empty();

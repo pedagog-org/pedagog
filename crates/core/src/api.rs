@@ -547,9 +547,9 @@ pub struct ResultRow {
     pub outdated: bool,
     /// Per stage, when the shown run is graded.
     pub stages: Option<Vec<StageScore>>,
-    /// They have their own dates (an extension): lateness and ★ follow them.
+    /// They have their own policy (an extension): lateness and ★ follow it.
     #[serde(default)]
-    pub own_dates: bool,
+    pub own_policy: bool,
 }
 
 /// `GET /api/courses/{c}/assignments/{a}/results` (staff): one row per course
@@ -847,9 +847,10 @@ pub struct MemberChange {
     pub from: Option<String>,
 }
 
-/// A student's own dates (`GET …/assignments/{a}/dates/students`, staff).
+/// A student's own policy (`GET …/assignments/{a}/policy/students`, staff):
+/// its dates, field by field.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StudentDatesView {
+pub struct StudentPolicyView {
     pub email: String,
     pub name: String,
     /// A time or `always`; unset follows the course's.
@@ -864,12 +865,12 @@ pub struct StudentDatesView {
     pub earlier: bool,
 }
 
-/// `POST …/dates/students/import`: whose dates were (or would be) set.
+/// `POST …/policy/students/import`: whose policies were (or would be) set.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DatesImport {
-    /// Students given their own dates.
+pub struct PolicyImport {
+    /// Students given their own policy.
     pub set: usize,
-    /// Students whose own dates were replaced.
+    /// Students whose own policy was replaced.
     pub replaced: usize,
     pub skipped: Vec<SkippedRow>,
 }
