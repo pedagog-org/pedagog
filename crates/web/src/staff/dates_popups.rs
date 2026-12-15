@@ -60,6 +60,18 @@ pub fn grace_fill(below: (Option<f64>, Option<f64>), new_due: f64) -> Option<f64
     }
 }
 
+/// Where a new time starts: the date below it when that's a time, else now.
+pub fn start_at(
+    below: Option<&str>,
+    to_input: impl Fn(&str) -> Option<String>,
+    now: impl FnOnce() -> String,
+) -> String {
+    below
+        .filter(|v| !matches!(*v, "always" | "none"))
+        .and_then(to_input)
+        .unwrap_or_else(now)
+}
+
 fn to_input(v: &str) -> String {
     crate::time::to_input(v).unwrap_or_default()
 }
@@ -74,8 +86,11 @@ fn PickRow(
     label: &'static str,
     pick: RwSignal<Pick>,
     below: String,
+    /// The date below, which a new time starts from.
+    start: Option<String>,
     #[prop(optional)] special: Option<&'static str>,
 ) -> impl IntoView {
+    let start = StoredValue::new(start);
     let kind = move || match pick.get() {
         Pick::Below => "below",
         Pick::At(_) => "at",
@@ -87,7 +102,7 @@ fn PickRow(
             <div class="row g-2">
                 <select class="input sel" aria-label=label prop:value=kind
                     on:change=move |e| pick.set(match event_target_value(&e).as_str() {
-                        "at" => Pick::At(match pick.get_untracked() { Pick::At(v) => v, _ => to_input(&crate::time::iso_now()) }),
+                        "at" => Pick::At(match pick.get_untracked() { Pick::At(v) => v, _ => start.with_value(|s| start_at(s.as_deref(), crate::time::to_input, || to_input(&crate::time::iso_now()))) }),
                         "special" => Pick::Special,
                         _ => Pick::Below,
                     })>
@@ -103,6 +118,131 @@ fn PickRow(
                     _ => None,
                 }}
             </div>
+        </div>
+    }
+}
+
+/// The students whose name or email matches, at most `most`.
+pub fn matching<'a>(list: &'a [Member], search: &str, most: usize) -> Vec<&'a Member> {
+    list.iter()
+        .filter(|m| super::table::fuzzy(&format!("{} {}", m.name, m.email), search))
+        .take(most)
+        .collect()
+}
+
+/// A chosen student: their name and email.
+#[component]
+fn Picked(name: String, email: String) -> impl IntoView {
+    let named = !name.trim().is_empty();
+    view! {
+        <span class="row g-2">
+            <span class="strong5">{if named { name } else { email.clone() }}</span>
+            {named.then(|| view! { <span class="xs faint">{email}</span> })}
+        </span>
+    }
+}
+
+/// Picks one of the course's students by name or email, listing each with
+/// both (the browser's own autocomplete is off).
+#[component]
+fn StudentPick(email: RwSignal<String>, students: Signal<Vec<Member>>) -> impl IntoView {
+    const MOST: usize = 8;
+    let search = RwSignal::new(String::new());
+    let lit = RwSignal::new(0usize);
+    let open = RwSignal::new(false);
+    let input = NodeRef::<leptos::html::Input>::new();
+    let shown = move || {
+        students.with(|l| {
+            matching(l, &search.get(), MOST)
+                .into_iter()
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    };
+    let choose = move |m: &Member| {
+        email.set(m.email.clone());
+        search.set(String::new());
+        open.set(false);
+    };
+    let keys = move |e: web_sys::KeyboardEvent| {
+        let n = shown().len();
+        match e.key().as_str() {
+            "ArrowDown" if n > 0 => {
+                e.prevent_default();
+                open.set(true);
+                lit.update(|i| *i = (*i + 1) % n);
+            }
+            "ArrowUp" if n > 0 => {
+                e.prevent_default();
+                lit.update(|i| *i = (*i + n - 1) % n);
+            }
+            "Enter" => {
+                e.prevent_default();
+                if let Some(m) = shown().get(lit.get_untracked()) {
+                    choose(m);
+                }
+            }
+            "Escape" if open.get_untracked() => {
+                e.stop_propagation();
+                open.set(false);
+            }
+            _ => {}
+        }
+    };
+    view! {
+        <div class="stack g-1 small">
+            "Student"
+            {move || {
+                let chosen = email.get();
+                if chosen.is_empty() {
+                    view! {
+                        <div class="search pick">
+                            <Icon name="search"/>
+                            <input class="input" type="text" node_ref=input autocomplete="off" spellcheck="false"
+                                placeholder="Search name or email" aria-label="Student"
+                                role="combobox" aria-autocomplete="list" aria-controls="dp-students"
+                                aria-expanded=move || open.get().to_string()
+                                prop:value=move || search.get()
+                                on:input=move |e| { search.set(event_target_value(&e)); lit.set(0); open.set(true); }
+                                on:focus=move |_| open.set(true)
+                                on:blur=move |_| open.set(false)
+                                on:keydown=keys/>
+                            {move || open.get().then(|| {
+                                let list = shown();
+                                view! {
+                                    <ul class="menu pick-list" id="dp-students" role="listbox">
+                                        {if list.is_empty() {
+                                            view! { <li class="menu-item faint">"No student matches"</li> }.into_any()
+                                        } else {
+                                            list.into_iter().enumerate().map(|(i, m)| {
+                                                let pick = m.clone();
+                                                view! {
+                                                    <li class="menu-item" role="option"
+                                                        class:is-active=move || lit.get() == i
+                                                        aria-selected=move || (lit.get() == i).to_string()
+                                                        on:mousedown=move |e| { e.prevent_default(); choose(&pick); }
+                                                        on:mouseenter=move |_| lit.set(i)>
+                                                        <Picked name=m.name.clone() email=m.email.clone()/>
+                                                    </li>
+                                                }
+                                            }).collect_view().into_any()
+                                        }}
+                                    </ul>
+                                }
+                            })}
+                        </div>
+                    }.into_any()
+                } else {
+                    let name = students.with(|l| l.iter().find(|m| m.email == chosen).map(|m| m.name.clone())).unwrap_or_default();
+                    view! {
+                        <div class="row g-2 picked">
+                            <Picked name=name email=chosen/>
+                            <button class="btn btn-sm btn-ghost" type="button"
+                                on:click=move |_| { email.set(String::new()); request_animation_frame(move || { if let Some(i) = input.get() { let _ = i.focus(); } }); }>"Change"</button>
+                        </div>
+                    }.into_any()
+                }
+            }}
         </div>
     }
 }
@@ -241,9 +381,9 @@ fn course(
     };
     let body = view! {
         <p class="small muted">"Each date is the assignment file’s unless you set it here. “No deadline” takes the file’s away; without a due date there’s no late window either."</p>
-        <PickRow label="Opens" pick=open below=below_label("The file’s", file.open.as_deref()) special="Always"/>
-        <PickRow label="Due" pick=due below=below_label("The file’s", file.due.as_deref()) special="No deadline"/>
-        <PickRow label="Late until" pick=late below=below_label("The file’s", file.late_due.as_deref()) special="No late window"/>
+        <PickRow label="Opens" pick=open below=below_label("The file’s", file.open.as_deref()) start=file.open.clone() special="Always"/>
+        <PickRow label="Due" pick=due below=below_label("The file’s", file.due.as_deref()) start=file.due.clone() special="No deadline"/>
+        <PickRow label="Late until" pick=late below=below_label("The file’s", file.late_due.as_deref()) start=file.late_due.clone() special="No late window"/>
     }
     .into_any();
     let go = view! { <button class="btn btn-primary" type="button" disabled=move || busy.get() on:click=save>"Save"</button> }.into_any();
@@ -357,23 +497,16 @@ fn student(
     let body = view! {
         {if adding {
             view! {
-                <label class="stack g-1 small">"Student"
-                    <input class="input" type="email" list="dp-students" placeholder="their email" autocomplete="off"
-                        prop:value=move || email.get() on:input=move |e| email.set(event_target_value(&e))/>
-                </label>
-                <datalist id="dp-students">
-                    {move || students.get().and_then(Result::ok).map(|list| list.into_iter().map(|m| view! {
-                        <option value=m.email.clone()>{m.name.clone()}</option>
-                    }).collect_view())}
-                </datalist>
+                <StudentPick email=email students=Signal::derive(move || students.get().and_then(Result::ok).unwrap_or_default())/>
             }.into_any()
         } else {
-            view! { <p class="small">{move || email.get()}</p> }.into_any()
+            let name = editing.as_ref().map(|e| e.name.clone()).unwrap_or_default();
+            view! { <div class="stack g-1 small">"Student"<Picked name=name email=email.get_untracked()/></div> }.into_any()
         }}
         <p class="small muted">"Each date is the assignment’s unless set here."</p>
-        <PickRow label="Opens" pick=open below=below_label("The assignment’s", a_open.as_deref()) special="Always"/>
-        <PickRow label="Due" pick=due below=below_label("The assignment’s", a_due.as_deref()) special="No deadline"/>
-        <PickRow label="Late until" pick=late below=below_label("The assignment’s", a_late.as_deref()) special="No late window"/>
+        <PickRow label="Opens" pick=open below=below_label("The assignment’s", a_open.as_deref()) start=a_open.clone() special="Always"/>
+        <PickRow label="Due" pick=due below=below_label("The assignment’s", a_due.as_deref()) start=a_due.clone() special="No deadline"/>
+        <PickRow label="Late until" pick=late below=below_label("The assignment’s", a_late.as_deref()) start=a_late.clone() special="No late window"/>
         <label class="stack g-1 small">"Note (staff see it)"
             <input class="input" placeholder="e.g. DRC accommodation" prop:value=move || note.get() on:input=move |e| note.set(event_target_value(&e))/>
         </label>
@@ -583,6 +716,46 @@ mod tests {
     }
 
     #[test]
+    fn a_new_time_starts_at_the_date_below() {
+        let conv = |v: &str| Some(format!("in {v}"));
+        let now = || "now".to_owned();
+        assert_eq!(start_at(Some("D"), conv, now), "in D");
+        assert_eq!(start_at(Some("none"), conv, now), "now");
+        assert_eq!(start_at(Some("always"), conv, now), "now");
+        assert_eq!(start_at(None, conv, now), "now");
+    }
+
+    #[test]
+    fn students_match_by_name_or_email() {
+        let m = |name: &str, email: &str| Member {
+            email: email.into(),
+            name: name.into(),
+            given: None,
+            family: None,
+            preferred: None,
+            role: "student".into(),
+            source: "manual".into(),
+            added_by: None,
+            joined_at: String::new(),
+            dropped_at: None,
+        };
+        let list = [
+            m("Linh Tran", "lt@x.edu"),
+            m("Ana Ruiz", "ar@x.edu"),
+            m("", "q@x.edu"),
+        ];
+        let emails = |s: &str, most| {
+            matching(&list, s, most)
+                .iter()
+                .map(|m| m.email.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(emails("linh", 8), ["lt@x.edu"]);
+        assert_eq!(emails("ar@", 8), ["ar@x.edu"]);
+        assert_eq!(emails("", 2), ["lt@x.edu", "ar@x.edu"], "capped");
+    }
+
+    #[test]
     fn an_import_reads_as_a_line() {
         let r = DatesImport {
             set: 1,
@@ -650,6 +823,11 @@ mod browser {
             .unwrap()
             .unwrap()
             .unchecked_into();
+        assert_eq!(
+            Some(due.value()),
+            crate::time::to_input("2026-12-10T23:59:00Z"),
+            "a new time starts at the assignment's"
+        );
         let later = crate::time::to_input("2026-12-20T23:59:00Z").unwrap();
         due.set_value(&later);
         due.dispatch_event(&web_sys::Event::new("input").unwrap())
