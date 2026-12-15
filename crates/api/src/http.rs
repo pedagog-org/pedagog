@@ -280,8 +280,21 @@ async fn logout(State(state): State<AppState>, current: CurrentUser) -> Result<R
 async fn my_name(
     State(state): State<AppState>,
     current: CurrentUser,
-    Json(body): Json<pedagog_core::api::PreferredName>,
+    Json(body): Json<pedagog_core::api::MyName>,
 ) -> Result<Response, ApiError> {
+    if body.given.is_some() || body.family.is_some() {
+        if !current.user.is_admin() {
+            return Err(refused(
+                StatusCode::FORBIDDEN,
+                "only an admin can change given and family names",
+            ));
+        }
+        let given = body.given.as_deref().or(current.user.given.as_deref());
+        let family = body.family.as_deref().or(current.user.family.as_deref());
+        db::set_names(&state.pool, current.user.id, given, family)
+            .await
+            .map_err(|e| internal("setting your name", e))?;
+    }
     db::set_preferred(&state.pool, current.user.id, body.preferred.as_deref())
         .await
         .map_err(|e| internal("setting your name", e))?;

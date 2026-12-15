@@ -592,6 +592,26 @@ mod tests {
         )
         .await;
         assert_eq!(json(me).await["name"], "Lin Nguyen");
+        let r = put_json(
+            &format!("{url}/me/name"),
+            serde_json::json!({ "given": "Linda" }),
+            &linh,
+        )
+        .await;
+        assert_eq!(
+            r.status(),
+            403,
+            "only an admin changes their own given name"
+        );
+        db::set_role(&pool, "admin@ufl.edu", GlobalRole::Admin).await?;
+        let admin = login(&url, &outbox, "admin@ufl.edu").await;
+        let me = put_json(
+            &format!("{url}/me/name"),
+            serde_json::json!({ "given": "Ada", "family": "Okafor" }),
+            &admin,
+        )
+        .await;
+        assert_eq!(json(me).await["name"], "Ada Okafor");
         // An import's name sets given and family, never the preferred name.
         put_json(
             &format!("{url}/courses/cop3502-f26/members/linh@ufl.edu"),

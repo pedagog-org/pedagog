@@ -783,11 +783,16 @@ pub struct Member {
     pub dropped_at: Option<String>,
 }
 
-/// `PUT /api/me/name`: your preferred name (empty or absent clears it).
+/// `PUT /api/me/name`: your preferred name (empty or absent clears it), and
+/// for admins only, your given and family names (absent keeps them).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PreferredName {
+pub struct MyName {
     #[serde(default)]
     pub preferred: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
 }
 
 /// A roster row an import skipped, and why.

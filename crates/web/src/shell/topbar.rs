@@ -91,7 +91,8 @@ fn Switcher(course: Signal<String>) -> impl IntoView {
     }
 }
 
-/// Your preferred name; given and family names are your instructors'.
+/// Your preferred name, and for admins, your given and family names (only
+/// admins change those).
 #[component]
 fn YourName(close: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
     let session = use_session();
@@ -101,21 +102,27 @@ fn YourName(close: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
             .and_then(|u| u.preferred.clone())
             .unwrap_or_default(),
     );
-    let given = user
-        .as_ref()
-        .and_then(|u| u.given.clone())
-        .unwrap_or_else(|| "—".into());
-    let family = user
-        .as_ref()
-        .and_then(|u| u.family.clone())
-        .unwrap_or_else(|| "—".into());
+    let admin = session.is_admin();
+    let given = RwSignal::new(
+        user.as_ref()
+            .and_then(|u| u.given.clone())
+            .unwrap_or_default(),
+    );
+    let family = RwSignal::new(
+        user.as_ref()
+            .and_then(|u| u.family.clone())
+            .unwrap_or_default(),
+    );
+    let shown = |v: String| if v.is_empty() { "—".to_owned() } else { v };
     let busy = RwSignal::new(false);
     let refused = RwSignal::new(None::<String>);
     let save = move |_| {
         busy.set(true);
         refused.set(None);
-        let body = pedagog_core::api::PreferredName {
+        let body = pedagog_core::api::MyName {
             preferred: Some(preferred.get_untracked()),
+            given: admin.then(|| given.get_untracked()),
+            family: admin.then(|| family.get_untracked()),
         };
         leptos::task::spawn_local(async move {
             match crate::api::put::<pedagog_core::api::UserView>("/me/name", &body).await {
@@ -131,13 +138,26 @@ fn YourName(close: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
     view! {
         <div class="backdrop">
             <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="yn-h">
-                <h2 class="dialog-h" id="yn-h">"Your name"</h2>
+                <h2 class="dialog-h" id="yn-h">"Edit profile"</h2>
                 <div class="dialog-b stack g-4">
-                    <dl class="kv small">
-                        <dt>"Given name"</dt><dd>{given}</dd>
-                        <dt>"Family name"</dt><dd>{family}</dd>
-                    </dl>
-                    <span class="hint">"Your instructors set these. Ask them if they’re wrong."</span>
+                    {if admin {
+                        view! {
+                            <label class="stack g-1 small">"Given name"
+                                <input class="input" prop:value=move || given.get() on:input=move |e| given.set(event_target_value(&e))/>
+                            </label>
+                            <label class="stack g-1 small">"Family name"
+                                <input class="input" prop:value=move || family.get() on:input=move |e| family.set(event_target_value(&e))/>
+                            </label>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <dl class="kv small">
+                                <dt>"Given name"</dt><dd>{shown(given.get_untracked())}</dd>
+                                <dt>"Family name"</dt><dd>{shown(family.get_untracked())}</dd>
+                            </dl>
+                            <span class="hint">"Only an admin can change these. Ask one if they’re wrong."</span>
+                        }.into_any()
+                    }}
                     <label class="stack g-1 small">
                         "The name you go by (optional)"
                         <input class="input" prop:value=move || preferred.get() on:input=move |e| preferred.set(event_target_value(&e))/>
@@ -232,23 +252,24 @@ fn UserMenu() -> impl IntoView {
                     <div class="menu-sep"></div>
                     <div class="stack g-2" style="padding: 6px 10px">
                         <span class="xs faint">"Theme"</span>
-                        <div class="seg" role="group" aria-label="Theme">
+                        <div class="seg seg-fill" role="group" aria-label="Theme">
                             {seg(Choice::System, "System")}
                             {seg(Choice::Light, "Light")}
                             {seg(Choice::Dark, "Dark")}
                         </div>
                     </div>
                     <div class="menu-sep"></div>
-                    <button class="menu-item" type="button" role="menuitem" style="width: 100%; border: 0; background: none; text-align: left; font: inherit; cursor: pointer"
+                    <button class="menu-item" type="button" role="menuitem"
                         on:click=move |_| { menu.open.set(false); naming.set(true); }>
-                        <span class="small">"Your name…"</span>
+                        <span class="small">"Edit profile"</span>
                     </button>
-                    <button class="menu-item" type="button" role="menuitem" style="width: 100%; border: 0; background: none; text-align: left; font: inherit; cursor: pointer" on:click=log_out.clone()>
+                    <button class="menu-item" type="button" role="menuitem" on:click=log_out.clone()>
                         <span class="small">"Log out"</span>
                     </button>
                 </div>
             </Show>
-            {move || naming.get().then(|| view! { <YourName close=move || naming.set(false)/> })}
         </div>
+        // Outside the menu's positioned box, so the backdrop covers the page.
+        {move || naming.get().then(|| view! { <YourName close=move || naming.set(false)/> })}
     }
 }
