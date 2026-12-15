@@ -1,13 +1,13 @@
-//! An assignment's Dates tab (staff): the dates in effect and where each
-//! comes from, and the students with dates of their own. Instructors change
-//! them in popups (`dates_popups.rs`); graders read them.
+//! An assignment's Policies tab (staff): the dates in effect and where each
+//! comes from, and the students with a policy of their own. Instructors change
+//! them in popups (`policies_popups.rs`); graders read them.
 
 use leptos::prelude::*;
 use leptos_router::components::A;
 use leptos_router::hooks::use_params_map;
-use pedagog_core::api::{DateField, DatesShown, StaffAssignmentPage, StudentDatesView};
+use pedagog_core::api::{DateField, PolicyShown, StaffAssignmentPage, StudentPolicyView};
 
-use super::dates_popups::{DatesPopup, Which};
+use super::policies_popups::{PolicyPopup, Which};
 use super::table::fuzzy;
 use crate::cache::{Kind, invalidate, use_cached};
 use crate::components::icons::Icon;
@@ -32,8 +32,8 @@ pub fn said_late(value: &str) -> String {
     }
 }
 
-/// A student's own dates in a line: "due Dec 22 · 11:59 PM, late until …".
-pub fn own_line(d: &StudentDatesView, said: impl Fn(&str) -> String) -> String {
+/// A student's own policy in a line: "due Dec 22 · 11:59 PM, late until …".
+pub fn own_line(d: &StudentPolicyView, said: impl Fn(&str) -> String) -> String {
     let late = |v: &str| match v {
         "none" => "no late work".to_owned(),
         "always" => "late work any time".to_owned(),
@@ -50,28 +50,28 @@ pub fn own_line(d: &StudentDatesView, said: impl Fn(&str) -> String) -> String {
     .join(", ")
 }
 
-/// The route: `/courses/:course/assignments/:assignment/dates`.
+/// The route: `/courses/:course/assignments/:assignment/policies`.
 #[component]
-pub fn Dates() -> impl IntoView {
+pub fn Policies() -> impl IntoView {
     let params = use_params_map();
     let session = use_session();
     let course = Signal::derive(move || params.with(|p| p.get("course").unwrap_or_default()));
     let slug = Signal::derive(move || params.with(|p| p.get("assignment").unwrap_or_default()));
     let base = move || format!("/courses/{}/assignments/{}", course.get(), slug.get());
-    let dates = use_cached(
-        move || format!("{}/dates", base()),
+    let policy = use_cached(
+        move || format!("{}/policy", base()),
         Kind::Revalidate,
-        |path| async move { crate::api::get::<DatesShown>(&path).await },
+        |path| async move { crate::api::get::<PolicyShown>(&path).await },
     );
     let students = use_cached(
-        move || format!("{}/dates/students", base()),
+        move || format!("{}/policy/students", base()),
         Kind::Revalidate,
-        |path| async move { crate::api::get::<Vec<StudentDatesView>>(&path).await },
+        |path| async move { crate::api::get::<Vec<StudentPolicyView>>(&path).await },
     );
     let assignment = use_cached(base, Kind::Revalidate, |path| async move {
         crate::api::get::<StaffAssignmentPage>(&path).await
     });
-    let refresh = move || invalidate(&format!("{}/dates", base()));
+    let refresh = move || invalidate(&format!("{}/policy", base()));
     let manages = Signal::derive(move || super::manages(&session, &course.get()));
     let popup = RwSignal::new(None::<Which>);
     let search = RwSignal::new(String::new());
@@ -86,20 +86,20 @@ pub fn Dates() -> impl IntoView {
                 <span aria-hidden="true">"/"</span>
                 <A href=base exact=true>{title}</A>
                 <span aria-hidden="true">"/"</span>
-                <span aria-current="page">"Dates"</span>
+                <span aria-current="page">"Policies"</span>
             </nav>
             <div class="page-head" style="margin-bottom: 16px"><h1 class="title">{title}</h1></div>
             <nav class="tabs" aria-label="Assignment">
                 <A href=base exact=true attr:class="tab">"Overview"</A>
                 <A href=move || format!("{}/results", base()) attr:class="tab">"Results"</A>
-                <A href=move || format!("{}/dates", base()) attr:class="tab" attr:aria-current="page">"Dates"</A>
+                <A href=move || format!("{}/policies", base()) attr:class="tab" attr:aria-current="page">"Policies"</A>
             </nav>
             <div class="stack g-5 sp-col">
                 <section class="card">
                     <div class="card-head">
                         <span class="stack g-1">
                             <h2 class="h2">"The assignment’s dates"</h2>
-                            <span class="small muted">{move || match dates.get() { Some(Ok(d)) => format!("Now: {}", d.status), _ => String::new() }}</span>
+                            <span class="small muted">{move || match policy.get() { Some(Ok(d)) => format!("Now: {}", d.status), _ => String::new() }}</span>
                         </span>
                         {move || manages.get().then(|| view! {
                             <button class="btn btn-sm" type="button" on:click=move |_| popup.set(Some(Which::Course))>
@@ -108,7 +108,7 @@ pub fn Dates() -> impl IntoView {
                         })}
                     </div>
                     <div class="card-pad">
-                        {move || match dates.get() {
+                        {move || match policy.get() {
                             None => view! { <Loading rows=3/> }.into_any(),
                             Some(Err(p)) => view! { <Failed problem=p/> }.into_any(),
                             Some(Ok(d)) => view! {
@@ -124,8 +124,8 @@ pub fn Dates() -> impl IntoView {
                 <section class="card">
                     <div class="card-head">
                         <span class="stack g-1">
-                            <h2 class="h2">"Students with their own dates"</h2>
-                            <span class="small muted">"Extensions and accommodations: these students’ dates replace the assignment’s."</span>
+                            <h2 class="h2">"Students with their own policy"</h2>
+                            <span class="small muted">"Extensions and accommodations: these students’ own policies replace the assignment’s."</span>
                         </span>
                         {move || manages.get().then(|| view! {
                             <div class="row g-2">
@@ -142,7 +142,7 @@ pub fn Dates() -> impl IntoView {
                         None => view! { <div class="card-pad"><Loading rows=2/></div> }.into_any(),
                         Some(Err(p)) => view! { <div class="card-pad"><Failed problem=p/></div> }.into_any(),
                         Some(Ok(list)) if list.is_empty() => view! {
-                            <p class="card-pad small muted">"Nobody has their own dates; everyone follows the assignment’s."</p>
+                            <p class="card-pad small muted">"Nobody has their own policy; everyone follows the assignment’s."</p>
                         }.into_any(),
                         Some(Ok(list)) => {
                             let list = StoredValue::new(list);
@@ -199,7 +199,7 @@ pub fn Dates() -> impl IntoView {
                 </section>
             </div>
             {move || popup.get().map(|w| view! {
-                <DatesPopup which=w base=base() dates=dates.get_untracked().and_then(Result::ok)
+                <PolicyPopup which=w base=base() policy=policy.get_untracked().and_then(Result::ok)
                     close=move || popup.set(None) done=refresh/>
             })}
         </Shell>
@@ -228,8 +228,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn own_dates_read_in_a_line() {
-        let d = StudentDatesView {
+    fn own_policies_read_in_a_line() {
+        let d = StudentPolicyView {
             email: "l@x".into(),
             name: "Linh".into(),
             open: None,
@@ -248,7 +248,7 @@ mod tests {
             }
         };
         assert_eq!(own_line(&d, plain), "due D, no late work");
-        let forever = StudentDatesView {
+        let forever = StudentPolicyView {
             late_due: Some("always".into()),
             ..d
         };

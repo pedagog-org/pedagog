@@ -116,8 +116,8 @@ pub fn status_text(dates: &Dates, now: OffsetDateTime) -> String {
 }
 
 /// Each field's value in effect and where it comes from.
-fn dates_view(p: &Policy) -> pedagog_core::api::DatesShown {
-    use pedagog_core::api::{DateField, DatesShown, DatesView};
+fn shown(p: &Policy) -> pedagog_core::api::PolicyShown {
+    use pedagog_core::api::{DateField, DatesView, PolicyShown};
     let field = |course: Option<String>, file: Option<String>| match (course, file) {
         (Some(c), _) => Some(DateField {
             value: c,
@@ -130,7 +130,7 @@ fn dates_view(p: &Policy) -> pedagog_core::api::DatesShown {
         (None, None) => None,
     };
     let (c, f) = (&p.course_dates, &p.file.dates);
-    DatesShown {
+    PolicyShown {
         open: field(text(c.open), text(f.open)),
         due: field(text(c.due), text(f.due)),
         late_due: field(text(c.late_due), text(f.late_due)),
@@ -151,7 +151,7 @@ pub async fn show(
 ) -> Result<Response, ApiError> {
     let access = require(&state, &course, &current, Need::Member).await?;
     let a = find(&state, &access.course.id, &slug).await?;
-    Ok(Json(dates_view(&policy_of(&state, &a).await?)).into_response())
+    Ok(Json(shown(&policy_of(&state, &a).await?)).into_response())
 }
 
 /// `PUT …/policy`: the course's date edits.
@@ -201,7 +201,7 @@ pub async fn set(
     .map_err(|e| internal("saving the dates", e))?
     .map_err(bad)?;
     tracing::info!(by = current.user.id, %course, assignment = %slug, "dates set");
-    Ok(Json(dates_view(&policy_of(&state, &a).await?)).into_response())
+    Ok(Json(shown(&policy_of(&state, &a).await?)).into_response())
 }
 
 #[derive(Deserialize)]
@@ -252,7 +252,7 @@ pub async fn clear(
     .map_err(|e| internal("saving the dates", e))?
     .map_err(|e| refused(StatusCode::BAD_REQUEST, e))?;
     tracing::info!(by = current.user.id, %course, assignment = %slug, ?fields, "dates cleared");
-    Ok(Json(dates_view(&policy_of(&state, &a).await?)).into_response())
+    Ok(Json(shown(&policy_of(&state, &a).await?)).into_response())
 }
 
 /// Release results: `after_end` and `after_publish` fields show.

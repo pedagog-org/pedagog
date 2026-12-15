@@ -3,8 +3,6 @@
 //! build's page, the Results tab, one student's page, and the members. Instructors change things; graders see the same pages.
 
 pub mod build;
-pub mod dates;
-mod dates_popups;
 pub mod describe;
 pub mod list;
 mod live;
@@ -13,6 +11,8 @@ pub mod members;
 mod members_popups;
 pub mod overview;
 mod peek;
+pub mod policies;
+mod policies_popups;
 pub mod results;
 mod results_popups;
 pub mod student;

@@ -884,9 +884,9 @@ pub struct DateField {
     pub from: String,
 }
 
-/// `GET …/assignments/{a}/dates`: the dates in effect, field by field.
+/// `GET …/assignments/{a}/policy`: the dates in effect, field by field.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DatesShown {
+pub struct PolicyShown {
     pub open: Option<DateField>,
     pub due: Option<DateField>,
     pub late_due: Option<DateField>,

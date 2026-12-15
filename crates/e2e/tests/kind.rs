@@ -2025,27 +2025,27 @@ fn web_members(e: &Env) -> Result<String> {
     })
 }
 
-/// An instructor gives the late student a later due date on the Dates tab;
+/// An instructor gives the late student a later due date on the Policies tab;
 /// after the course's deadline, that student's submission is on time.
-fn web_dates(e: &Env) -> Result<String> {
+fn web_policies(e: &Env) -> Result<String> {
     let late = student("late");
     let sol = solution(e);
-    let dates = |args: &[&str]| {
-        let mut all = vec!["dates"];
+    let policy = |args: &[&str]| {
+        let mut all = vec!["policy"];
         all.extend_from_slice(args);
         all.extend_from_slice(&["-c", &e.course]);
         e.prof.says(&all)
     };
-    dates(&["set", UPLOAD_ID, "--due", &at(-2), "--late-due", &at(-1)])?;
+    policy(&["set", UPLOAD_ID, "--due", &at(-2), "--late-due", &at(-1)])?;
     let (course, prof, email) = (
         e.course.clone(),
         Persona::new("prof", &e.prof.email),
         late.email.clone(),
     );
-    let said = in_browser("web-dates", |c| async move {
+    let said = in_browser("web-policies", |c| async move {
         log_in(&c, &prof).await?;
         c.goto(&format!(
-            "{}/courses/{course}/assignments/{UPLOAD_ID}/dates",
+            "{}/courses/{course}/assignments/{UPLOAD_ID}/policies",
             base()
         ))
         .await
@@ -2100,7 +2100,7 @@ fn web_dates(e: &Env) -> Result<String> {
             .map_err(cmd)
     });
     let result = said.and_then(|said| {
-        require(said.contains("has their own dates now"), || {
+        require(said.contains("has their own policy now"), || {
             format!("the popup said {said:?}")
         })?;
         let (_, out) = e.submit(&late, UPLOAD_ID, &[&sol])?;
@@ -2109,10 +2109,10 @@ fn web_dates(e: &Env) -> Result<String> {
             || format!("with their own date: {out}"),
         )
     });
-    dates(&["clear", UPLOAD_ID, "--for", &late.email])?;
-    dates(&["clear", UPLOAD_ID])?;
+    policy(&["clear", UPLOAD_ID, "--for", &late.email])?;
+    policy(&["clear", UPLOAD_ID])?;
     result?;
-    Ok("gave a student a later due date on the Dates tab; past the course's deadline, their submission was on time".into())
+    Ok("gave a student a later due date on the Policies tab; past the course's deadline, their submission was on time".into())
 }
 
 type Check = fn(&Env) -> Result<String>;
@@ -2313,8 +2313,8 @@ const CHECKS: &[Spec] = &[
     ),
     spec("web_live", web_live, &["web_student"], UPLOAD),
     spec(
-        "web_dates",
-        web_dates,
+        "web_policies",
+        web_policies,
         &["late_closed_and_on_behalf"],
         UPLOAD,
     ),

@@ -1,20 +1,20 @@
-//! The Dates tab's popups: changing the assignment's dates (or resetting them
-//! to the file's), a student's own dates, importing them from a CSV, and
-//! removing them.
+//! The Policies tab's popups: changing the assignment's dates (or resetting
+//! them to the file's), a student's own policy, importing students' own
+//! policies from a CSV, and removing one.
 
 use leptos::prelude::*;
-use pedagog_core::api::{DateField, DatesImport, DatesShown, Member, StudentDatesView};
+use pedagog_core::api::{DateField, Member, PolicyImport, PolicyShown, StudentPolicyView};
 
-use super::dates::{said, said_late};
+use super::policies::{said, said_late};
 use crate::components::icons::Icon;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Which {
     Course,
-    /// Add (`None`) or edit a student's own dates.
-    Student(Option<StudentDatesView>),
+    /// Add (`None`) or edit a student's own policy.
+    Student(Option<StudentPolicyView>),
     Import,
-    /// Remove this student's own dates.
+    /// Remove this student's own policy.
     Remove(String),
 }
 
@@ -250,17 +250,17 @@ fn StudentPick(email: RwSignal<String>, students: Signal<Vec<Member>>) -> impl I
 }
 
 #[component]
-pub fn DatesPopup(
+pub fn PolicyPopup(
     which: Which,
     base: String,
-    dates: Option<DatesShown>,
+    policy: Option<PolicyShown>,
     close: impl Fn() + Copy + Send + Sync + 'static,
     done: impl Fn() + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let busy = RwSignal::new(false);
     let said_back = RwSignal::new(None::<String>);
     let refused = RwSignal::new(None::<String>);
-    let dates = dates.unwrap_or(DatesShown {
+    let policy = policy.unwrap_or(PolicyShown {
         open: None,
         due: None,
         late_due: None,
@@ -268,8 +268,8 @@ pub fn DatesPopup(
         file: Default::default(),
     });
     let (title, body, go): (String, AnyView, AnyView) = match which {
-        Which::Course => course(&base, &dates, busy, said_back, refused, done),
-        Which::Student(d) => student(&base, &dates, d, busy, said_back, refused, done),
+        Which::Course => course(&base, &policy, busy, said_back, refused, done),
+        Which::Student(d) => student(&base, &policy, d, busy, said_back, refused, done),
         Which::Import => import(&base, busy, said_back, refused, done),
         Which::Remove(email) => remove(&base, email, busy, said_back, refused, done),
     };
@@ -306,7 +306,7 @@ fn below_label(prefix: &str, value: Option<&str>, say: fn(&str) -> String) -> St
 
 fn course(
     base: &str,
-    d: &DatesShown,
+    d: &PolicyShown,
     busy: RwSignal<bool>,
     said_back: RwSignal<Option<String>>,
     refused: RwSignal<Option<String>>,
@@ -327,7 +327,7 @@ fn course(
         .map(|v| RwSignal::new(pick_of(v.as_deref(), to_input)));
     let [open, due, late] = picks;
     let file = d.file.clone();
-    let path = format!("{base}/dates");
+    let path = format!("{base}/policy");
     let save = move |_| {
         let names = ["open", "due", "late_due"];
         let mut set = serde_json::Map::new();
@@ -353,7 +353,7 @@ fn course(
         leptos::task::spawn_local(async move {
             let mut status = None;
             if !set.is_empty() {
-                match crate::api::put::<DatesShown>(&path, &serde_json::Value::Object(set)).await {
+                match crate::api::put::<PolicyShown>(&path, &serde_json::Value::Object(set)).await {
                     Ok(d) => status = Some(d.status),
                     Err(p) => {
                         refused.set(Some(p.message));
@@ -363,7 +363,7 @@ fn course(
                 }
             }
             if !reset.is_empty() {
-                match crate::api::delete::<DatesShown>(&format!(
+                match crate::api::delete::<PolicyShown>(&format!(
                     "{path}?fields={}",
                     reset.join(",")
                 ))
@@ -394,8 +394,8 @@ fn course(
 #[allow(clippy::too_many_arguments)]
 fn student(
     base: &str,
-    d: &DatesShown,
-    editing: Option<StudentDatesView>,
+    d: &PolicyShown,
+    editing: Option<StudentPolicyView>,
     busy: RwSignal<bool>,
     said_back: RwSignal<Option<String>>,
     refused: RwSignal<Option<String>>,
@@ -470,15 +470,15 @@ fn student(
             }
         }
         let path = format!(
-            "{base}/dates/students/{}",
+            "{base}/policy/students/{}",
             String::from(js_sys::encode_uri_component(&who))
         );
         busy.set(true);
         refused.set(None);
         leptos::task::spawn_local(async move {
-            match crate::api::put::<StudentDatesView>(&path, &body).await {
+            match crate::api::put::<StudentPolicyView>(&path, &body).await {
                 Ok(_) => {
-                    said_back.set(Some(format!("{who} has their own dates now.")));
+                    said_back.set(Some(format!("{who} has their own policy now.")));
                     done();
                 }
                 Err(p) => refused.set(Some(p.message)),
@@ -516,9 +516,9 @@ fn student(
     .into_any();
     (
         if adding {
-            "Give a student their own dates"
+            "Give a student their own policy"
         } else {
-            "Change their dates"
+            "Change their policy"
         }
         .to_owned(),
         body,
@@ -535,9 +535,9 @@ fn import(
 ) -> (String, AnyView, AnyView) {
     let file = RwSignal::new_local(None::<web_sys::File>);
     let over = RwSignal::new(false);
-    let preview = RwSignal::new(None::<DatesImport>);
+    let preview = RwSignal::new(None::<PolicyImport>);
     let input = NodeRef::<leptos::html::Input>::new();
-    let path = format!("{base}/dates/students/import");
+    let path = format!("{base}/policy/students/import");
     let send = move |dry: bool| {
         let Some(f) = file.get_untracked() else {
             return;
@@ -546,7 +546,7 @@ fn import(
         busy.set(true);
         refused.set(None);
         leptos::task::spawn_local(async move {
-            match crate::api::post_file::<DatesImport>(&path, "text/csv", &f).await {
+            match crate::api::post_file::<PolicyImport>(&path, "text/csv", &f).await {
                 Ok(r) if dry => preview.set(Some(r)),
                 Ok(r) => {
                     said_back.set(Some(import_line(&r, false)));
@@ -575,7 +575,7 @@ fn import(
                         take(e.data_transfer().and_then(|d| d.files()).and_then(|l| l.get(0)));
                     }>
                     <span class="dz-ic" aria-hidden="true"><Icon name="upload"/></span>
-                    <span class="strong">"Drop the dates file here"</span>
+                    <span class="strong">"Drop the CSV file here"</span>
                     <span class="small muted">"a .csv file"</span>
                     <button class="btn btn-sm" type="button" on:click=move |_| { if let Some(i) = input.get() { i.click(); } }>"Choose file"</button>
                 </div>
@@ -594,7 +594,7 @@ fn import(
             <div class="stack g-2 small">
                 <span>"A CSV with a header row: "<span class="mono">"email"</span>", then any of "<span class="mono">"open"</span>", "<span class="mono">"due"</span>", "<span class="mono">"late_due"</span>" and "<span class="mono">"note"</span>". Dates are RFC 3339 times with an offset; "<span class="mono">"none"</span>" takes a deadline away; an empty cell keeps the assignment’s."</span>
                 <pre class="code small">"email,due,late_due,note\nl.nguyen@ufl.edu,2026-12-22T23:59:00-05:00,2026-12-24T23:59:00-05:00,DRC\nf.acosta@ufl.edu,none,,"</pre>
-                <span>"A student listed again gets these dates instead of their old ones."</span>
+                <span>"A student listed again gets this policy instead of their old one."</span>
             </div>
         </details>
         {move || preview.get().map(|p| view! {
@@ -617,20 +617,20 @@ fn import(
         }}
     }
     .into_any();
-    ("Import students’ dates".to_owned(), body, go)
+    ("Import students’ own policies".to_owned(), body, go)
 }
 
 /// What an import did (or would do), in a line.
-pub fn import_line(r: &DatesImport, dry: bool) -> String {
+pub fn import_line(r: &PolicyImport, dry: bool) -> String {
     let people = |n: usize| format!("{n} {}", if n == 1 { "student" } else { "students" });
     match dry {
         true => format!(
-            "{} would get their own dates; {} would have theirs replaced",
+            "{} would get their own policy; {} would have theirs replaced",
             people(r.set),
             people(r.replaced)
         ),
         false => format!(
-            "{} got their own dates; {} had theirs replaced",
+            "{} got their own policy; {} had theirs replaced",
             people(r.set),
             people(r.replaced)
         ),
@@ -646,7 +646,7 @@ fn remove(
     done: impl Fn() + Copy + Send + Sync + 'static,
 ) -> (String, AnyView, AnyView) {
     let path = format!(
-        "{base}/dates/students/{}",
+        "{base}/policy/students/{}",
         String::from(js_sys::encode_uri_component(&email))
     );
     let who = email.clone();
@@ -657,7 +657,9 @@ fn remove(
         leptos::task::spawn_local(async move {
             match crate::api::delete::<serde_json::Value>(&path).await {
                 Ok(_) => {
-                    said_back.set(Some(format!("{who} follows the assignment’s dates again.")));
+                    said_back.set(Some(format!(
+                        "{who} follows the assignment’s policy again."
+                    )));
                     done();
                 }
                 Err(p) => refused.set(Some(p.message)),
@@ -666,9 +668,9 @@ fn remove(
         });
     };
     let body =
-        view! { <p>{format!("{email} will follow the assignment’s dates again.")}</p> }.into_any();
+        view! { <p>{format!("{email} will follow the assignment’s policy again.")}</p> }.into_any();
     let go = view! { <button class="btn btn-danger" type="button" disabled=move || busy.get() on:click=go>"Remove"</button> }.into_any();
-    ("Remove their own dates?".to_owned(), body, go)
+    ("Remove their own policy?".to_owned(), body, go)
 }
 
 #[cfg(test)]
@@ -757,14 +759,14 @@ mod tests {
 
     #[test]
     fn an_import_reads_as_a_line() {
-        let r = DatesImport {
+        let r = PolicyImport {
             set: 1,
             replaced: 2,
             skipped: vec![],
         };
         assert_eq!(
             import_line(&r, true),
-            "1 student would get their own dates; 2 students would have theirs replaced"
+            "1 student would get their own policy; 2 students would have theirs replaced"
         );
     }
 }
@@ -781,14 +783,14 @@ mod browser {
 
     wasm_bindgen_test_configure!(run_in_browser);
 
-    fn assignment() -> DatesShown {
+    fn assignment() -> PolicyShown {
         let f = |v: &str| {
             Some(DateField {
                 value: v.into(),
                 from: "file".into(),
             })
         };
-        DatesShown {
+        PolicyShown {
             open: None,
             due: f("2026-12-10T23:59:00Z"),
             late_due: f("2026-12-12T23:59:00Z"),
@@ -802,7 +804,7 @@ mod browser {
         let page = mount(|| {
             view! {
                 <Router>
-                    <DatesPopup which=Which::Student(None) base="/courses/c/assignments/a".into() dates=Some(assignment())
+                    <PolicyPopup which=Which::Student(None) base="/courses/c/assignments/a".into() policy=Some(assignment())
                         close=|| () done=|| ()/>
                 </Router>
             }

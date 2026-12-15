@@ -124,7 +124,7 @@ fn Page(
         <nav class="tabs" aria-label="Assignment">
             <A href=ui_base.clone() attr:class="tab" attr:aria-current="page">"Overview"</A>
             <A href=format!("{ui_base}/results") attr:class="tab">"Results "<span class="count">{a.counts.submitted}</span></A>
-            <A href=format!("{ui_base}/dates") attr:class="tab">"Dates"</A>
+            <A href=format!("{ui_base}/policies") attr:class="tab">"Policies"</A>
         </nav>
         <div class="stack g-5">
             {failed.zip(latest.clone()).map(|(said, b)| view! {

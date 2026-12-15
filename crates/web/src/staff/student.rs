@@ -521,7 +521,7 @@ fn Page(
                             <dt><Icon name="late" small=true/>"Late"</dt>
                             <dd>{match page.late.clone() { Some(l) => view! { <span class="c-warn">{l}</span> }.into_any(), None => view! { "On time" }.into_any() }}
                                 {due.clone().map(|d| view! { <span class="faint">{format!(" · due {}", when(&d))}</span> })}</dd>
-                            <OwnDates base=base.clone() email=page.email.clone()/>
+                            <OwnPolicy base=base.clone() email=page.email.clone()/>
                             {this.as_ref().map(|s| view! { <dt><Icon name="files" small=true/>"Files"</dt><dd>{format!("{} {} · {}", s.files, if s.files == 1 { "file" } else { "files" }, size(s.size_bytes))}</dd> })}
                             {run.as_ref().map(|r| view! {
                                 <dt><Icon name="layers" small=true/>"Build"</dt>
@@ -643,16 +643,16 @@ fn pct(score: f64, total: f64) -> f64 {
     }
 }
 
-/// Their own dates, when they have some (from the Dates tab's list).
+/// Their own policy, when they have one (from the Policies tab's list).
 #[component]
-fn OwnDates(base: String, email: String) -> impl IntoView {
+fn OwnPolicy(base: String, email: String) -> impl IntoView {
     let list = use_cached(
         {
             let base = base.clone();
-            move || format!("{base}/dates/students")
+            move || format!("{base}/policy/students")
         },
         Kind::Revalidate,
-        |path| async move { crate::api::get::<Vec<pedagog_core::api::StudentDatesView>>(&path).await },
+        |path| async move { crate::api::get::<Vec<pedagog_core::api::StudentPolicyView>>(&path).await },
     );
     move || {
         list.get()
@@ -660,9 +660,9 @@ fn OwnDates(base: String, email: String) -> impl IntoView {
             .and_then(|l| l.into_iter().find(|d| d.email == email))
             .map(|d| {
                 view! {
-                    <dt><Icon name="clock" small=true/>"Own dates"</dt>
-                    <dd>{super::dates::own_line(&d, super::dates::said)}" "
-                        <A href=format!("{base}/dates") attr:class="small">"Dates tab"</A>
+                    <dt><Icon name="clock" small=true/>"Own policy"</dt>
+                    <dd>{super::policies::own_line(&d, super::policies::said)}" "
+                        <A href=format!("{base}/policies") attr:class="small">"Policies tab"</A>
                     </dd>
                 }
             })
