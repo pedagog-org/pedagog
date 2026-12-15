@@ -25,7 +25,7 @@ _Avoid_: Stale, old results
 ### Submissions
 
 **Counting submission**:
-The one submission of a student's that counts for an assignment: their latest, unless staff activated an earlier one and nothing newer has arrived since.
+The one submission of a student's that counts for an assignment: chosen by the assignment's counting rules (latest or highest, within each attempt and across attempts), unless staff activated another and nothing newer has arrived since.
 _Avoid_: Active submission, chosen submission
 
 **Activation**:
@@ -39,3 +39,37 @@ _Avoid_: Submission time, timestamp
 **Arrival time**:
 When a submission actually reached pedagog. It never changes, and only staff see it once the counted time has been changed.
 _Avoid_: Upload time, created time
+
+### Sessions
+
+**Session**:
+A student's run of a workspace assignment's VS Code in the browser, inside the assignment's window. One attempt can have several sessions, for example when a student leaves and comes back.
+_Avoid_: Exam, workspace run, login session
+
+**Sign-in**:
+Being signed in to pedagog. Never called a session in prose.
+_Avoid_: Session, login session
+
+**Attempt**:
+One fresh try at an assignment. For a workspace, its own files and its own time limit, across one or more sessions; for an upload, one submission.
+_Avoid_: Try, sitting
+
+**Time limit**:
+How long a workspace attempt may last, counted from when its workspace is first ready, if the assignment sets one.
+_Avoid_: Duration, timer
+
+**Close**:
+The last moment an assignment accepts work: its late due if set, otherwise its due. A session can't run past the student's close unless staff give that attempt more time.
+_Avoid_: End date, deadline (for the close as a whole)
+
+**Snapshot**:
+A saved copy of a student's whole workspace, taken each time they submit, for getting files back later. It isn't graded.
+_Avoid_: Backup, save point
+
+**Final files**:
+A workspace as it was when its attempt ended. Always saved; never submitted for the student.
+_Avoid_: Last snapshot, auto-submission
+
+**Checkpoint**:
+The latest safety copy of a running workspace, kept only until its attempt ends, so a lost workspace can be refilled.
+_Avoid_: Autosave, snapshot
