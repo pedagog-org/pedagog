@@ -108,6 +108,8 @@ svg.i-sm { width: 14px; height: 14px; }
 .nav-col { flex: 0 0 232px; padding: 20px 12px; }
 .main { flex: 999 1 560px; min-width: 0; padding: 28px 32px 64px; }
 .main-narrow { max-width: 760px; }
+/* Above the phone breakpoint the sidebar and content stay side by side; .main shrinks rather than wrapping under the sidebar. */
+@media (min-width: 761px) { .layout { flex-wrap: nowrap; } }
 .sidenav { display: flex; flex-direction: column; gap: 2px; }
 .nav-label { font-size: var(--fs-xs); color: var(--text-3); padding: 0 12px 8px; font-weight: 500; }
 .nav-course { padding: 0 12px 14px; display: flex; flex-direction: column; gap: 2px; }
