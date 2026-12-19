@@ -67,7 +67,8 @@ pub(crate) fn run_state(s: RunStatus) -> RunState {
 }
 
 /// The score a student sees now of a graded run.
-pub(crate) fn shown(p: &Policy, run: &GradingRun) -> Option<Shown> {
+/// What `user` (the run's student) sees of its score now.
+pub(crate) fn shown(p: &Policy, user: Option<i64>, run: &GradingRun) -> Option<Shown> {
     if run.status != RunStatus::Graded {
         return None;
     }
@@ -75,7 +76,7 @@ pub(crate) fn shown(p: &Policy, run: &GradingRun) -> Option<Shown> {
     let view = student_view(
         &results,
         &results.visibilities(),
-        p.dates().ended(OffsetDateTime::now_utc()),
+        p.dates_for(user).ended(OffsetDateTime::now_utc()),
         p.released_at.is_some(),
     );
     Some(Shown {
@@ -84,16 +85,16 @@ pub(crate) fn shown(p: &Policy, run: &GradingRun) -> Option<Shown> {
     })
 }
 
-/// The stage a student sees now.
-fn stage_now(p: &Policy) -> Stage {
+/// The stage `user` sees now (`None`: a student with the course's dates).
+fn stage_now(p: &Policy, user: Option<i64>) -> Stage {
     Stage::now(
-        p.dates().ended(OffsetDateTime::now_utc()),
+        p.dates_for(user).ended(OffsetDateTime::now_utc()),
         p.released_at.is_some(),
     )
 }
 
-fn stage_scores(p: &Policy, results: &Results) -> Vec<StageScore> {
-    let now = stage_now(p);
+fn stage_scores(p: &Policy, user: Option<i64>, results: &Results) -> Vec<StageScore> {
+    let now = stage_now(p, user);
     tallies(results, &results.visibilities())
         .into_iter()
         .map(|(stage, t)| StageScore {
@@ -154,7 +155,6 @@ pub(crate) async fn page(
     p: &Policy,
     q: &ListQuery,
 ) -> Result<ResultsPage, ApiError> {
-    let dates = p.dates();
     let members = accounts::members(&state.pool, &a.course_id, None, true)
         .await
         .map_err(|e| internal("reading the members", e))?;
@@ -222,8 +222,9 @@ pub(crate) async fn page(
             arrived_at: s.map(|s| s.created_at.clone()),
             submitted_by: s.and_then(|s| s.submitted_by.clone()),
             activated_by: c.and_then(|c| c.activated_by.clone()),
-            late: s.and_then(|s| lateness(&dates, s)),
-            late_minutes: s.and_then(|s| late_minutes(&dates, s)),
+            late: s.and_then(|s| lateness(&p.dates_for(Some(user)), s)),
+            late_minutes: s.and_then(|s| late_minutes(&p.dates_for(Some(user)), s)),
+            own_policy: p.own_policy(user),
             status: run.map(|r| run_state(r.status)),
             regrading: run.is_some_and(|r| {
                 r.reason == RunReason::Regrade
@@ -232,7 +233,7 @@ pub(crate) async fn page(
             error_kind: run.and_then(|r| r.error_kind).map(|k| k.to_string()),
             build: run.map(|r| r.build_id),
             outdated: run.is_some_and(|r| outdated(r, a.current_build_id)),
-            stages: results.as_ref().map(|r| stage_scores(p, r)),
+            stages: results.as_ref().map(|r| stage_scores(p, Some(user), r)),
         }
     };
     let mut rows: Vec<ResultRow> = members
@@ -279,7 +280,7 @@ pub(crate) async fn page(
         rows,
         submitted,
         students: active_students,
-        student_stage: stage_now(p),
+        student_stage: stage_now(p, None),
         current_build: a.current_build_id,
         outdated,
     })
@@ -369,7 +370,8 @@ pub async fn show(
     };
     let p = policy_of(&state, &a).await?;
     let now = OffsetDateTime::now_utc();
-    let (end, released) = (p.dates().end(), p.released_at.is_some());
+    let mine = Some(member.user.id);
+    let (end, released) = (p.dates_for(mine).end(), p.released_at.is_some());
     let results = run.as_ref().and_then(parsed);
     let part = |value: pedagog_core::results::Visibility| {
         let shown = value.shown_now(end, now, released);
@@ -417,9 +419,9 @@ pub async fn show(
             })
             .collect::<Vec<_>>()
     });
-    let told = results
-        .as_ref()
-        .map(|r| student_view(r, &r.visibilities(), p.dates().ended(now), released).hidden_until);
+    let told = results.as_ref().map(|r| {
+        student_view(r, &r.visibilities(), p.dates_for(mine).ended(now), released).hidden_until
+    });
     let page = StaffStudentPage {
         user: member.user.id,
         email: member.user.email.clone(),
@@ -431,7 +433,7 @@ pub async fn show(
         counted_at: s.counted_at.clone(),
         created_at: s.created_at.clone(),
         submitted_by: s.submitted_by.clone(),
-        late: lateness(&p.dates(), &s),
+        late: lateness(&p.dates_for(mine), &s),
         run: run.as_ref().map(|r| StaffRun {
             id: r.id,
             status: r.status.to_string(),
@@ -450,7 +452,7 @@ pub async fn show(
             build: r.build_id,
             outdated: outdated(r, a.current_build_id),
             error_kind: r.error_kind.map(|k| k.to_string()),
-            stages: parsed(r).as_ref().map(|res| stage_scores(&p, res)),
+            stages: parsed(r).as_ref().map(|res| stage_scores(&p, mine, res)),
         }),
         run_output: results
             .as_ref()
@@ -461,7 +463,7 @@ pub async fn show(
             .and_then(|r| r.run_error_for_students())
             .map(str::to_owned),
         warnings: results.as_ref().map(Results::warnings).unwrap_or_default(),
-        stages: results.as_ref().map(|r| stage_scores(&p, r)),
+        stages: results.as_ref().map(|r| stage_scores(&p, mine, r)),
         student_is_told: told,
         tests,
         rules: crate::student::rules(&state, &a).await?,
@@ -482,7 +484,8 @@ pub async fn mine(
     let run = latest_run(&state, &s).await?;
     let p = policy_of(&state, &a).await?;
     let now = OffsetDateTime::now_utc();
-    let ended = p.dates().ended(now);
+    let mine = Some(current.user.id);
+    let ended = p.dates_for(mine).ended(now);
     let released = p.released_at.is_some();
     let (status, view, why) = match &run {
         Some(r) if r.status == RunStatus::Graded => {
@@ -517,7 +520,7 @@ pub async fn mine(
         activated: activated_by.is_some(),
         activated_by: activated_by.clone(),
         retimed_by,
-        late: lateness(&p.dates(), &s),
+        late: lateness(&p.dates_for(mine), &s),
         counted_at: s.counted_at,
         submitted_by: s.submitted_by,
         status,
@@ -788,7 +791,7 @@ pub async fn retime(
         .await
         .map_err(|e| internal("reading the assignment", e))?
         .ok_or_else(|| refused(StatusCode::NOT_FOUND, "no such assignment"))?;
-    let dates = policy_of(&state, &a).await?.dates();
+    let dates = policy_of(&state, &a).await?.dates_for(s.user_id);
     let late = OffsetDateTime::parse(&done.to, &Rfc3339)
         .ok()
         .and_then(|at| dates.late_by(at))

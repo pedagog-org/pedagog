@@ -21,6 +21,7 @@ mod results;
 mod roster;
 mod state;
 mod student;
+mod student_policy;
 mod submissions;
 #[cfg(test)]
 mod testing;

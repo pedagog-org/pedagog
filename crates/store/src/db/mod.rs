@@ -13,6 +13,7 @@ pub mod events;
 pub mod history;
 pub mod maintenance;
 pub mod notices;
+pub mod policies;
 pub mod queue;
 pub mod submissions;
 

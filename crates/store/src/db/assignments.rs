@@ -123,18 +123,18 @@ pub async fn builds_of(
     .collect()
 }
 
-/// The course's policy for an assignment, as stored: JSON text for the date
-/// edits, and when results were released (RFC 3339).
+/// The course's policy for an assignment, as stored: JSON text for its edits
+/// (`{"dates": {...}}`), and when results were released (RFC 3339).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CoursePolicy {
-    pub date_overrides: String,
+    pub policy_overrides: String,
     pub released_at: Option<String>,
 }
 
 pub async fn course_policy(pool: &PgPool, assignment_id: i64) -> sqlx::Result<CoursePolicy> {
     sqlx::query_as!(
         CoursePolicy,
-        r#"SELECT date_overrides::text AS "date_overrides!",
+        r#"SELECT policy_overrides::text AS "policy_overrides!",
                   to_char(released_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS released_at
              FROM assignments WHERE id = $1"#,
         assignment_id
@@ -143,17 +143,17 @@ pub async fn course_policy(pool: &PgPool, assignment_id: i64) -> sqlx::Result<Co
     .await
 }
 
-/// Read-modify-write the course's date edits, so concurrent edits don't lose
+/// Read-modify-write the course's policy edits, so concurrent edits don't lose
 /// each other: `edit` gets the stored JSON and returns the new JSON, or a
 /// refusal (which changes nothing).
-pub async fn edit_date_overrides<E>(
+pub async fn edit_policy_overrides<E>(
     pool: &PgPool,
     assignment_id: i64,
     edit: impl FnOnce(&str) -> Result<String, E>,
 ) -> sqlx::Result<Result<String, E>> {
     let mut tx = pool.begin().await?;
     let current = sqlx::query_scalar!(
-        r#"SELECT date_overrides::text AS "j!" FROM assignments WHERE id = $1 FOR UPDATE"#,
+        r#"SELECT policy_overrides::text AS "j!" FROM assignments WHERE id = $1 FOR UPDATE"#,
         assignment_id
     )
     .fetch_one(&mut *tx)
@@ -163,7 +163,7 @@ pub async fn edit_date_overrides<E>(
         Err(e) => return Ok(Err(e)),
     };
     sqlx::query!(
-        "UPDATE assignments SET date_overrides = $2::text::jsonb WHERE id = $1",
+        "UPDATE assignments SET policy_overrides = $2::text::jsonb WHERE id = $1",
         assignment_id,
         next
     )
@@ -445,7 +445,7 @@ pub async fn finish_validation(
         sqlx::query!(
             "UPDATE assignments
                 SET current_build_id = $2, current_since = now(), updated_at = now(),
-                    date_overrides = CASE WHEN $3 THEN '{}'::jsonb ELSE date_overrides END
+                    policy_overrides = CASE WHEN $3 THEN policy_overrides - 'dates' ELSE policy_overrides END
               WHERE id = $1",
             row.assignment_id,
             build,
@@ -1082,21 +1082,21 @@ mod tests {
         let a = up.assignment_id;
         let fresh = course_policy(&pool, a).await?;
         assert_eq!(
-            (fresh.date_overrides.as_str(), fresh.released_at),
+            (fresh.policy_overrides.as_str(), fresh.released_at),
             ("{}", None)
         );
-        let set = edit_date_overrides(&pool, a, |old| {
+        let set = edit_policy_overrides(&pool, a, |old| {
             assert_eq!(old, "{}");
-            Ok::<_, String>(r#"{"due": "2026-09-08T23:59:00-04:00"}"#.to_owned())
+            Ok::<_, String>(r#"{"dates": {"due": "2026-09-08T23:59:00-04:00"}}"#.to_owned())
         })
         .await?;
         assert!(set.is_ok());
-        let refused = edit_date_overrides(&pool, a, |_| Err("nope")).await?;
+        let refused = edit_policy_overrides(&pool, a, |_| Err("nope")).await?;
         assert_eq!(refused, Err("nope"));
         assert!(
             course_policy(&pool, a)
                 .await?
-                .date_overrides
+                .policy_overrides
                 .contains("2026-09-08"),
             "kept"
         );
@@ -1119,12 +1119,12 @@ mod tests {
         assert!(
             course_policy(&pool, a)
                 .await?
-                .date_overrides
+                .policy_overrides
                 .contains("due"),
             "not yet"
         );
         finish_validation(&pool, b, ValidationStatus::Skipped, None, &[]).await?;
-        assert_eq!(course_policy(&pool, a).await?.date_overrides, "{}");
+        assert_eq!(course_policy(&pool, a).await?.policy_overrides, "{}");
         Ok(())
     }
 

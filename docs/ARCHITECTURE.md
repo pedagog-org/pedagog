@@ -23,7 +23,7 @@ Everyone has one **global role**, and one **course role** in each course they're
 
 | Course role | Can |
 | --- | --- |
-| **Instructor** | Everything in the course: assignments, dates, release, results, and its members |
+| **Instructor** | Everything in the course: assignments, policies, release, results, and its members |
 | **Grader** | Sees the members and every result, and submits; changes nothing (may leave the course) |
 | **Student** | Submits and sees their own work |
 
@@ -142,11 +142,11 @@ testing:
       visibility: after_end
 
 # Policy suggestions — surfaced in the UI when publishing; instructor may override
-assignment:
+policy:
   dates:
     open: "2026-09-01T14:00:00-04:00"
     due: "2026-09-01T16:00:00-04:00"
-    late_due: "2026-09-02T16:00:00-04:00"   # absent = late submissions not accepted
+    late_due: "2026-09-02T16:00:00-04:00"   # absent = late submissions not accepted; `always` = accepted forever
   duration: 120m           # workspace platform: max session length
   attempts: 1
   late_policy:
@@ -165,9 +165,11 @@ assignment:
     commands: true         # record all shell commands executed by the student
 ```
 
-### The `assignment:` Block
+### The `policy:` Block
 
-The `assignment:` block is treated as a **suggestion**. When an instructor publishes an assignment, the UI surfaces these values and may prompt for confirmation or override. This key is intentionally separate from `environment:` to make clear it is not part of the container definition.
+The `policy:` block is treated as a **suggestion**. When an instructor publishes an assignment, the UI surfaces these values and may prompt for confirmation or override. This key is intentionally separate from `environment:` to make clear it is not part of the container definition.
+
+The block was called `assignment:` before. Uploads stored under the old name still read it (a rebuild of an older build); a new upload that says `assignment:` is refused with a hint to rename it `policy:`.
 
 ### Network: Build-Time and Runtime
 
@@ -198,7 +200,7 @@ Each test's result has four parts, each with its own visibility: `visible`, `hid
 - **Set in the tests only** (`@visibility` in pedagog-pytest): `visible` by default, but
   `error` waits for the deadline (`after_end`), since it can show what a test expects. To
   change what students see, change the tests and upload a new version; nothing is edited
-  online, and assignment.yml has no say (an `assignment: results:` block is refused).
+  online, and assignment.yml has no say (a `policy: results:` block is refused).
   `hammer results show <assignment> <student>` says, for each test and part, whether that
   student sees it now and why.
 - **Release:** `hammer results release` shows `after_publish` (and `after_end` early).
@@ -291,10 +293,11 @@ Assignments belong to a course: a numeric id keys them, and the `id` in `assignm
   - Egress follows `environment.network`: label-selected policies that `jobs` installs at startup allow DNS and Garage for every test-run pod (selected by its `pedagog.io/network` label), plus public addresses for `mode: allow` (private, shared `100.64.0.0/10`, link-local and unique-local ranges, so the cluster, node IPs and the LAN, are always excluded, as is anything in `PEDAGOG_BLOCKED_CIDRS`); loopback inside the pod is never filtered; `cidr` rules get a per-run policy owned by the Job. No ingress.
   - `jobs` judges the results: missing, unparseable or inconsistent results are `invalid` (not stored); consistent results where the solution disagrees with the tests are `failed` (stored, with the mismatches); otherwise `passed`. A `passed` or `skipped` build becomes the assignment's current build; a failure never replaces it.
   - Deadline `PEDAGOG_VALIDATION_DEADLINE` (10 min), resources `PEDAGOG_VALIDATION_CPU`/`PEDAGOG_VALIDATION_MEMORY` (1 CPU, 1 GiB).
-- **Policy:** the file's `assignment:` policy (dates, visibility defaults) is saved on each build, so the current build's policy is the file's. The course's policy sits over it on the assignment and applies at once, without building:
-  - **Dates:** `hammer dates show|set|clear` edits `open`, `due` and `late_due` field by field; the merged dates must be in order. Every member sees them (and whether the assignment is open, late or closed).
+- **Policy:** the file's `policy:` block (its dates) is saved on each build, so the current build's policy is the file's. The course's policy sits over it on the assignment (`policy_overrides`, edits by group: `{"dates": {...}}`) and applies at once, without building (`…/policy`):
+  - **Dates:** `hammer policy show|set|clear` edits `open`, `due` and `late_due` field by field; the merged dates must be in order. A deadline may be set to `none`, which takes away the file's (no due date means no late window). `late_due` may also be `always`: late work is accepted forever, and the assignment never ends, so `after_end` results wait for a release. Every member sees them (and whether the assignment is open, late or closed).
+  - **Students' own policy** (`student_policies`, an extension or accommodation): edits over the course's, group by group (`{"dates": {...}}`) and field by field, with a note and who set them. Instructors and admins set them one at a time (`PUT …/policy/students/<email>`, `hammer policy set --for`) or from a CSV (`email,open,due,late_due,note`, with a dry run; `hammer policy import`); graders read them (`hammer policy students`). A student's effective dates (their own, else the course's, else the file's) drive their submit refusals, lateness, window, `after_end` visibility and notices; the staff results rows use each student's own and mark them (`own_policy`). Own dates are absolute: they stay when the course's change, and the list flags any now earlier than the course's.
   - **Release:** `hammer results release [--undo]` shows what's `after_publish` (and `after_end` early); taking it back warns that students may have seen them.
-  - **Re-uploads** keep the course's date edits and say at once where they differ from the file's; `hammer upload --take-dates` drops the edits when that build becomes current.
+  - **Re-uploads** keep the course's date edits and say at once where they differ from the file's; `hammer upload --take-dates` drops the course's date edits when that build becomes current.
 - **Status:** `GET /courses/<course>/assignments/<slug>/builds/<build>` on the api (instructors and graders; `core::api::BuildPage`): its statuses, who started it and when, how long the build and validation took, a failure's reason in a line, validation's problems and warnings, each phase's log length, and the reference solution's tests, each with what it declared and whether it went as expected. `…/builds?before=&limit=` pages through every build, newest first. `hammer upload --wait` follows a build and fails on a failed build or validation. `hammer assignments list|show` lists a course's assignments and their recent builds; students see only the list.
 - **Logs:** each phase's whole pod log, passed or failed, goes to Garage (`logs/builds/<id>/{build,validation}.log.gz`) with its line count on the build; the row keeps only a failure's reason. Staff read a log through the api (`…/builds/<id>/log?phase=build|validation[&tail=n]`, served by `jobs`' `/internal/builds/<id>/log/<phase>`). The nightly cleanup deletes logs 180 days after their build ended.
 - **Making a build current:** instructors make any build that built and passed (or skipped) validation current again (`POST …/builds/<id>/current`, `{"regrade": null|"never"|"changed"|"always"}`). Whatever is going on, it cancels the build in flight (superseded, its Jobs stopped), then switches, queuing a regrade if asked; the course's dates don't change. A build whose image the cleanup deleted is built again from the same stored upload as a new build (`rebuild_of`), which becomes current once it validates. Regrades already queued against the build being replaced still run.

@@ -499,8 +499,8 @@ pub fn submissions(list: &serde_json::Value) -> Vec<String> {
     )
 }
 
-/// `dates show|set|clear`: each field, where it comes from, and the status.
-pub fn dates(v: &serde_json::Value) -> Vec<String> {
+/// `policy show|set|clear`: each date, where it comes from, and the status.
+pub fn policy(v: &serde_json::Value) -> Vec<String> {
     let field = |label: &str, key: &str| {
         let f = &v[key];
         match f["value"].as_str() {
@@ -564,6 +564,51 @@ fn table(rows: &[Vec<String>]) -> Vec<String> {
 }
 
 const STAGES: [&str; 4] = ["visible", "after deadline", "after release", "hidden"];
+
+/// Students' own policies, one per line: who, the dates set, the note, and a
+/// mark when a deadline is now earlier than the course's.
+pub fn student_policies(list: &serde_json::Value) -> Vec<String> {
+    let rows = list.as_array().cloned().unwrap_or_default();
+    if rows.is_empty() {
+        return vec!["no students have their own policy".to_owned()];
+    }
+    rows.iter()
+        .map(|d| {
+            let parts: Vec<String> = ["open", "due", "late_due"]
+                .into_iter()
+                .filter_map(|f| d[f].as_str().map(|v| format!("{f} {v}")))
+                .collect();
+            let note = d["note"]
+                .as_str()
+                .filter(|n| !n.is_empty())
+                .map(|n| format!(" ({n})"))
+                .unwrap_or_default();
+            let warn = if d["earlier"] == true {
+                "  ! earlier than the course's"
+            } else {
+                ""
+            };
+            format!("{}: {}{note}{warn}", str_of(d, "email"), parts.join(", "))
+        })
+        .collect()
+}
+
+/// What a students' own policy import did (or would do).
+pub fn policy_imported(v: &serde_json::Value, dry: bool) -> Vec<String> {
+    let (set, replaced) = (
+        v["set"].as_u64().unwrap_or(0),
+        v["replaced"].as_u64().unwrap_or(0),
+    );
+    let verb = if dry { "would get" } else { "got" };
+    let mut lines = vec![format!(
+        "{set} {verb} their own policy; {replaced} {}",
+        if dry { "would be replaced" } else { "replaced" }
+    )];
+    for s in v["skipped"].as_array().into_iter().flatten() {
+        lines.push(format!("line {}: {}", s["line"], str_of(s, "why")));
+    }
+    lines
+}
 
 /// `results list`.
 pub fn results_list(v: &serde_json::Value) -> Vec<String> {
@@ -1228,6 +1273,34 @@ fn students(n: u64) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn students_policies_read_a_line_each() {
+        let list = serde_json::json!([
+            {"email": "linh@ufl.edu", "due": "2026-10-22T23:59:00Z", "late_due": null, "open": null,
+             "note": "DRC", "earlier": false},
+            {"email": "ade@ufl.edu", "due": "none", "open": null, "late_due": null, "note": "", "earlier": true}
+        ]);
+        assert_eq!(
+            student_policies(&list),
+            [
+                "linh@ufl.edu: due 2026-10-22T23:59:00Z (DRC)",
+                "ade@ufl.edu: due none  ! earlier than the course's"
+            ]
+        );
+        assert_eq!(
+            student_policies(&serde_json::json!([])),
+            ["no students have their own policy"]
+        );
+        let dry = serde_json::json!({"set": 2, "replaced": 1, "skipped": [{"line": 4, "why": "zed@ufl.edu isn't in c"}]});
+        assert_eq!(
+            policy_imported(&dry, true),
+            [
+                "2 would get their own policy; 1 would be replaced",
+                "line 4: zed@ufl.edu isn't in c"
+            ]
+        );
+    }
+
     use serde_json::json;
 
     #[test]
@@ -1391,12 +1464,12 @@ mod tests {
     }
 
     #[test]
-    fn dates_read_well() {
+    fn the_policy_reads_well() {
         let d = json!({"open": {"value": "always", "from": "course"},
                        "due": {"value": "2026-09-08T23:59:00-04:00", "from": "file"},
                        "late_due": null, "status": "open"});
         assert_eq!(
-            dates(&d),
+            policy(&d),
             [
                 "open:     always  (course)",
                 "due:      2026-09-08T23:59:00-04:00  (file)",

@@ -147,10 +147,8 @@ fn api(state: AppState) -> Router {
             post(notices::notify),
         )
         .route(
-            "/courses/{course}/assignments/{slug}/dates",
-            get(policy::show_dates)
-                .put(policy::set_dates)
-                .delete(policy::clear_dates),
+            "/courses/{course}/assignments/{slug}/policy",
+            get(policy::show).put(policy::set).delete(policy::clear),
         )
         .route(
             "/courses/{course}/assignments/{slug}/events",
@@ -159,6 +157,18 @@ fn api(state: AppState) -> Router {
         .route(
             "/courses/{course}/assignments/{slug}/release",
             post(policy::release).delete(policy::unrelease),
+        )
+        .route(
+            "/courses/{course}/assignments/{slug}/policy/students",
+            get(crate::student_policy::list),
+        )
+        .route(
+            "/courses/{course}/assignments/{slug}/policy/students/import",
+            post(crate::student_policy::import),
+        )
+        .route(
+            "/courses/{course}/assignments/{slug}/policy/students/{email}",
+            axum::routing::put(crate::student_policy::set).delete(crate::student_policy::clear),
         )
         .route("/courses/{course}/members", get(members::list))
         .route("/courses/{course}/members/import", post(members::import))

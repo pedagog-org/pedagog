@@ -26,10 +26,27 @@ pub struct AssignmentYaml {
     /// Which files make up a submission (the platform decides where they come from).
     #[serde(default)]
     pub submission: SubmissionRules,
-    /// When submissions are accepted and what students see: defaults a course
-    /// can edit.
+    /// When submissions are accepted: defaults a course can edit.
     #[serde(default)]
-    pub assignment: AssignmentPolicy,
+    pub policy: AssignmentPolicy,
+    /// The `policy:` block under its old name: read in uploads stored before
+    /// the rename (a rebuild), refused in new ones ([`AssignmentYaml::renamed`]).
+    #[serde(default, rename = "assignment")]
+    pub old_policy: Option<AssignmentPolicy>,
+}
+
+impl AssignmentYaml {
+    /// The policy block, under either name.
+    pub fn policy_block(&self) -> &AssignmentPolicy {
+        self.old_policy.as_ref().unwrap_or(&self.policy)
+    }
+
+    /// Why a new upload is refused for a block's old name.
+    pub fn renamed(&self) -> Option<String> {
+        self.old_policy.is_some().then(|| {
+            "assignment: was renamed to `policy:`; rename the block and upload again".to_owned()
+        })
+    }
 }
 
 /// Where the archive keeps the directories baked into the image. Only the
@@ -346,6 +363,24 @@ mod tests {
             );
         }
         assert!(assignment("files:\n  sources: x\n").is_err(), "unknown key");
+    }
+
+    #[test]
+    fn the_policy_block_is_read_under_its_old_name_and_flagged() {
+        let due = |a: &AssignmentYaml| a.policy_block().dates.due.map(String::from);
+        let new = assignment("policy:\n  dates:\n    due: 2026-10-20T23:59:00Z\n").unwrap();
+        assert_eq!(due(&new).as_deref(), Some("2026-10-20T23:59:00Z"));
+        assert_eq!(new.renamed(), None);
+        let old = assignment("assignment:\n  dates:\n    due: 2026-10-20T23:59:00Z\n").unwrap();
+        assert_eq!(due(&old), due(&new), "a stored upload reads as it did");
+        assert!(
+            old.renamed().unwrap().contains("renamed to `policy:`"),
+            "a new upload is told the new name"
+        );
+        assert_eq!(
+            assignment("").unwrap().policy_block(),
+            &AssignmentPolicy::default()
+        );
     }
 
     #[test]

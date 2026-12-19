@@ -29,9 +29,9 @@ pub(crate) fn is_staff(access: &Access) -> bool {
     access.role != Some(CourseRole::Student)
 }
 
-/// The dates in effect: the course's edits over the current build's file dates.
-async fn dates_of(state: &AppState, a: &Assignment) -> Result<Dates, ApiError> {
-    Ok(crate::policy::policy_of(state, a).await?.dates())
+/// `user`'s dates: their own over the course's edits over the file's.
+async fn dates_of(state: &AppState, a: &Assignment, user: Option<i64>) -> Result<Dates, ApiError> {
+    Ok(crate::policy::policy_of(state, a).await?.dates_for(user))
 }
 
 fn parse_time(s: &str) -> Option<OffsetDateTime> {
@@ -99,7 +99,7 @@ async fn plan(
             ));
         }
         if !is_staff(access)
-            && let Acceptance::Closed(why) = dates_of(state, a)
+            && let Acceptance::Closed(why) = dates_of(state, a, Some(current.user.id))
                 .await?
                 .acceptance(OffsetDateTime::now_utc())
         {
@@ -241,7 +241,7 @@ pub async fn submit(
         .as_deref()
         .and_then(parse_time)
         .unwrap_or_else(OffsetDateTime::now_utc);
-    let dates = dates_of(&state, &a).await?;
+    let dates = dates_of(&state, &a, Some(plan.owner.id)).await?;
     let out = SubmitReply {
         submitted,
         for_: plan.owner.email.clone(),
@@ -324,7 +324,7 @@ pub async fn list(
                 .filter(|c| c.submission_id == s.id)
                 .and_then(|c| c.activated_by.clone()),
             retimed_by: retimed.get(&s.id).cloned(),
-            shown: latest.as_ref().and_then(|r| shown(&p, r)),
+            shown: latest.as_ref().and_then(|r| shown(&p, Some(owner.id), r)),
             files: receipt.files.len(),
             size_bytes: receipt.size_bytes,
             created_at: staff.then(|| s.created_at.clone()),
@@ -408,7 +408,7 @@ pub async fn show(
         }
         runs.push(run);
     }
-    let dates = dates_of(&state, &a).await?;
+    let dates = dates_of(&state, &a, s.user_id).await?;
     let mut out = serde_json::json!({
         "id": s.id,
         "course": a.course_id,
