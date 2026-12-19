@@ -12,6 +12,7 @@ use pedagog_core::api::{
 
 use crate::api::Problem;
 use crate::cache::{Kind, invalidate, use_cached};
+use crate::components::dropzone::{Dropzone, Takes};
 use crate::components::results::Results;
 use crate::components::steps::{Progress, progress};
 use crate::components::{Badge, Failed, Loading, When, moments};
@@ -440,7 +441,6 @@ fn Submit(
     let files = RwSignal::new_local(Vec::<Picked>::new());
     let sending = RwSignal::new(None::<f64>);
     let refused = RwSignal::new(None::<String>);
-    let over = RwSignal::new(false);
     let rules = page.rules.clone().unwrap_or_default();
     let accepting = page.assignment.accepting;
     let closed_why = page.assignment.status.clone();
@@ -500,20 +500,7 @@ fn Submit(
         }
     };
     let rules_line = rules_sentence(&rules);
-    let file_input = NodeRef::<leptos::html::Input>::new();
-    let folder_input = NodeRef::<leptos::html::Input>::new();
-    // Not an attribute leptos knows.
-    Effect::new(move || {
-        if let Some(i) = folder_input.get() {
-            let _ = i.set_attribute("webkitdirectory", "");
-        }
-    });
-    let on_pick = move |input: NodeRef<leptos::html::Input>| {
-        if let Some(i) = input.get_untracked() {
-            add(crate::upload::from_input(&i));
-            i.set_value("");
-        }
-    };
+    let on_files = Callback::new(add);
     view! {
         <aside class="card submit-col" style="flex: 1 1 340px; max-width: 100%" aria-labelledby="sub-h">
             <div class="card-head"><h2 class="h2" id="sub-h">{title}</h2></div>
@@ -541,22 +528,8 @@ fn Submit(
                 } else if files.with(Vec::is_empty) {
                     view! {
                         <div class="stack g-3">
-                            <div class=move || if over.get() { "drop is-over" } else { "drop" }
-                                on:dragover=move |e: web_sys::DragEvent| { e.prevent_default(); over.set(true); }
-                                on:dragleave=move |_| over.set(false)
-                                on:drop=move |e: web_sys::DragEvent| {
-                                    e.prevent_default();
-                                    over.set(false);
-                                    leptos::task::spawn_local(async move { add(crate::upload::from_drop(&e).await); });
-                                }>
-                                <span class="dz-ic" aria-hidden="true"><svg class="i" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg></span>
-                                <span class="strong">"Drop your files or folder here"</span>
-                                <span class="small muted">"or one .zip / .tar.gz archive"</span>
-                                <div class="row g-2" style="justify-content: center">
-                                    <button class="btn btn-sm" type="button" on:click=move |_| { if let Some(i) = file_input.get() { i.click(); } }>"Choose files"</button>
-                                    <button class="btn btn-sm" type="button" on:click=move |_| { if let Some(i) = folder_input.get() { i.click(); } }>"Choose folder"</button>
-                                </div>
-                            </div>
+                            <Dropzone title="Drop your files or folder here" hint="or one .zip / .tar.gz archive"
+                                takes=Takes::FilesOrFolder on_files=on_files/>
                             <p class="small muted">{rules_line.clone()}" Submitting again replaces which one counts; earlier ones stay in your history."</p>
                         </div>
                     }
@@ -564,8 +537,6 @@ fn Submit(
                 } else {
                     view! { <Chosen files=files checked=checked sending=sending refused=refused send=send max=rules.max_bytes due=due.clone()/> }.into_any()
                 }}
-                <input type="file" multiple class="sr-only" tabindex="-1" aria-hidden="true" node_ref=file_input on:change=move |_| on_pick(file_input)/>
-                <input type="file" multiple class="sr-only" tabindex="-1" aria-hidden="true" node_ref=folder_input on:change=move |_| on_pick(folder_input)/>
             </div>
         </aside>
     }
