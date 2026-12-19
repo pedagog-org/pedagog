@@ -1,0 +1,308 @@
+//! The Policies tab's limits: attempts and counting for every assignment, and
+//! a workspace assignment's workspace group. How each reads, and the rows
+//! that change them (a choice of what's below, or a value of its own).
+
+use std::collections::BTreeMap;
+
+use leptos::prelude::*;
+use pedagog_core::recipe::limits::Length;
+use pedagog_core::recipe::policy::{KEYS, spoken};
+
+/// A limit's name on the tab.
+pub fn label(key: &str) -> &'static str {
+    match key {
+        "attempts" => "Attempts",
+        "count_attempt" => "Which attempt counts",
+        "time_limit" => "Time limit",
+        "pausable" => "Pausing",
+        "new_attempt" => "A new attempt starts from",
+        "attempt_submissions" => "Submissions per attempt",
+        "count_attempt_submission" => "Which submission counts",
+        "warnings" => "Warnings before the end",
+        "view_files" => "Students see their earlier files",
+        _ => "",
+    }
+}
+
+/// The values a limit takes from a fixed set, and how each reads.
+fn words(key: &str) -> &'static [(&'static str, &'static str)] {
+    match key {
+        "count_attempt" | "count_attempt_submission" => {
+            &[("latest", "The latest"), ("highest", "The highest-scoring")]
+        }
+        "pausable" => &[("true", "Allowed"), ("false", "Not allowed")],
+        "new_attempt" => &[
+            ("fresh", "The starter files"),
+            ("continue", "The last attempt’s files"),
+        ],
+        "view_files" => &[
+            ("visible", "Always"),
+            ("after_attempt", "After each attempt"),
+            ("after_end", "After the assignment ends"),
+            ("after_publish", "Once results are released"),
+            ("hidden", "Never"),
+        ],
+        _ => &[],
+    }
+}
+
+/// A length as people read it: "1 hour 30 minutes".
+fn length(v: &str) -> String {
+    v.parse::<Length>()
+        .map_or_else(|_| v.to_owned(), |l| spoken(l.duration()))
+}
+
+/// A limit's value as people read it.
+pub fn said(key: &str, value: &str) -> String {
+    match (key, value) {
+        ("attempts" | "attempt_submissions", "unlimited") => "Unlimited".to_owned(),
+        ("time_limit", "none") => "No time limit".to_owned(),
+        ("time_limit", v) if v.ends_with('x') => {
+            format!("{}× the assignment’s", v.trim_end_matches('x'))
+        }
+        ("time_limit", v) => length(v),
+        ("warnings", "none") => "None".to_owned(),
+        ("warnings", v) => {
+            let each: Vec<String> = v.split(',').map(length).collect();
+            each.join(", ")
+        }
+        (k, v) => words(k)
+            .iter()
+            .find(|(w, _)| *w == v)
+            .map_or_else(|| v.to_owned(), |(_, s)| (*s).to_owned()),
+    }
+}
+
+/// A student's own limits, in words for their line.
+pub fn own_limits(limits: &BTreeMap<String, String>) -> Vec<String> {
+    KEYS.iter()
+        .filter_map(|&k| limits.get(k).map(|v| (k, v.as_str())))
+        .map(|(k, v)| match (k, v) {
+            ("attempts", "unlimited") => "unlimited attempts".to_owned(),
+            ("attempts", "1") => "1 attempt".to_owned(),
+            ("attempts", n) => format!("{n} attempts"),
+            ("time_limit", v) if v.ends_with('x') => {
+                format!("{}× the time", v.trim_end_matches('x'))
+            }
+            ("time_limit", "none") => "no time limit".to_owned(),
+            ("time_limit", v) => format!("a time limit of {}", length(v)),
+            (k, v) => format!("{}: {}", label(k).to_lowercase(), said(k, v).to_lowercase()),
+        })
+        .collect()
+}
+
+/// How a row's pick reads: what's below (`below`), or the kind of value.
+pub fn mode(key: &str, pick: Option<&str>) -> &'static str {
+    let Some(v) = pick else { return "below" };
+    match key {
+        "attempts" | "attempt_submissions" if v == "unlimited" => "unlimited",
+        "attempts" | "attempt_submissions" => "number",
+        "time_limit" if v == "none" => "none",
+        "time_limit" if v.ends_with('x') => "times",
+        "time_limit" => "length",
+        "warnings" if v == "none" => "none",
+        "warnings" => "set",
+        k => words(k)
+            .iter()
+            .find(|(w, _)| *w == v)
+            .map_or("below", |(w, _)| w),
+    }
+}
+
+/// The pick when someone chooses `chosen`: what's below again (`None`), or
+/// a value of that kind, starting from the one below where it fits.
+pub fn pick_for(key: &str, chosen: &str, below: &str) -> Option<String> {
+    let numeric = below.parse::<u32>().is_ok();
+    Some(match (key, chosen) {
+        (_, "below") => return None,
+        ("attempts" | "attempt_submissions", "number") => {
+            if numeric {
+                below.to_owned()
+            } else {
+                "1".to_owned()
+            }
+        }
+        ("time_limit", "length") if below != "none" && !below.ends_with('x') => below.to_owned(),
+        ("time_limit", "length") => "60m".to_owned(),
+        ("time_limit", "times") => "1.5x".to_owned(),
+        ("warnings", "set") if below != "none" => below.to_owned(),
+        ("warnings", "set") => "15m,5m,1m".to_owned(),
+        (_, w) => w.to_owned(),
+    })
+}
+
+/// One limit's row: what's below it, or a value of its own. `times` offers a
+/// multiple of the time limit below (a student's own).
+#[component]
+pub fn LimitRow(
+    key: &'static str,
+    pick: RwSignal<Option<String>>,
+    /// The value below, as text.
+    below: String,
+    /// Whose value is below: "The file’s", "The assignment’s".
+    whose: &'static str,
+    #[prop(optional)] times: bool,
+) -> impl IntoView {
+    let below = StoredValue::new(below);
+    let below_label =
+        move || below.with_value(|b| format!("{whose} ({})", said(key, b).to_lowercase()));
+    let now = move || mode(key, pick.get().as_deref());
+    let choose = move |m: &str| pick.set(below.with_value(|b| pick_for(key, m, b)));
+    let seg = move |m: &'static str, text: String| {
+        view! {
+            <button type="button" aria-pressed=move || (now() == m).to_string() on:click=move |_| choose(m)>{text}</button>
+        }
+    };
+    let choices: Vec<(&'static str, String)> = match key {
+        "attempts" | "attempt_submissions" => vec![
+            ("unlimited", "Unlimited".into()),
+            ("number", "A number".into()),
+        ],
+        "time_limit" => {
+            let mut c = vec![("length", "A length".to_owned())];
+            if times {
+                c.push(("times", "A multiple".to_owned()));
+            }
+            c.push(("none", "No time limit".to_owned()));
+            c
+        }
+        "warnings" => vec![("set", "At".into()), ("none", "None".into())],
+        k => words(k).iter().map(|&(w, s)| (w, s.to_owned())).collect(),
+    };
+    let control = if choices.len() <= 2 {
+        view! {
+            <div class="seg seg-fill" role="group" aria-label=label(key)>
+                {seg("below", below_label())}
+                {choices.into_iter().map(|(m, s)| seg(m, s)).collect_view()}
+            </div>
+        }
+        .into_any()
+    } else {
+        view! {
+            <select class="input sel" aria-label=label(key) prop:value=now
+                on:change=move |e| choose(&event_target_value(&e))>
+                <option value="below" selected=move || now() == "below">{below_label()}</option>
+                {choices.into_iter().map(|(m, s)| view! { <option value=m selected=move || now() == m>{s}</option> }).collect_view()}
+            </select>
+        }
+        .into_any()
+    };
+    let input = move || {
+        let v = pick.get()?;
+        let (kind, shown, hint) = match now() {
+            "number" => ("number", v, ""),
+            "length" => ("text", v, "e.g. 90m or 1h30m"),
+            "times" => (
+                "text",
+                v.trim_end_matches('x').to_owned(),
+                "× the assignment’s, e.g. 1.5",
+            ),
+            "set" => ("text", v, "before the end, e.g. 15m,5m,1m"),
+            _ => return None,
+        };
+        let multiple = now() == "times";
+        Some(view! {
+            <span class="row g-2">
+                <input class="input sel" type=kind min="1" aria-label=format!("{}: value", label(key)) prop:value=shown
+                    on:input=move |e| {
+                        let t = event_target_value(&e);
+                        pick.set(Some(if multiple { format!("{}x", t.trim()) } else { t.trim().to_owned() }));
+                    }/>
+                <span class="xs faint">{hint}</span>
+            </span>
+        })
+    };
+    view! {
+        <div class="stack g-1">
+            <span class="small">{label(key)}</span>
+            {control}
+            {input}
+        </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limits_read_in_words() {
+        assert_eq!(said("attempts", "unlimited"), "Unlimited");
+        assert_eq!(said("attempts", "2"), "2");
+        assert_eq!(said("time_limit", "90m"), "1 hour 30 minutes");
+        assert_eq!(said("time_limit", "none"), "No time limit");
+        assert_eq!(said("time_limit", "1.5x"), "1.5× the assignment’s");
+        assert_eq!(
+            said("warnings", "15m,5m,1m"),
+            "15 minutes, 5 minutes, 1 minute"
+        );
+        assert_eq!(said("count_attempt", "highest"), "The highest-scoring");
+        assert_eq!(said("view_files", "after_end"), "After the assignment ends");
+        assert_eq!(said("pausable", "false"), "Not allowed");
+    }
+
+    #[test]
+    fn own_limits_read_in_a_line() {
+        let own: BTreeMap<String, String> = [
+            ("time_limit", "1.5x"),
+            ("attempts", "3"),
+            ("pausable", "true"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        assert_eq!(
+            own_limits(&own),
+            ["3 attempts", "1.5× the time", "pausing: allowed"],
+            "in the keys' order"
+        );
+        let fixed = BTreeMap::from([("time_limit".to_owned(), "2h".to_owned())]);
+        assert_eq!(own_limits(&fixed), ["a time limit of 2 hours"]);
+    }
+
+    #[test]
+    fn a_pick_reads_as_its_mode() {
+        assert_eq!(mode("attempts", None), "below");
+        assert_eq!(mode("attempts", Some("unlimited")), "unlimited");
+        assert_eq!(mode("attempts", Some("3")), "number");
+        assert_eq!(mode("time_limit", Some("1.5x")), "times");
+        assert_eq!(mode("time_limit", Some("90m")), "length");
+        assert_eq!(mode("time_limit", Some("none")), "none");
+        assert_eq!(mode("warnings", Some("5m")), "set");
+        assert_eq!(mode("count_attempt", Some("highest")), "highest");
+    }
+
+    #[test]
+    fn a_new_choice_starts_from_whats_below() {
+        assert_eq!(pick_for("attempts", "below", "2"), None);
+        assert_eq!(pick_for("attempts", "number", "2").as_deref(), Some("2"));
+        assert_eq!(
+            pick_for("attempts", "number", "unlimited").as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            pick_for("time_limit", "length", "75m").as_deref(),
+            Some("75m")
+        );
+        assert_eq!(
+            pick_for("time_limit", "length", "none").as_deref(),
+            Some("60m")
+        );
+        assert_eq!(
+            pick_for("time_limit", "times", "75m").as_deref(),
+            Some("1.5x")
+        );
+        assert_eq!(
+            pick_for("time_limit", "none", "75m").as_deref(),
+            Some("none")
+        );
+        assert_eq!(
+            pick_for("warnings", "set", "none").as_deref(),
+            Some("15m,5m,1m")
+        );
+        assert_eq!(
+            pick_for("count_attempt", "highest", "latest").as_deref(),
+            Some("highest")
+        );
+    }
+}

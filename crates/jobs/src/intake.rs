@@ -733,6 +733,40 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_group_is_refused_on_an_upload_assignment() {
+        let yml = |kind: &str| {
+            format!(
+                "id: x\nname: X\nenvironment:\n  os: ubuntu-22\n  platform:\n    kind: {kind}\npolicy:\n  attempts: 2\n  workspace:\n    time_limit: 90m\n"
+            )
+        };
+        let err = check_upload(
+            &example(&[], Some(&yml("upload"))),
+            &LIMITS,
+            &recipes(),
+            REGISTRY,
+        )
+        .unwrap_err();
+        assert_eq!(err.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            err.error
+                .contains("only workspace assignments have workspace settings"),
+            "{}",
+            err.error
+        );
+        let ok = check_upload(
+            &example(&[], Some(&yml("workspace"))),
+            &LIMITS,
+            &recipes(),
+            REGISTRY,
+        )
+        .unwrap();
+        assert_eq!(
+            ok.assignment.policy.workspace.unwrap().time_limit,
+            Some("90m".parse().unwrap())
+        );
+    }
+
+    #[test]
     fn host_rules_and_missing_solution_are_warnings() {
         let yml = "id: x\nname: X\nenvironment:\n  os: ubuntu-22\n  platform:\n    kind: workspace\n  network:\n    mode: deny\n    allow:\n      - host: pypi.org\n        ports: [443]\n";
         let bytes = tgz(&[Item::File("assignment.yml", yml.as_bytes(), 0o644)]);

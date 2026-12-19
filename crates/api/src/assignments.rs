@@ -122,7 +122,7 @@ pub async fn upload(
     if let Ok(a) = find(&state, &access.course.id, &reply.assignment).await {
         let file: pedagog_core::recipe::policy::Dates =
             serde_json::from_value(reply.policy["dates"].clone()).unwrap_or_default();
-        let course_dates = policy_of(&state, &a).await?.course_dates;
+        let course_dates = policy_of(&state, &a).await?.course.dates;
         reply.date_diff = crate::policy::date_diff(&file, &course_dates)
             .into_iter()
             .filter_map(|d| serde_json::from_value::<DateDiff>(d).ok())

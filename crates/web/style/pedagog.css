@@ -658,3 +658,5 @@ pre.out { max-height: 360px; overflow: auto; }
 .own-list { list-style: none; margin: 0; padding: 0; }
 .own-row { display: flex; gap: 12px; align-items: center; padding: 12px 20px; border-top: 1px solid var(--border); }
 .own-list .own-row:first-child { margin-top: 12px; }
+.fit-list { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.fit-list li { flex-wrap: wrap; }
