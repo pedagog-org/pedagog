@@ -159,7 +159,7 @@ pub fn Policies() -> impl IntoView {
                             None => view! { <Loading rows=2/> }.into_any(),
                             Some(Err(p)) => view! { <Failed problem=p/> }.into_any(),
                             Some(Ok(d)) => view! {
-                                <div class="stack g-4">
+                                <div class="kv-groups">
                                     <dl class="kv dates-kv">
                                         {d.limits.iter().filter(|s| !workspace_key(&s.key)).map(limit_row).collect_view()}
                                     </dl>
@@ -169,7 +169,7 @@ pub fn Policies() -> impl IntoView {
                                             {d.limits.iter().filter(|s| workspace_key(&s.key)).map(limit_row).collect_view()}
                                             {d.resources.clone().map(|r| view! {
                                                 <dt>"Resources"</dt>
-                                                <dd class="row g-2"><span>{r}</span><span class="chip" data-tip="From the assignment file">"file"</span></dd>
+                                                <dd>{r}</dd>
                                             })}
                                         </dl>
                                     })}
