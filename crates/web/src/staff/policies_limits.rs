@@ -8,6 +8,8 @@ use leptos::prelude::*;
 use pedagog_core::recipe::limits::Length;
 use pedagog_core::recipe::policy::{KEYS, spoken};
 
+use crate::components::icons::Icon;
+
 /// A limit's name on the tab.
 pub fn label(key: &str) -> &'static str {
     match key {
@@ -131,29 +133,24 @@ pub fn pick_for(key: &str, chosen: &str, below: &str) -> Option<String> {
     })
 }
 
-/// One limit's row: what's below it, or a value of its own. `times` offers a
-/// multiple of the time limit below (a student's own).
-#[component]
-pub fn LimitRow(
-    key: &'static str,
-    pick: RwSignal<Option<String>>,
-    /// The value below, as text.
-    below: String,
-    /// Whose value is below: "The file’s", "The assignment’s".
-    whose: &'static str,
-    #[prop(optional)] times: bool,
-) -> impl IntoView {
-    let below = StoredValue::new(below);
-    let below_label =
-        move || below.with_value(|b| format!("{whose} ({})", said(key, b).to_lowercase()));
-    let now = move || mode(key, pick.get().as_deref());
-    let choose = move |m: &str| pick.set(below.with_value(|b| pick_for(key, m, b)));
-    let seg = move |m: &'static str, text: String| {
-        view! {
-            <button type="button" aria-pressed=move || (now() == m).to_string() on:click=move |_| choose(m)>{text}</button>
-        }
-    };
-    let choices: Vec<(&'static str, String)> = match key {
+/// A limit's icon.
+pub fn icon(key: &str) -> &'static str {
+    match key {
+        "attempts" => "refresh",
+        "count_attempt" | "count_attempt_submission" => "star",
+        "time_limit" => "clock",
+        "pausable" => "pause",
+        "new_attempt" => "files",
+        "attempt_submissions" => "upload",
+        "warnings" => "bell",
+        "view_files" => "eye",
+        _ => "",
+    }
+}
+
+/// A limit's choices besides what's below, and how each reads.
+fn choices(key: &str, times: bool) -> Vec<(&'static str, String)> {
+    match key {
         "attempts" | "attempt_submissions" => vec![
             ("unlimited", "Unlimited".into()),
             ("number", "A number".into()),
@@ -168,25 +165,32 @@ pub fn LimitRow(
         }
         "warnings" => vec![("set", "At".into()), ("none", "None".into())],
         k => words(k).iter().map(|&(w, s)| (w, s.to_owned())).collect(),
-    };
-    let control = if choices.len() <= 2 {
-        view! {
-            <div class="seg seg-fill" role="group" aria-label=label(key)>
-                {seg("below", below_label())}
-                {choices.into_iter().map(|(m, s)| seg(m, s)).collect_view()}
-            </div>
-        }
-        .into_any()
-    } else {
-        view! {
-            <select class="input sel" aria-label=label(key) prop:value=now
-                on:change=move |e| choose(&event_target_value(&e))>
-                <option value="below" selected=move || now() == "below">{below_label()}</option>
-                {choices.into_iter().map(|(m, s)| view! { <option value=m selected=move || now() == m>{s}</option> }).collect_view()}
-            </select>
-        }
-        .into_any()
-    };
+    }
+}
+
+/// One limit's line in a `.lrows` list: its icon, name and value, marked
+/// when edited (a dot, and what's below struck through). Clicking it opens
+/// its choices: what's below, or a value of its own, even one equal to
+/// what's below (it stays if that changes). `times` offers a multiple of the
+/// time limit below (a student's own).
+#[component]
+pub fn LimitRow(
+    key: &'static str,
+    pick: RwSignal<Option<String>>,
+    /// The value below, as text.
+    below: String,
+    /// Whose value is below: "The file’s", "The assignment’s".
+    whose: &'static str,
+    /// The line whose choices are open; one at a time.
+    open: RwSignal<Option<&'static str>>,
+    #[prop(optional)] times: bool,
+) -> impl IntoView {
+    let below = StoredValue::new(below);
+    let below_said = move || below.with_value(|b| said(key, b));
+    let now = move || mode(key, pick.get().as_deref());
+    let choose = move |m: &str| pick.set(below.with_value(|b| pick_for(key, m, b)));
+    let edited = move || pick.with(Option::is_some);
+    let is_open = move || open.get() == Some(key);
     let input = move || {
         let v = pick.get()?;
         let (kind, shown, hint) = match now() {
@@ -202,22 +206,45 @@ pub fn LimitRow(
         };
         let multiple = now() == "times";
         Some(view! {
-            <span class="row g-2">
-                <input class="input sel" type=kind min="1" aria-label=format!("{}: value", label(key)) prop:value=shown
-                    on:input=move |e| {
-                        let t = event_target_value(&e);
-                        pick.set(Some(if multiple { format!("{}x", t.trim()) } else { t.trim().to_owned() }));
-                    }/>
-                <span class="xs faint">{hint}</span>
-            </span>
+            <input class="input sel lrow-val" type=kind min="1" aria-label=format!("{}: value", label(key)) prop:value=shown
+                on:input=move |e| {
+                    let t = event_target_value(&e);
+                    pick.set(Some(if multiple { format!("{}x", t.trim()) } else { t.trim().to_owned() }));
+                }/>
+            <span class="xs faint">{hint}</span>
         })
     };
+    let radio = move |m: &'static str, text: String| {
+        view! {
+            <label class="lrow-pick">
+                <input type="radio" name=format!("limit-{key}") prop:checked=move || now() == m on:change=move |_| choose(m)/>
+                <span>{text}</span>
+                {move || (now() == m).then(input)}
+            </label>
+        }
+    };
+    let picks = StoredValue::new(choices(key, times));
     view! {
-        <div class="stack g-1">
-            <span class="small">{label(key)}</span>
-            {control}
-            {input}
-        </div>
+        <button type="button" class="lrow" aria-expanded=move || is_open().to_string()
+            on:click=move |_| open.update(|o| *o = if *o == Some(key) { None } else { Some(key) })>
+            <span class="lrow-ic"><Icon name=icon(key)/></span>
+            <span class="lrow-name">
+                {move || edited().then(|| view! { <span class="edit-dot" aria-hidden="true"></span> })}
+                {label(key)}
+                {move || edited().then(|| view! { <span class="sr-only">" (edited)"</span> })}
+            </span>
+            <span class="lrow-now">
+                <span>{move || pick.get().map_or_else(below_said, |v| said(key, &v))}</span>
+                {move || edited().then(|| view! { <span class="lrow-was">"· "<s>{below_said()}</s></span> })}
+                <span class="lrow-chev" aria-hidden="true">{move || if is_open() { "▾" } else { "›" }}</span>
+            </span>
+        </button>
+        {move || is_open().then(|| view! {
+            <div class="lrow-edit" role="radiogroup" aria-label=label(key)>
+                {radio("below", format!("{whose} ({})", below_said().to_lowercase()))}
+                {picks.with_value(|ps| ps.iter().map(|(m, s)| radio(m, s.clone())).collect_view())}
+            </div>
+        })}
     }
 }
 

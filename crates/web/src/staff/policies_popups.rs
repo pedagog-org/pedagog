@@ -475,16 +475,22 @@ fn limits(
             busy.set(false);
         });
     };
-    let row = |(k, pick, _, file): &LimitPick| {
-        view! { <LimitRow key=k pick=*pick below=file.clone() whose="The file’s"/> }
+    let open = RwSignal::new(None);
+    let row = move |(k, pick, _, file): &LimitPick| {
+        view! { <LimitRow key=k pick=*pick below=file.clone() whose="The file’s" open=open/> }
     };
     let workspace = d.workspace;
     let body = view! {
-        <p class="small muted">"Each limit is the assignment file’s unless you set it here."</p>
-        {picks.with_value(|ps| ps.iter().filter(|p| !workspace_key(p.0)).map(row).collect_view())}
+        <p class="small muted">"Each limit is the assignment file’s unless you change it here. Click one to change it."</p>
+        <div class="stack g-2">
+            <h3 class="lrows-h">"Attempts"</h3>
+            <div class="lrows">{picks.with_value(|ps| ps.iter().filter(|p| !workspace_key(p.0)).map(row).collect_view())}</div>
+        </div>
         {workspace.then(|| view! {
-            <h3 class="small strong">"Workspace"</h3>
-            {picks.with_value(|ps| ps.iter().filter(|p| workspace_key(p.0)).map(row).collect_view())}
+            <div class="stack g-2">
+                <h3 class="lrows-h">"Workspace"</h3>
+                <div class="lrows">{picks.with_value(|ps| ps.iter().filter(|p| workspace_key(p.0)).map(row).collect_view())}</div>
+            </div>
         })}
     }
     .into_any();
@@ -574,6 +580,7 @@ fn student(
         .filter(|(k, _)| !own.iter().any(|o| o.0 == k))
         .collect();
     let (own, kept) = (StoredValue::new(own), StoredValue::new(kept));
+    let open_limit = RwSignal::new(None);
     let adding = editing.is_none();
     let base = base.to_owned();
     let save = move |_| {
@@ -636,9 +643,11 @@ fn student(
         <PickRow label="Opens" pick=open below=below_label("The assignment’s", a_open.as_deref(), said) start=a_open.clone() specials=OPENS/>
         <PickRow label="Due" pick=due below=below_label("The assignment’s", a_due.as_deref(), said) start=a_due.clone() specials=DUE/>
         <PickRow label="Late until" pick=late below=below_label("The assignment’s", a_late.as_deref(), said_late) start=a_late.clone() specials=LATE/>
-        {own.with_value(|own| own.iter().map(|(k, pick, below)| view! {
-            <LimitRow key=k pick=*pick below=below.clone() whose="The assignment’s" times=true/>
-        }).collect_view())}
+        <div class="lrows">
+            {own.with_value(|own| own.iter().map(|(k, pick, below)| view! {
+                <LimitRow key=k pick=*pick below=below.clone() whose="The assignment’s" open=open_limit times=true/>
+            }).collect_view())}
+        </div>
         <label class="stack g-1 small">"Note (staff see it)"
             <input class="input" placeholder="e.g. DRC accommodation" prop:value=move || note.get() on:input=move |e| note.set(event_target_value(&e))/>
         </label>
@@ -1040,10 +1049,52 @@ mod browser {
     }
 
     fn labels(page: &web_sys::HtmlElement) -> Vec<String> {
-        all(page, ".dialog-b .stack.g-1 > span.small")
+        all(page, ".lrow-name")
             .iter()
             .map(|e| e.text_content().unwrap_or_default())
             .collect()
+    }
+
+    fn line(page: &web_sys::HtmlElement, name: &str) -> web_sys::HtmlElement {
+        all(page, ".lrow")
+            .into_iter()
+            .find(|e| e.text_content().unwrap_or_default().contains(name))
+            .expect("the line")
+            .unchecked_into()
+    }
+
+    /// The open line's choices, and the one picked.
+    fn choices(page: &web_sys::HtmlElement) -> (Vec<String>, Option<String>) {
+        let picks = all(page, ".lrow-edit .lrow-pick");
+        let words = picks
+            .iter()
+            .map(|e| e.text_content().unwrap_or_default())
+            .collect();
+        let picked = picks
+            .iter()
+            .find(|e| {
+                e.query_selector("input[type=radio]")
+                    .unwrap()
+                    .is_some_and(|i| i.unchecked_into::<web_sys::HtmlInputElement>().checked())
+            })
+            .map(|e| e.text_content().unwrap_or_default());
+        (words, picked)
+    }
+
+    fn pick(page: &web_sys::HtmlElement, word: &str) {
+        let label = all(page, ".lrow-edit .lrow-pick")
+            .into_iter()
+            .find(|e| e.text_content().unwrap_or_default().starts_with(word))
+            .expect("the choice");
+        let radio: web_sys::HtmlInputElement = label
+            .query_selector("input[type=radio]")
+            .unwrap()
+            .unwrap()
+            .unchecked_into();
+        radio.set_checked(true);
+        radio
+            .dispatch_event(&web_sys::Event::new("change").unwrap())
+            .unwrap();
     }
 
     #[wasm_bindgen_test]
@@ -1060,8 +1111,10 @@ mod browser {
         let shown = labels(&page);
         assert_eq!(shown.len(), 9, "{shown:?}");
         assert!(shown.contains(&"Time limit".to_owned()));
-        let fills = all(&page, ".seg.seg-fill");
-        assert!(!fills.is_empty(), "segmented choices fill their row");
+        assert!(
+            all(&page, ".lrow-edit").is_empty(),
+            "every line starts closed"
+        );
 
         let upload = PolicyShown {
             limits: workspace().limits.into_iter().take(2).collect(),
@@ -1078,7 +1131,71 @@ mod browser {
         });
         settle(10).await;
         assert_eq!(labels(&page), ["Attempts", "Which attempt counts"]);
-        assert!(all(&page, "h3").is_empty(), "no workspace group");
+        let groups: Vec<String> = all(&page, "h3")
+            .iter()
+            .map(|e| e.text_content().unwrap_or_default())
+            .collect();
+        assert_eq!(groups, ["Attempts"], "no workspace group");
+    }
+
+    #[wasm_bindgen_test]
+    async fn a_line_opens_its_choices_and_marks_an_edit() {
+        let page = mount(|| {
+            view! {
+                <Router>
+                    <PolicyPopup which=Which::Limits base="/courses/c/assignments/a".into() policy=Some(workspace())
+                        close=|| () done=|| ()/>
+                </Router>
+            }
+        });
+        settle(10).await;
+        let pausing = line(&page, "Pausing");
+        assert_eq!(
+            pausing.get_attribute("aria-expanded").as_deref(),
+            Some("false")
+        );
+        pausing.click();
+        settle(10).await;
+        assert_eq!(
+            pausing.get_attribute("aria-expanded").as_deref(),
+            Some("true")
+        );
+        let (words, picked) = choices(&page);
+        assert_eq!(
+            words,
+            ["The file’s (not allowed)", "Allowed", "Not allowed"]
+        );
+        assert_eq!(picked.as_deref(), Some("The file’s (not allowed)"));
+        assert!(all(&page, ".edit-dot").is_empty(), "nothing edited yet");
+
+        pick(&page, "Not allowed");
+        settle(10).await;
+        assert_eq!(choices(&page).1.as_deref(), Some("Not allowed"));
+        assert_eq!(
+            all(&page, ".edit-dot").len(),
+            1,
+            "the file’s value, picked by name, is an edit"
+        );
+        let was: Vec<String> = all(&page, ".lrow-was s")
+            .iter()
+            .map(|e| e.text_content().unwrap_or_default())
+            .collect();
+        assert_eq!(was, ["Not allowed"], "the file’s value, struck through");
+
+        line(&page, "Attempts").click();
+        settle(10).await;
+        assert_eq!(
+            pausing.get_attribute("aria-expanded").as_deref(),
+            Some("false"),
+            "one line open at a time"
+        );
+        pick(&page, "The file’s");
+        settle(10).await;
+        assert_eq!(
+            all(&page, ".edit-dot").len(),
+            1,
+            "attempts follows the file"
+        );
     }
 
     #[wasm_bindgen_test]
@@ -1092,17 +1209,10 @@ mod browser {
             }
         });
         settle(10).await;
-        let limit: web_sys::HtmlSelectElement = page
-            .query_selector("select[aria-label='Time limit']")
-            .unwrap()
-            .expect("a time limit row")
-            .unchecked_into();
-        let options: Vec<String> = (0..limit.length())
-            .filter_map(|o| limit.item(o))
-            .map(|o| o.text_content().unwrap_or_default())
-            .collect();
+        line(&page, "Time limit").click();
+        settle(10).await;
         assert_eq!(
-            options,
+            choices(&page).0,
             [
                 "The assignment’s (1 hour 15 minutes)",
                 "A length",
@@ -1110,10 +1220,7 @@ mod browser {
                 "No time limit"
             ]
         );
-        limit.set_value("times");
-        limit
-            .dispatch_event(&web_sys::Event::new("change").unwrap())
-            .unwrap();
+        pick(&page, "A multiple");
         settle(10).await;
         let factor: web_sys::HtmlInputElement = page
             .query_selector("input[aria-label='Time limit: value']")

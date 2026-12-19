@@ -134,9 +134,9 @@ pub fn Policies() -> impl IntoView {
                             Some(Err(p)) => view! { <Failed problem=p/> }.into_any(),
                             Some(Ok(d)) => view! {
                                 <dl class="kv dates-kv">
-                                    {field_row("Opens", d.open.clone(), said)}
-                                    {field_row("Due", d.due.clone(), said)}
-                                    {field_row("Late until", d.late_due.clone(), said_late)}
+                                    {field_row("Opens", d.open.clone(), d.file.open.clone(), said)}
+                                    {field_row("Due", d.due.clone(), d.file.due.clone(), said)}
+                                    {field_row("Late until", d.late_due.clone(), d.file.late_due.clone(), said_late)}
                                 </dl>
                             }.into_any(),
                         }}
@@ -268,23 +268,32 @@ pub fn Policies() -> impl IntoView {
     }
 }
 
-/// Where a limit comes from, as a chip and its tip.
-fn from_chip(from: &str) -> (&'static str, &'static str, &'static str) {
-    match from {
-        "course" => ("chip chip-staff", "Set for this course", "course"),
-        "file" => ("chip", "From the assignment file", "file"),
-        _ => ("chip", "Pedagog’s default: the file doesn’t say", "default"),
+/// A line's name, with a dot when it's edited for this assignment.
+fn name(label: &'static str, edited: bool) -> impl IntoView {
+    view! {
+        <dt>
+            {edited.then(|| view! { <span class="edit-dot" aria-hidden="true"></span> })}
+            {label}
+            {edited.then(|| view! { <span class="sr-only">" (edited)"</span> })}
+        </dt>
+    }
+}
+
+/// A line's value; when edited, the file's after it, struck through.
+fn value(now: String, file: Option<String>) -> impl IntoView {
+    view! {
+        <dd class="row g-2">
+            <span>{now}</span>
+            {file.map(|f| view! { <span class="lrow-was" data-tip="Edited for this assignment">"· "<s>{f}</s></span> })}
+        </dd>
     }
 }
 
 fn limit_row(s: &Setting) -> impl IntoView {
-    let (class, tip, word) = from_chip(&s.from);
+    let edited = s.from == "course";
     view! {
-        <dt>{super::policies_limits::label(&s.key)}</dt>
-        <dd class="row g-2">
-            <span>{said_limit(&s.key, &s.value)}</span>
-            <span class=class data-tip=tip>{word}</span>
-        </dd>
+        {name(super::policies_limits::label(&s.key), edited)}
+        {value(said_limit(&s.key, &s.value), edited.then(|| said_limit(&s.key, &s.file)))}
     }
 }
 
@@ -329,19 +338,18 @@ fn FitAlert(
     }
 }
 
-fn field_row(label: &'static str, f: Option<DateField>, say: fn(&str) -> String) -> AnyView {
+fn field_row(
+    label: &'static str,
+    f: Option<DateField>,
+    file: Option<String>,
+    say: fn(&str) -> String,
+) -> AnyView {
     match f {
-        Some(f) => view! {
-            <dt>{label}</dt>
-            <dd class="row g-2">
-                <span>{say(&f.value)}</span>
-                <span class=if f.from == "course" { "chip chip-staff" } else { "chip" }
-                    data-tip=if f.from == "course" { "Set for this course" } else { "From the assignment file" }>
-                    {if f.from == "course" { "course" } else { "file" }}
-                </span>
-            </dd>
+        Some(f) => {
+            let edited = f.from == "course";
+            let file = edited.then(|| file.as_deref().map_or_else(|| "not set".to_owned(), say));
+            view! { {name(label, edited)}{value(say(&f.value), file)} }.into_any()
         }
-        .into_any(),
         None => view! { <dt>{label}</dt><dd class="faint">"not set"</dd> }.into_any(),
     }
 }
