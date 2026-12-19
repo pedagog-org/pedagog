@@ -4,3 +4,5 @@ target/
 # The jobs image vends ingredients itself, from the pinned recipes.
 recipes/ingredients/
 **/.DS_Store
+# Agent worktrees and local tool state.
+.claude/
