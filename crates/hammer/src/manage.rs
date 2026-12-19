@@ -499,21 +499,64 @@ pub fn submissions(list: &serde_json::Value) -> Vec<String> {
     )
 }
 
-/// `policy show|set|clear`: each date, where it comes from, and the status.
+/// `policy show|set|clear`: each date and limit, where it comes from, the
+/// status, and (for staff) whose time limit won't fit their window.
 pub fn policy(v: &serde_json::Value) -> Vec<String> {
+    let limits = v["limits"].as_array().cloned().unwrap_or_default();
+    let label = |key: &str| format!("{}:", key.replace('_', " "));
+    let width = limits
+        .iter()
+        .map(|s| label(&str_of(s, "key")).len() + 1)
+        .chain([10])
+        .max()
+        .unwrap_or(10);
     let field = |label: &str, key: &str| {
         let f = &v[key];
         match f["value"].as_str() {
-            Some(value) => format!("{label:<10}{value}  ({})", str_of(f, "from")),
-            None => format!("{label:<10}-"),
+            Some(value) => format!("{label:<width$}{value}  ({})", str_of(f, "from")),
+            None => format!("{label:<width$}-"),
         }
     };
-    vec![
+    let mut lines = vec![
         field("open:", "open"),
         field("due:", "due"),
         field("late due:", "late_due"),
-        format!("{:<10}{}", "status:", str_of(v, "status")),
-    ]
+        format!("{:<width$}{}", "status:", str_of(v, "status")),
+    ];
+    for s in &limits {
+        let from = match str_of(s, "from").as_str() {
+            "course" => format!("course; file {}", str_of(s, "file")),
+            other => other.to_owned(),
+        };
+        lines.push(format!(
+            "{:<width$}{}  ({from})",
+            label(&str_of(s, "key")),
+            str_of(s, "value")
+        ));
+    }
+    if let Some(r) = v["resources"].as_str() {
+        lines.push(format!("{:<width$}{r}  (file)", "resources:"));
+    }
+    let fit = v["fit"].as_array().cloned().unwrap_or_default();
+    if !fit.is_empty() {
+        let n = fit.len();
+        lines.push(format!(
+            "! {n} {} can't finish within their window:",
+            if n == 1 { "student" } else { "students" }
+        ));
+        lines.extend(fit.iter().map(|f| format!("  {}", misfit(f))));
+    }
+    lines
+}
+
+/// Someone whose time limit won't fit their window, in a line.
+fn misfit(f: &serde_json::Value) -> String {
+    format!(
+        "{}: a {} limit in a {} window",
+        str_of(f, "email"),
+        str_of(f, "limit"),
+        str_of(f, "window")
+    )
 }
 
 /// A number as people write it: `2`, `2.5`.
@@ -565,8 +608,9 @@ fn table(rows: &[Vec<String>]) -> Vec<String> {
 
 const STAGES: [&str; 4] = ["visible", "after deadline", "after release", "hidden"];
 
-/// Students' own policies, one per line: who, the dates set, the note, and a
-/// mark when a deadline is now earlier than the course's.
+/// Students' own policies, one per line: who, the dates and limits set, the
+/// note, and marks when a deadline is now earlier than the course's or their
+/// time limit won't fit their window.
 pub fn student_policies(list: &serde_json::Value) -> Vec<String> {
     let rows = list.as_array().cloned().unwrap_or_default();
     if rows.is_empty() {
@@ -574,20 +618,32 @@ pub fn student_policies(list: &serde_json::Value) -> Vec<String> {
     }
     rows.iter()
         .map(|d| {
+            let limits = d["limits"].as_object().cloned().unwrap_or_default();
             let parts: Vec<String> = ["open", "due", "late_due"]
                 .into_iter()
                 .filter_map(|f| d[f].as_str().map(|v| format!("{f} {v}")))
+                .chain(
+                    limits
+                        .iter()
+                        .filter_map(|(k, v)| v.as_str().map(|v| format!("{k} {v}"))),
+                )
                 .collect();
             let note = d["note"]
                 .as_str()
                 .filter(|n| !n.is_empty())
                 .map(|n| format!(" ({n})"))
                 .unwrap_or_default();
-            let warn = if d["earlier"] == true {
-                "  ! earlier than the course's"
-            } else {
-                ""
-            };
+            let mut warn = String::new();
+            if d["earlier"] == true {
+                warn.push_str("  ! earlier than the course's");
+            }
+            if d["fit"].is_object() {
+                warn.push_str(&format!(
+                    "  ! a {} limit in a {} window",
+                    str_of(&d["fit"], "limit"),
+                    str_of(&d["fit"], "window")
+                ));
+            }
             format!("{}: {}{note}{warn}", str_of(d, "email"), parts.join(", "))
         })
         .collect()
@@ -606,6 +662,9 @@ pub fn policy_imported(v: &serde_json::Value, dry: bool) -> Vec<String> {
     )];
     for s in v["skipped"].as_array().into_iter().flatten() {
         lines.push(format!("line {}: {}", s["line"], str_of(s, "why")));
+    }
+    for f in v["fit"].as_array().into_iter().flatten() {
+        lines.push(format!("! {}", misfit(f)));
     }
     lines
 }
@@ -1476,6 +1535,46 @@ mod tests {
                 "late due: -",
                 "status:   open"
             ]
+        );
+    }
+
+    #[test]
+    fn limits_and_misfits_read_well() {
+        let d = json!({"open": null, "due": {"value": "D", "from": "file"}, "late_due": null,
+                       "status": "open",
+                       "limits": [
+                           {"key": "attempts", "value": "2", "from": "file", "file": "2"},
+                           {"key": "time_limit", "value": "90m", "from": "course", "file": "60m"},
+                           {"key": "count_attempt_submission", "value": "latest", "from": "default", "file": "latest"}],
+                       "resources": "cpu 2",
+                       "fit": [{"email": "a@x", "name": "", "limit": "2 hours", "window": "1 hour"}]});
+        assert_eq!(
+            policy(&d),
+            [
+                "open:                     -",
+                "due:                      D  (file)",
+                "late due:                 -",
+                "status:                   open",
+                "attempts:                 2  (file)",
+                "time limit:               90m  (course; file 60m)",
+                "count attempt submission: latest  (default)",
+                "resources:                cpu 2  (file)",
+                "! 1 student can't finish within their window:",
+                "  a@x: a 2 hours limit in a 1 hour window"
+            ]
+        );
+        let own = json!([{"email": "a@x", "due": null, "open": null, "late_due": null, "note": "DRC",
+                          "earlier": false, "limits": {"attempts": "3", "time_limit": "1.5x"},
+                          "fit": {"email": "a@x", "name": "", "limit": "2 hours", "window": "1 hour"}}]);
+        assert_eq!(
+            student_policies(&own),
+            ["a@x: attempts 3, time_limit 1.5x (DRC)  ! a 2 hours limit in a 1 hour window"]
+        );
+        let imported = json!({"set": 1, "replaced": 0, "skipped": [],
+                              "fit": [{"email": "a@x", "name": "", "limit": "2 hours", "window": "1 hour"}]});
+        assert_eq!(
+            policy_imported(&imported, false)[1],
+            "! a@x: a 2 hours limit in a 1 hour window"
         );
     }
 
