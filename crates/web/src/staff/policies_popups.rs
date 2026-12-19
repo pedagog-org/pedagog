@@ -85,46 +85,98 @@ const OPENS: &[(&str, &str)] = &[("always", "Always")];
 const DUE: &[(&str, &str)] = &[("none", "No deadline")];
 const LATE: &[(&str, &str)] = &[("none", "Never"), ("always", "Always")];
 
-/// One date's row: a choice of what's below, a time, or the special value.
+/// A date as its line shows it: "Always", "Dec 22 · 11:59 PM".
+fn capital(v: String) -> String {
+    let mut c = v.chars();
+    c.next()
+        .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+}
+
+/// One date's line in a `.lrows` list, like a limit's: its value, marked
+/// when edited; clicking it opens the choices: what's below, a time, or the
+/// special values.
 #[component]
 fn PickRow(
     label: &'static str,
+    icon: &'static str,
     pick: RwSignal<Pick>,
-    below: String,
-    /// The date below, which a new time starts from.
-    start: Option<String>,
+    /// The date below, as stored (`None`: not set).
+    below: Option<String>,
+    /// Whose date is below: "The file’s", "The assignment’s".
+    whose: &'static str,
+    say: fn(&str) -> String,
     /// The special words it offers and their labels (`none` → "Never").
     specials: &'static [(&'static str, &'static str)],
+    /// The line whose choices are open; one at a time.
+    open: RwSignal<Option<&'static str>>,
 ) -> impl IntoView {
-    let start = StoredValue::new(start);
+    let below = StoredValue::new(below);
+    let below_said =
+        move || below.with_value(|b| b.as_deref().map_or_else(|| "not set".to_owned(), say));
     let kind = move || match pick.get() {
         Pick::Below => "below".to_owned(),
         Pick::At(_) => "at".to_owned(),
         Pick::Special(w) => w,
     };
+    let now = move || match pick.get() {
+        Pick::Below => below_said(),
+        Pick::At(v) => from_input(&v).map_or(v, |iso| say(&iso)),
+        Pick::Special(w) => say(&w),
+    };
+    let edited = move || pick.with(|p| !matches!(p, Pick::Below));
+    let is_open = move || open.get() == Some(label);
+    let choose = move |k: &str| {
+        pick.set(match k {
+            "at" => Pick::At(match pick.get_untracked() {
+                Pick::At(v) => v,
+                _ => below.with_value(|b| {
+                    start_at(b.as_deref(), crate::time::to_input, || {
+                        to_input(&crate::time::iso_now())
+                    })
+                }),
+            }),
+            "below" => Pick::Below,
+            w => Pick::Special(w.to_owned()),
+        });
+    };
+    let time = move || match pick.get() {
+        Pick::At(v) => Some(view! {
+            <input class="input sel" type="datetime-local" aria-label=format!("{label}: time") prop:value=v
+                on:input=move |e| pick.set(Pick::At(event_target_value(&e)))/>
+        }),
+        _ => None,
+    };
+    let radio = move |k: &'static str, text: String| {
+        view! {
+            <label class="lrow-pick">
+                <input type="radio" name=format!("date-{label}") prop:checked=move || kind() == k on:change=move |_| choose(k)/>
+                <span>{text}</span>
+                {move || (k == "at" && kind() == "at").then(time)}
+            </label>
+        }
+    };
     view! {
-        <div class="stack g-1">
-            <span class="small">{label}</span>
-            <div class="row g-2">
-                <select class="input sel" aria-label=label prop:value=kind
-                    on:change=move |e| pick.set(match event_target_value(&e).as_str() {
-                        "at" => Pick::At(match pick.get_untracked() { Pick::At(v) => v, _ => start.with_value(|s| start_at(s.as_deref(), crate::time::to_input, || to_input(&crate::time::iso_now()))) }),
-                        "below" => Pick::Below,
-                        w => Pick::Special(w.to_owned()),
-                    })>
-                    <option value="below" selected=move || kind() == "below">{below.clone()}</option>
-                    <option value="at" selected=move || kind() == "at">"A time"</option>
-                    {specials.iter().map(|&(w, s)| view! { <option value=w selected=move || kind() == w>{s}</option> }).collect_view()}
-                </select>
-                {move || match pick.get() {
-                    Pick::At(v) => Some(view! {
-                        <input class="input sel" type="datetime-local" aria-label=format!("{label}: time") prop:value=v
-                            on:input=move |e| pick.set(Pick::At(event_target_value(&e)))/>
-                    }),
-                    _ => None,
-                }}
+        <button type="button" class="lrow" aria-expanded=move || is_open().to_string()
+            on:click=move |_| open.update(|o| *o = if *o == Some(label) { None } else { Some(label) })>
+            <span class="lrow-ic"><Icon name=icon/></span>
+            <span class="lrow-name">
+                {move || edited().then(|| view! { <span class="edit-dot" aria-hidden="true"></span> })}
+                {label}
+                {move || edited().then(|| view! { <span class="sr-only">" (edited)"</span> })}
+            </span>
+            <span class="lrow-now">
+                <span>{move || capital(now())}</span>
+                {move || edited().then(|| view! { <span class="lrow-was">"· "<s>{capital(below_said())}</s></span> })}
+                <span class="lrow-chev" aria-hidden="true">{move || if is_open() { "▾" } else { "›" }}</span>
+            </span>
+        </button>
+        {move || is_open().then(|| view! {
+            <div class="lrow-edit" role="radiogroup" aria-label=label>
+                {radio("below", format!("{whose} ({})", below_said()))}
+                {radio("at", "A time".to_owned())}
+                {specials.iter().map(|&(w, t)| radio(w, t.to_owned())).collect_view()}
             </div>
-        </div>
+        })}
     }
 }
 
@@ -266,8 +318,8 @@ pub fn PolicyPopup(
     let refused = RwSignal::new(None::<String>);
     let policy = policy.unwrap_or_default();
     let (title, body, go): (String, AnyView, AnyView) = match which {
-        Which::Course => course(&base, &policy, busy, said_back, refused, done),
-        Which::Limits => limits(&base, &policy, busy, said_back, refused, done),
+        Which::Course => course(&base, &policy, busy, refused, done, close),
+        Which::Limits => limits(&base, &policy, busy, refused, done, close),
         Which::Student(d) => student(
             &base,
             &policy,
@@ -304,20 +356,13 @@ pub fn PolicyPopup(
     }
 }
 
-fn below_label(prefix: &str, value: Option<&str>, say: fn(&str) -> String) -> String {
-    match value {
-        Some(v) => format!("{prefix} ({})", say(v)),
-        None => format!("{prefix} (not set)"),
-    }
-}
-
 fn course(
     base: &str,
     d: &PolicyShown,
     busy: RwSignal<bool>,
-    said_back: RwSignal<Option<String>>,
     refused: RwSignal<Option<String>>,
     done: impl Fn() + Copy + Send + Sync + 'static,
+    close: impl Fn() + Copy + Send + Sync + 'static,
 ) -> (String, AnyView, AnyView) {
     let course_value = |f: &Option<DateField>| {
         f.as_ref()
@@ -334,6 +379,7 @@ fn course(
         .map(|v| RwSignal::new(pick_of(v.as_deref(), to_input)));
     let [open, due, late] = picks;
     let file = d.file.clone();
+    let open_line = RwSignal::new(None);
     let path = format!("{base}/policy");
     let save = move |_| {
         let names = ["open", "due", "late_due"];
@@ -352,95 +398,7 @@ fn course(
             }
         }
         if set.is_empty() && reset.is_empty() {
-            return;
-        }
-        let path = path.clone();
-        busy.set(true);
-        refused.set(None);
-        leptos::task::spawn_local(async move {
-            let mut status = None;
-            if !set.is_empty() {
-                match crate::api::put::<PolicyShown>(&path, &serde_json::Value::Object(set)).await {
-                    Ok(d) => status = Some(d.status),
-                    Err(p) => {
-                        refused.set(Some(p.message));
-                        busy.set(false);
-                        return;
-                    }
-                }
-            }
-            if !reset.is_empty() {
-                match crate::api::delete::<PolicyShown>(&format!(
-                    "{path}?fields={}",
-                    reset.join(",")
-                ))
-                .await
-                {
-                    Ok(d) => status = Some(d.status),
-                    Err(p) => refused.set(Some(p.message)),
-                }
-            }
-            if let Some(s) = status {
-                said_back.set(Some(format!("Saved. It’s {s} now.")));
-                done();
-            }
-            busy.set(false);
-        });
-    };
-    let body = view! {
-        <p class="small muted">"Each date is the assignment file’s unless you set it here. “No deadline” takes the file’s away; without a due date there’s no late window either."</p>
-        <PickRow label="Opens" pick=open below=below_label("The file’s", file.open.as_deref(), said) start=file.open.clone() specials=OPENS/>
-        <PickRow label="Due" pick=due below=below_label("The file’s", file.due.as_deref(), said) start=file.due.clone() specials=DUE/>
-        <PickRow label="Late until" pick=late below=below_label("The file’s", file.late_due.as_deref(), said_late) start=file.late_due.clone() specials=LATE/>
-    }
-    .into_any();
-    let go = view! { <button class="btn btn-primary" type="button" disabled=move || busy.get() on:click=save>"Save"</button> }.into_any();
-    ("Change the assignment’s dates".to_owned(), body, go)
-}
-
-/// One limit in a popup: its key, its pick, where it started, and what's
-/// below it.
-type LimitPick = (
-    &'static str,
-    RwSignal<Option<String>>,
-    Option<String>,
-    String,
-);
-
-fn limits(
-    base: &str,
-    d: &PolicyShown,
-    busy: RwSignal<bool>,
-    said_back: RwSignal<Option<String>>,
-    refused: RwSignal<Option<String>>,
-    done: impl Fn() + Copy + Send + Sync + 'static,
-) -> (String, AnyView, AnyView) {
-    let picks: Vec<LimitPick> = KEYS
-        .iter()
-        .filter_map(|&k| d.limit(k).map(|s| (k, s)))
-        .map(|(k, s)| {
-            let start = (s.from == "course").then(|| s.value.clone());
-            (k, RwSignal::new(start.clone()), start, s.file.clone())
-        })
-        .collect();
-    let picks = StoredValue::new(picks);
-    let path = format!("{base}/policy");
-    let save = move |_| {
-        let mut set = serde_json::Map::new();
-        let mut reset = Vec::new();
-        picks.with_value(|ps| {
-            for (k, pick, start, _) in ps {
-                match pick.get_untracked() {
-                    now if now == *start => {}
-                    Some(v) => {
-                        set.insert((*k).to_owned(), v.into());
-                    }
-                    None => reset.push(*k),
-                }
-            }
-        });
-        if set.is_empty() && reset.is_empty() {
-            return;
+            return close();
         }
         let path = path.clone();
         busy.set(true);
@@ -469,8 +427,102 @@ fn limits(
                 }
             }
             if saved {
-                said_back.set(Some("Saved. The limits apply at once.".to_owned()));
                 done();
+                if refused.with_untracked(Option::is_none) {
+                    close();
+                }
+            }
+            busy.set(false);
+        });
+    };
+    let body = view! {
+        <p class="small muted">"Each date is the assignment file’s unless you change it here. Click one to change it. “No deadline” takes the file’s away; without a due date there’s no late window either."</p>
+        <div class="lrows">
+            <PickRow label="Opens" icon="calendar" pick=open below=file.open.clone() whose="The file’s" say=said specials=OPENS open=open_line/>
+            <PickRow label="Due" icon="clock" pick=due below=file.due.clone() whose="The file’s" say=said specials=DUE open=open_line/>
+            <PickRow label="Late until" icon="late" pick=late below=file.late_due.clone() whose="The file’s" say=said_late specials=LATE open=open_line/>
+        </div>
+    }
+    .into_any();
+    let go = view! { <button class="btn btn-primary" type="button" disabled=move || busy.get() on:click=save>"Save"</button> }.into_any();
+    ("Change the assignment’s dates".to_owned(), body, go)
+}
+
+/// One limit in a popup: its key, its pick, where it started, and what's
+/// below it.
+type LimitPick = (
+    &'static str,
+    RwSignal<Option<String>>,
+    Option<String>,
+    String,
+);
+
+fn limits(
+    base: &str,
+    d: &PolicyShown,
+    busy: RwSignal<bool>,
+    refused: RwSignal<Option<String>>,
+    done: impl Fn() + Copy + Send + Sync + 'static,
+    close: impl Fn() + Copy + Send + Sync + 'static,
+) -> (String, AnyView, AnyView) {
+    let picks: Vec<LimitPick> = KEYS
+        .iter()
+        .filter_map(|&k| d.limit(k).map(|s| (k, s)))
+        .map(|(k, s)| {
+            let start = (s.from == "course").then(|| s.value.clone());
+            (k, RwSignal::new(start.clone()), start, s.file.clone())
+        })
+        .collect();
+    let picks = StoredValue::new(picks);
+    let path = format!("{base}/policy");
+    let save = move |_| {
+        let mut set = serde_json::Map::new();
+        let mut reset = Vec::new();
+        picks.with_value(|ps| {
+            for (k, pick, start, _) in ps {
+                match pick.get_untracked() {
+                    now if now == *start => {}
+                    Some(v) => {
+                        set.insert((*k).to_owned(), v.into());
+                    }
+                    None => reset.push(*k),
+                }
+            }
+        });
+        if set.is_empty() && reset.is_empty() {
+            return close();
+        }
+        let path = path.clone();
+        busy.set(true);
+        refused.set(None);
+        leptos::task::spawn_local(async move {
+            let mut saved = false;
+            if !set.is_empty() {
+                match crate::api::put::<PolicyShown>(&path, &serde_json::Value::Object(set)).await {
+                    Ok(_) => saved = true,
+                    Err(p) => {
+                        refused.set(Some(p.message));
+                        busy.set(false);
+                        return;
+                    }
+                }
+            }
+            if !reset.is_empty() {
+                match crate::api::delete::<PolicyShown>(&format!(
+                    "{path}?fields={}",
+                    reset.join(",")
+                ))
+                .await
+                {
+                    Ok(_) => saved = true,
+                    Err(p) => refused.set(Some(p.message)),
+                }
+            }
+            if saved {
+                done();
+                if refused.with_untracked(Option::is_none) {
+                    close();
+                }
             }
             busy.set(false);
         });
@@ -639,11 +691,11 @@ fn student(
             let name = editing.as_ref().map(|e| e.name.clone()).unwrap_or_default();
             view! { <div class="stack g-1 small">"Student"<Picked name=name email=email.get_untracked()/></div> }.into_any()
         }}
-        <p class="small muted">"Each date is the assignment’s unless set here."</p>
-        <PickRow label="Opens" pick=open below=below_label("The assignment’s", a_open.as_deref(), said) start=a_open.clone() specials=OPENS/>
-        <PickRow label="Due" pick=due below=below_label("The assignment’s", a_due.as_deref(), said) start=a_due.clone() specials=DUE/>
-        <PickRow label="Late until" pick=late below=below_label("The assignment’s", a_late.as_deref(), said_late) start=a_late.clone() specials=LATE/>
+        <p class="small muted">"Each setting is the assignment’s unless changed here. Click one to change it."</p>
         <div class="lrows">
+            <PickRow label="Opens" icon="calendar" pick=open below=a_open.clone() whose="The assignment’s" say=said specials=OPENS open=open_limit/>
+            <PickRow label="Due" icon="clock" pick=due below=a_due.clone() whose="The assignment’s" say=said specials=DUE open=open_limit/>
+            <PickRow label="Late until" icon="late" pick=late below=a_late.clone() whose="The assignment’s" say=said_late specials=LATE open=open_limit/>
             {own.with_value(|own| own.iter().map(|(k, pick, below)| view! {
                 <LimitRow key=k pick=*pick below=below.clone() whose="The assignment’s" open=open_limit times=true/>
             }).collect_view())}
@@ -976,26 +1028,17 @@ mod browser {
             }
         });
         settle(10).await;
-        let selects: Vec<web_sys::HtmlSelectElement> = all(&page, "select")
-            .into_iter()
-            .map(|e| e.unchecked_into())
-            .collect();
-        assert_eq!(selects.len(), 3);
-        let words = |i: usize| -> Vec<String> {
-            (0..selects[i].length())
-                .filter_map(|o| selects[i].item(o))
-                .map(|o| o.text_content().unwrap_or_default())
-                .collect()
-        };
+        assert_eq!(labels(&page)[..3], ["Opens", "Due", "Late until"]);
+        line(&page, "Late until").click();
+        settle(10).await;
         assert_eq!(
-            words(2)[1..],
+            choices(&page).0[1..],
             ["A time", "Never", "Always"],
             "late until offers never and always"
         );
-        selects[1].set_value("at");
-        selects[1]
-            .dispatch_event(&web_sys::Event::new("change").unwrap())
-            .unwrap();
+        line(&page, "Due").click();
+        settle(10).await;
+        pick(&page, "A time");
         settle(10).await;
         let due: web_sys::HtmlInputElement = page
             .query_selector("input[aria-label='Due: time']")
@@ -1012,6 +1055,8 @@ mod browser {
         due.dispatch_event(&web_sys::Event::new("input").unwrap())
             .unwrap();
         settle(20).await;
+        line(&page, "Late until").click();
+        settle(10).await;
         let late: web_sys::HtmlInputElement = page
             .query_selector("input[aria-label='Late until: time']")
             .unwrap()
@@ -1136,6 +1181,31 @@ mod browser {
             .map(|e| e.text_content().unwrap_or_default())
             .collect();
         assert_eq!(groups, ["Attempts"], "no workspace group");
+    }
+
+    #[wasm_bindgen_test]
+    async fn save_with_nothing_changed_just_closes() {
+        for which in [Which::Limits, Which::Course] {
+            let closed = RwSignal::new(false);
+            let name = format!("{which:?}");
+            let page = mount(move || {
+                view! {
+                    <Router>
+                        <PolicyPopup which=which.clone() base="/courses/c/assignments/a".into() policy=Some(workspace())
+                            close=move || closed.set(true) done=|| ()/>
+                    </Router>
+                }
+            });
+            settle(10).await;
+            let save: web_sys::HtmlElement = all(&page, ".dialog-f .btn-primary")[0]
+                .clone()
+                .unchecked_into();
+            assert_eq!(save.text_content().as_deref(), Some("Save"));
+            save.click();
+            settle(10).await;
+            assert!(closed.get_untracked(), "{name}");
+            assert!(all(&page, "[role=status]").is_empty(), "no saved message");
+        }
     }
 
     #[wasm_bindgen_test]
