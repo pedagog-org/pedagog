@@ -171,7 +171,7 @@ fn Page(
                     } else {
                         "Validation couldn’t judge this build".to_owned()
                     }}</span>
-                    <ul class="bullets mono small">{b.validation_problems.iter().map(|p| view! { <li>{p.clone()}</li> }).collect_view()}</ul>
+                    <ul class="bullets mono small keep-lines">{b.validation_problems.iter().map(|p| view! { <li>{p.clone()}</li> }).collect_view()}</ul>
                     <span class="small muted">"A failed validation never replaces the current build. "{still.clone()}</span>
                 </div></div>
             })}

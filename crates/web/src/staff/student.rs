@@ -593,7 +593,7 @@ fn Page(
                 <div class="alert alert-fail"><span class="ic" aria-hidden="true">"✕"</span><div class="body">
                     <span class="strong">{format!("Couldn’t be graded: {why}")}</span>
                     {err.map(|e| view! { <pre class="code small err-box">{e}</pre> })}
-                    {problems.into_iter().map(|p| view! { <span class="small">{p}</span> }).collect_view()}
+                    {problems.into_iter().map(problem_view).collect_view()}
                 </div></div>
             })}
             {(!tests.is_empty()).then(|| {
@@ -707,6 +707,16 @@ fn History(path: String) -> impl IntoView {
             .into_any(),
         )),
     }
+    }
+}
+
+/// One of a run's problems: a line as text; a traceback (several lines) in a
+/// code box that keeps them.
+fn problem_view(p: String) -> AnyView {
+    if p.contains('\n') {
+        view! { <pre class="code small err-box">{p}</pre> }.into_any()
+    } else {
+        view! { <span class="small">{p}</span> }.into_any()
     }
 }
 
