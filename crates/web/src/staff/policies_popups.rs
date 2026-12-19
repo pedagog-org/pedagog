@@ -260,13 +260,7 @@ pub fn PolicyPopup(
     let busy = RwSignal::new(false);
     let said_back = RwSignal::new(None::<String>);
     let refused = RwSignal::new(None::<String>);
-    let policy = policy.unwrap_or(PolicyShown {
-        open: None,
-        due: None,
-        late_due: None,
-        status: String::new(),
-        file: Default::default(),
-    });
+    let policy = policy.unwrap_or_default();
     let (title, body, go): (String, AnyView, AnyView) = match which {
         Which::Course => course(&base, &policy, busy, said_back, refused, done),
         Which::Student(d) => student(&base, &policy, d, busy, said_back, refused, done),
@@ -763,6 +757,7 @@ mod tests {
             set: 1,
             replaced: 2,
             skipped: vec![],
+            fit: vec![],
         };
         assert_eq!(
             import_line(&r, true),
@@ -796,6 +791,7 @@ mod browser {
             late_due: f("2026-12-12T23:59:00Z"),
             status: "closed".into(),
             file: DatesView::default(),
+            ..Default::default()
         }
     }
 

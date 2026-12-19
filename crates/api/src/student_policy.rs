@@ -1,9 +1,10 @@
 //! Students' own policies for an assignment (extensions, accommodations):
-//! edits over the course's, group by group (today, the dates), field by field.
-//! Instructors and admins set them one at a time or from a CSV; graders read
-//! them.
+//! edits over the course's, group by group (the dates, the limits, the
+//! workspace group), field by field. A time limit of their own may be a
+//! multiplier of the course's (`1.5x`). Instructors and admins set them one at
+//! a time or from a CSV; graders read them.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use axum::Json;
 use axum::body::Bytes;
@@ -11,7 +12,9 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use pedagog_core::api::{PolicyImport, SkippedRow, StudentPolicyView};
-use pedagog_core::recipe::policy::{DateEdits, Dates, Deadline, Late, LateEdit, Open, PolicyEdits};
+use pedagog_core::recipe::policy::{
+    DateEdits, Dates, Deadline, KEYS, Late, LateEdit, Open, PolicyEdits,
+};
 use pedagog_store::db::{accounts, policies as db};
 use serde::Deserialize;
 
@@ -19,12 +22,13 @@ use crate::assignments::find;
 use crate::auth::CurrentUser;
 use crate::courses::{Need, require};
 use crate::error::{ApiError, internal, refused};
-use crate::policy::policy_of;
+use crate::policy::{Policy, key_texts, policy_of};
 use crate::state::AppState;
 use crate::users::valid_email;
 
-/// `PUT …/policy/students/{email}`: one student's own policy, its dates as
-/// text: a time, `always` (open), or `none` (deadlines).
+/// `PUT …/policy/students/{email}`: one student's own policy: its dates as
+/// text (a time, `always` to open, or `none` for a deadline), and limits by
+/// key (`attempts`, `time_limit` as a length or a multiplier, …).
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct StudentPolicyBody {
     open: Option<String>,
@@ -32,26 +36,38 @@ pub struct StudentPolicyBody {
     late_due: Option<String>,
     #[serde(default)]
     note: String,
+    #[serde(flatten)]
+    keys: BTreeMap<String, serde_json::Value>,
 }
 
-/// The edits `body` asks for, if they read as dates.
+/// The edits asked for, if they read: dates and `(key, text)` limits.
 pub fn edits_of(
     open: Option<&str>,
     due: Option<&str>,
     late_due: Option<&str>,
-) -> Result<DateEdits, String> {
+    keys: &[(String, String)],
+) -> Result<PolicyEdits, String> {
     let some = |s: Option<&str>| {
         s.map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     };
-    let edits = DateEdits {
-        open: some(open).map(Open::try_from).transpose()?,
-        due: some(due).map(Deadline::try_from).transpose()?,
-        late_due: some(late_due).map(LateEdit::try_from).transpose()?,
+    let mut edits = PolicyEdits {
+        dates: DateEdits {
+            open: some(open).map(Open::try_from).transpose()?,
+            due: some(due).map(Deadline::try_from).transpose()?,
+            late_due: some(late_due).map(LateEdit::try_from).transpose()?,
+        },
+        ..Default::default()
     };
-    if edits.is_empty() {
-        return Err("give at least one of open, due or late_due".to_owned());
+    for (k, v) in keys {
+        edits.set_key(k, v)?;
+    }
+    if edits == PolicyEdits::default() {
+        return Err(format!(
+            "give at least one of open, due, late_due, {}",
+            KEYS.join(", ")
+        ));
     }
     Ok(edits)
 }
@@ -67,10 +83,11 @@ pub fn earlier(course: &Dates, mine: &Dates) -> bool {
 }
 
 /// A CSV's rows (`email`, edits, note) and `(line, why)` for those skipped.
-pub type Rows = (Vec<(String, DateEdits, String)>, Vec<(usize, String)>);
+pub type Rows = (Vec<(String, PolicyEdits, String)>, Vec<(usize, String)>);
 
-/// A students' own policy CSV: `email,open,due,late_due,note` with a header;
-/// empty cells leave that date to the course. Returns the rows and `(line, why)` skips.
+/// A students' own policy CSV: `email,open,due,late_due,note` and any of the
+/// limit columns (`attempts`, `time_limit`, …), with a header; empty cells
+/// leave that field to the course. Returns the rows and `(line, why)` skips.
 pub fn parse_csv(text: &str) -> Result<Rows, String> {
     let mut reader = csv::ReaderBuilder::new()
         .flexible(true)
@@ -81,9 +98,15 @@ pub fn parse_csv(text: &str) -> Result<Rows, String> {
         .map_err(|e| format!("unreadable CSV: {e}"))?
         .clone();
     let find = |name: &str| headers.iter().position(|h| h.eq_ignore_ascii_case(name));
-    let email = find("email")
-        .ok_or("expected an `email` column, with `open`, `due`, `late_due` and `note`")?;
+    let email = find("email").ok_or(
+        "expected an `email` column, with `open`, `due`, `late_due`, `note` or a limit \
+         (`attempts`, `time_limit`, …)",
+    )?;
     let (open, due, late, note) = (find("open"), find("due"), find("late_due"), find("note"));
+    let limits: Vec<(&str, usize)> = KEYS
+        .iter()
+        .filter_map(|&k| find(k).map(|c| (k, c)))
+        .collect();
     let (mut rows, mut skipped) = (Vec::new(), Vec::new());
     for (i, row) in reader.records().enumerate() {
         let line = i + 2;
@@ -96,7 +119,11 @@ pub fn parse_csv(text: &str) -> Result<Rows, String> {
         };
         let cell = |c: Option<usize>| c.and_then(|c| row.get(c)).filter(|s| !s.is_empty());
         let who = row.get(email).unwrap_or("").to_lowercase();
-        match edits_of(cell(open), cell(due), cell(late)) {
+        let keys: Vec<(String, String)> = limits
+            .iter()
+            .filter_map(|&(k, c)| cell(Some(c)).map(|v| (k.to_owned(), v.to_owned())))
+            .collect();
+        match edits_of(cell(open), cell(due), cell(late), &keys) {
             Ok(e) => rows.push((who, e, cell(note).unwrap_or("").to_owned())),
             Err(why) => skipped.push((line, why)),
         }
@@ -104,10 +131,22 @@ pub fn parse_csv(text: &str) -> Result<Rows, String> {
     Ok((rows, skipped))
 }
 
-fn view(d: &db::StudentPolicy, course: &Dates) -> Result<StudentPolicyView, ApiError> {
+/// What's wrong with `edits` as `user`'s own policy, if anything: the dates
+/// over the course's must be in order, and only a workspace assignment takes
+/// workspace settings.
+fn check(p: &Policy, edits: &PolicyEdits) -> Result<(), String> {
+    p.refuse_workspace(edits)?;
+    Dates::over(&p.dates(), &edits.dates)
+        .checked()
+        .map(|_| ())
+        .map_err(|e| format!("those dates don't work: {e}"))
+}
+
+fn view(d: &db::StudentPolicy, p: &Policy) -> Result<StudentPolicyView, ApiError> {
     let own: PolicyEdits =
         serde_json::from_str(&d.policy).map_err(|e| internal("reading a student's policy", e))?;
-    let edits = own.dates;
+    let course = p.dates();
+    let edits = &own.dates;
     Ok(StudentPolicyView {
         email: d.email.clone(),
         name: d.name.clone(),
@@ -117,17 +156,17 @@ fn view(d: &db::StudentPolicy, course: &Dates) -> Result<StudentPolicyView, ApiE
         note: d.note.clone(),
         set_by: d.set_by.clone(),
         set_at: d.set_at.clone(),
-        earlier: earlier(course, &Dates::over(course, &edits)),
+        earlier: earlier(&course, &Dates::over(&course, edits)),
+        limits: KEYS
+            .iter()
+            .filter_map(|&k| own.key(k).map(|v| (k.to_owned(), v)))
+            .collect(),
+        fit: p.fit_of(d.user_id, &d.email, &d.name),
     })
 }
 
-/// A student's own policy as stored: their date edits in the `dates` group.
-fn policy_json(dates: DateEdits) -> Result<String, ApiError> {
-    serde_json::to_string(&PolicyEdits {
-        dates,
-        ..Default::default()
-    })
-    .map_err(|e| internal("writing the policy", e))
+fn policy_json(edits: &PolicyEdits) -> Result<String, ApiError> {
+    serde_json::to_string(edits).map_err(|e| internal("writing the policy", e))
 }
 
 /// `GET …/policy/students` (staff): who has their own policy.
@@ -138,13 +177,13 @@ pub async fn list(
 ) -> Result<Response, ApiError> {
     let access = require(&state, &course, &current, Need::See).await?;
     let a = find(&state, &access.course.id, &slug).await?;
-    let course_dates = policy_of(&state, &a).await?.dates();
+    let p = policy_of(&state, &a).await?;
     let rows = db::of_assignment(&state.pool, a.id)
         .await
         .map_err(|e| internal("reading students' policies", e))?;
     let out = rows
         .iter()
-        .map(|d| view(d, &course_dates))
+        .map(|d| view(d, &p))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Json(out).into_response())
 }
@@ -173,21 +212,27 @@ pub async fn set(
     let email = valid_email(&email)?;
     let user = member_id(&state, &access.course.id, &email).await?;
     let bad = |e: String| refused(StatusCode::BAD_REQUEST, e);
+    let keys = key_texts(&body.keys).map_err(bad)?;
     let edits = edits_of(
         body.open.as_deref(),
         body.due.as_deref(),
         body.late_due.as_deref(),
+        &keys,
     )
     .map_err(bad)?;
-    let course_dates = policy_of(&state, &a).await?.dates();
-    Dates::over(&course_dates, &edits)
-        .checked()
-        .map_err(|e| bad(format!("those dates don't work: {e}")))?;
-    let json = policy_json(edits)?;
-    db::set(&state.pool, a.id, user, &json, &body.note, current.user.id)
-        .await
-        .map_err(|e| internal("saving the policy", e))?;
+    check(&policy_of(&state, &a).await?, &edits).map_err(bad)?;
+    db::set(
+        &state.pool,
+        a.id,
+        user,
+        &policy_json(&edits)?,
+        &body.note,
+        current.user.id,
+    )
+    .await
+    .map_err(|e| internal("saving the policy", e))?;
     tracing::info!(by = current.user.id, %course, assignment = %slug, user, "student policy set");
+    let p = policy_of(&state, &a).await?;
     let rows = db::of_assignment(&state.pool, a.id)
         .await
         .map_err(|e| internal("reading students' policies", e))?;
@@ -195,7 +240,7 @@ pub async fn set(
         .iter()
         .find(|d| d.user_id == user)
         .ok_or_else(|| internal("reading the policy", "gone"))?;
-    Ok(Json(view(row, &course_dates)?).into_response())
+    Ok(Json(view(row, &p)?).into_response())
 }
 
 /// `DELETE …/policy/students/{email}`: back to the course's policy.
@@ -222,7 +267,8 @@ pub struct ImportQuery {
 }
 
 /// `POST …/policy/students/import` (CSV body): set many students' own
-/// policies; with `dry_run`, only say what would happen.
+/// policies; with `dry_run`, only say what would happen. Either way, it says
+/// whose time limit wouldn't fit their window.
 pub async fn import(
     State(state): State<AppState>,
     current: CurrentUser,
@@ -235,20 +281,15 @@ pub async fn import(
     let text = std::str::from_utf8(&body)
         .map_err(|_| refused(StatusCode::BAD_REQUEST, "the file isn't UTF-8 text"))?;
     let (rows, bad) = parse_csv(text).map_err(|e| refused(StatusCode::UNPROCESSABLE_ENTITY, e))?;
-    let members: HashMap<String, i64> =
+    let members: HashMap<String, (i64, String)> =
         accounts::members(&state.pool, &access.course.id, None, false)
             .await
             .map_err(|e| internal("reading the members", e))?
             .into_iter()
-            .map(|m| (m.user.email.clone(), m.user.id))
+            .map(|m| (m.user.email.clone(), (m.user.id, m.user.name.clone())))
             .collect();
-    let course_dates = policy_of(&state, &a).await?.dates();
-    let had: std::collections::HashSet<i64> = db::of_assignment(&state.pool, a.id)
-        .await
-        .map_err(|e| internal("reading students' policies", e))?
-        .into_iter()
-        .map(|d| d.user_id)
-        .collect();
+    let mut p = policy_of(&state, &a).await?;
+    let had: std::collections::HashSet<i64> = p.students.keys().copied().collect();
     let mut out = PolicyImport {
         skipped: bad
             .into_iter()
@@ -259,14 +300,14 @@ pub async fn import(
     let mut todo = Vec::new();
     for (i, (email, edits, note)) in rows.into_iter().enumerate() {
         let line = i + 2;
-        let Some(&user) = members.get(&email) else {
+        let Some((user, name)) = members.get(&email).cloned() else {
             out.skipped.push(SkippedRow {
                 line,
                 why: format!("{email} isn't in {course}"),
             });
             continue;
         };
-        if let Err(e) = Dates::over(&course_dates, &edits).checked() {
+        if let Err(e) = check(&p, &edits) {
             out.skipped.push(SkippedRow {
                 line,
                 why: format!("{email}: {e}"),
@@ -278,15 +319,24 @@ pub async fn import(
         } else {
             out.set += 1;
         }
+        // What their policy would be, for the fit check.
+        p.students.insert(user, edits.clone());
+        out.fit.extend(p.fit_of(user, &email, &name));
         todo.push((user, edits, note));
     }
     out.skipped.sort_by_key(|s| s.line);
     if !q.dry_run {
         for (user, edits, note) in &todo {
-            let json = policy_json(*edits)?;
-            db::set(&state.pool, a.id, *user, &json, note, current.user.id)
-                .await
-                .map_err(|e| internal("saving the policy", e))?;
+            db::set(
+                &state.pool,
+                a.id,
+                *user,
+                &policy_json(edits)?,
+                note,
+                current.user.id,
+            )
+            .await
+            .map_err(|e| internal("saving the policy", e))?;
         }
         tracing::info!(by = current.user.id, %course, assignment = %slug, set = out.set, replaced = out.replaced, "student policies imported");
     }
@@ -311,10 +361,30 @@ mod tests {
         let (rows, skipped) = parse_csv(csv).unwrap();
         let emails: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
         assert_eq!(emails, ["a@ufl.edu", "d@ufl.edu"]);
-        assert_eq!(rows[1].1.due, Some(Deadline::None));
+        assert_eq!(rows[1].1.dates.due, Some(Deadline::None));
         assert_eq!(rows[0].2, "DRC");
         assert_eq!(skipped.iter().map(|s| s.0).collect::<Vec<_>>(), [3, 4]);
         assert!(parse_csv("name\nx\n").is_err(), "no email column");
+    }
+
+    #[test]
+    fn a_policy_csv_reads_the_limit_columns() {
+        let csv = "email,time_limit,attempts,warnings,note\n\
+                   a@ufl.edu,1.5x,,,DRC 1.5x\n\
+                   b@ufl.edu,,2,\"10m,2m\",\n\
+                   c@ufl.edu,soon,,,\n";
+        let (rows, skipped) = parse_csv(csv).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].1.key("time_limit").as_deref(), Some("1.5x"));
+        assert_eq!(
+            rows[0].1.key("attempts"),
+            None,
+            "an empty cell follows the course"
+        );
+        assert_eq!(rows[1].1.key("attempts").as_deref(), Some("2"));
+        assert_eq!(rows[1].1.key("warnings").as_deref(), Some("10m,2m"));
+        assert_eq!(skipped.len(), 1);
+        assert!(skipped[0].1.starts_with("time_limit:"), "{:?}", skipped[0]);
     }
 
     #[test]

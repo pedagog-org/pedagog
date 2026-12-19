@@ -239,6 +239,7 @@ mod tests {
             set_by: None,
             set_at: String::new(),
             earlier: false,
+            ..Default::default()
         };
         let plain = |v: &str| {
             if v == "none" {
