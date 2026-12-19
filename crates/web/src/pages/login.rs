@@ -156,6 +156,9 @@ pub fn Login() -> impl IntoView {
     }
 }
 
+/// How many of someone's courses a testing-mode label names.
+const SHOWN_COURSES: usize = 3;
+
 /// One person in testing mode's list: "Dana Reyes · dreyes@ufl.edu · admin ·
 /// cop3530-s27 instructor, cop3502-f26 grader".
 pub fn testing_label(u: &pedagog_core::api::DevUser) -> String {
@@ -168,13 +171,16 @@ pub fn testing_label(u: &pedagog_core::api::DevUser) -> String {
         parts.push(u.role.clone());
     }
     if !u.courses.is_empty() {
-        parts.push(
-            u.courses
-                .iter()
-                .map(|c| format!("{} {}", c.course, c.role))
-                .collect::<Vec<_>>()
-                .join(", "),
-        );
+        let mut shown: Vec<String> = u
+            .courses
+            .iter()
+            .take(SHOWN_COURSES)
+            .map(|c| format!("{} {}", c.course, c.role))
+            .collect();
+        if u.courses.len() > SHOWN_COURSES {
+            shown.push(format!("+ {} more", u.courses.len() - SHOWN_COURSES));
+        }
+        parts.push(shown.join(", "));
     }
     parts.join(" · ")
 }
@@ -306,6 +312,16 @@ mod tests {
             courses: vec![],
         };
         assert_eq!(testing_label(&unnamed), "x@ufl.edu · student");
+        let busy = DevUser {
+            courses: (1..=5)
+                .map(|i| course(&format!("c{i}"), "student"))
+                .collect(),
+            ..ada
+        };
+        assert_eq!(
+            testing_label(&busy),
+            "Ada Okafor · a.okafor@ufl.edu · c1 student, c2 student, c3 student, + 2 more"
+        );
     }
 
     #[test]
