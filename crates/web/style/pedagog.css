@@ -658,7 +658,7 @@ pre.out { max-height: 360px; overflow: auto; }
 /* groups of .kv lists whose columns line up, with headings between */
 .kv-groups { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 24px; }
 .kv-groups > * { grid-column: 1 / -1; margin: 0; }
-.kv-groups > h3 { margin: var(--s-5) 0 var(--s-2); }
+.kv-groups > h3 { margin: var(--s-4) 0 var(--s-2); }
 .kv-groups > .kv { grid-template-columns: subgrid; }
 /* a list of settings (the limits popups): click a line to change it */
 .lrows-h { margin: 0; font-size: 12px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; }
