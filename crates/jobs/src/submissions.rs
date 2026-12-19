@@ -769,6 +769,17 @@ pub(crate) async fn read_parts(mut multipart: Multipart) -> Result<Vec<Part>, Re
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_archive_query_reads_what_the_api_sends() {
+        let q = |uri: &str| {
+            axum::extract::Query::<ArchiveQuery>::try_from_uri(&uri.parse().unwrap())
+                .map(|q| q.0.results)
+        };
+        assert_eq!(q("http://jobs/a?results=true").ok(), Some(true), "staff");
+        assert_eq!(q("http://jobs/a").ok(), Some(false), "students");
+        assert!(q("http://jobs/a?results=1").is_err(), "not a bool");
+    }
+
     use super::*;
 
     use std::io::Write;

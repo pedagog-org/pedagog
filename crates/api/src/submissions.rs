@@ -452,7 +452,11 @@ pub async fn download(
 ) -> Result<Response, ApiError> {
     let (access, s, a) = visible(&state, &current, &course, id).await?;
     // Staff get the results file beside the files; students never do.
-    let results = if is_staff(&access) { "?results=1" } else { "" };
+    let results = if is_staff(&access) {
+        "?results=true"
+    } else {
+        ""
+    };
     let reply = state
         .jobs
         .get(format!(
@@ -806,7 +810,7 @@ mod tests {
         assert_eq!(got.status(), 200);
         assert_eq!(
             got.bytes().await.unwrap().as_ref(),
-            b"zip results=1",
+            b"zip results=true",
             "staff get the results file"
         );
         let bob = login(&url, &outbox, "bob@ufl.edu").await;
