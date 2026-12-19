@@ -1,5 +1,6 @@
 pub mod api;
 pub mod changes;
+pub mod clock;
 pub mod env;
 pub mod names;
 pub mod recipe;
