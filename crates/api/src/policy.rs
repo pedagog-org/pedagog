@@ -633,6 +633,34 @@ pub(crate) mod tests {
     }
 
     #[sqlx::test(migrations = "../store/migrations")]
+    async fn an_edit_equal_to_the_file_is_kept(pool: PgPool) -> sqlx::Result<()> {
+        exam(&pool).await?;
+        let (url, outbox) = serve(pool.clone()).await;
+        let policy = format!("{url}{EXAM}/policy");
+        let prof = login(&url, &outbox, "prof@ufl.edu").await;
+        let set = json(
+            put_json(
+                &policy,
+                serde_json::json!({"attempts": "2", "warnings": "15m,5m,1m"}),
+                &prof,
+            )
+            .await,
+        )
+        .await;
+        for key in ["attempts", "warnings"] {
+            assert_eq!(
+                (
+                    limit(&set, key)["from"].as_str(),
+                    limit(&set, key)["value"] == limit(&set, key)["file"]
+                ),
+                (Some("course"), true),
+                "{key}: the same value, still an edit (it stays if the file changes)"
+            );
+        }
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
     async fn limits_layer_over_the_files_and_misfits_are_named(pool: PgPool) -> sqlx::Result<()> {
         exam(&pool).await?;
         let (url, outbox) = serve(pool.clone()).await;
