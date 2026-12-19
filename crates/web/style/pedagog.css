@@ -522,6 +522,8 @@ svg.i-xs { width: 12px; height: 12px; vertical-align: -1px; }
 .icon-btn .dot { position: absolute; top: -3px; right: -3px; min-width: 15px; height: 15px; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-size: 10px; display: grid; place-items: center; padding: 0 3px; }
 .btn.mini { height: 26px; width: 26px; padding: 0; }
 .pop-wrap { position: relative; }
+/* Actions stay on the picker's line while they fit; when they wrap, they keep to the right. */
+.card-head .acts { margin-left: auto; }
 .pop-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 15; gap: 8px; padding: 10px 12px; min-width: 250px; }
 .pop-menu .check { display: flex; align-items: center; gap: 8px; }
 .sp-menu { min-width: 300px; padding: 6px; gap: 2px; }
@@ -623,7 +625,6 @@ pre.out { max-height: 360px; overflow: auto; }
 .chipbtn[disabled] { opacity: .45; cursor: not-allowed; }
 @media (max-width: 760px) {
   .info2 { grid-template-columns: minmax(0, 1fr); }
-  .card-head .acts { width: 100%; justify-content: flex-end; }
 }
 
 /* ---------- members ---------- */

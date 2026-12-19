@@ -613,7 +613,7 @@ fn Page(
                     </div>
                 }
             })}
-            {(page.run_output.is_some() || run.as_ref().is_some_and(|r| r.log_tail.is_some())).then(|| view! {
+            {run_details(page.run_output.as_deref(), run.as_ref().and_then(|r| r.log_tail.as_deref())).map(|(output, log)| view! {
                 <details class="card staff-card">
                     <summary class="card-head">
                         <span class="chev-r"><Icon name="chev" small=true/></span>
@@ -621,10 +621,10 @@ fn Page(
                         <span class="xs faint">"what the tests printed, and how the grading run went"</span>
                     </summary>
                     <div class="card-pad stack g-3">
-                        {page.run_output.clone().filter(|o| !o.is_empty()).map(|o| view! {
+                        {output.map(|o| view! {
                             <div class="stack g-1"><span class="small strong">"Test runner output"</span><pre class="code small out">{o}</pre></div>
                         })}
-                        {run.as_ref().and_then(|r| r.log_tail.clone()).map(|l| view! {
+                        {log.map(|l| view! {
                             <div class="stack g-1"><span class="small strong">"Grading log"</span><pre class="code small out">{l}</pre></div>
                         })}
                     </div>
@@ -632,6 +632,19 @@ fn Page(
             })}
             <History path=format!("{base}/results/{}/history", String::from(js_sys::encode_uri_component(&page.email)))/>
         </div>
+    }
+}
+
+/// What the Run details card shows: the test runner's output and the grading
+/// log, each only when it has something in it; none when both are empty.
+fn run_details(
+    output: Option<&str>,
+    log: Option<&str>,
+) -> Option<(Option<String>, Option<String>)> {
+    let some = |t: Option<&str>| t.filter(|t| !t.trim().is_empty()).map(str::to_owned);
+    match (some(output), some(log)) {
+        (None, None) => None,
+        both => Some(both),
     }
 }
 
@@ -672,48 +685,66 @@ fn OwnPolicy(base: String, email: String) -> impl IntoView {
 /// The History, read when it's opened.
 #[component]
 fn History(path: String) -> impl IntoView {
-    let open = RwSignal::new(false);
-    let node = NodeRef::<leptos::html::Details>::new();
-    view! {
-        <details class="card staff-card" node_ref=node on:toggle=move |_| open.set(node.get_untracked().is_some_and(|d| d.open()))>
-            <summary class="card-head">
-                <span class="chev-r"><Icon name="chev" small=true/></span>
-                <span class="strong iconline"><Icon name="history"/>"History"</span>
-                <span class="xs faint">"arrivals, counted-time changes, activations and regrades"</span>
-            </summary>
-            {move || open.get().then(|| view! { <HistoryList path=path.clone()/> })}
-        </details>
-    }
-}
-
-#[component]
-fn HistoryList(path: String) -> impl IntoView {
     let entries = use_cached(
         move || path.clone(),
         Kind::Revalidate,
         |path| async move { crate::api::get::<Vec<HistoryEntry>>(&path).await },
     );
-    view! {
-        <div class="card-pad">
-            {move || match entries.get() {
-                None => view! { <p class="small muted">"Loading…"</p> }.into_any(),
-                Some(Err(p)) => view! { <Failed problem=p/> }.into_any(),
-                Some(Ok(list)) if list.is_empty() => view! { <p class="small muted">"Nothing yet."</p> }.into_any(),
-                Some(Ok(list)) => view! {
-                    <ul class="hist-list">
-                        {list.iter().map(|h| view! {
-                            <li><span class="faint small">{crate::time::moment(&h.at).map_or(h.at.clone(), |m| m.text)}</span>" "<span class="small">{history_line(h)}</span></li>
-                        }).collect_view()}
-                    </ul>
-                }.into_any(),
-            }}
-        </div>
+    // Shown only when there's something in it (or it couldn't be read).
+    move || {
+        match entries.get() {
+        None => None,
+        Some(Ok(list)) if list.is_empty() => None,
+        Some(Err(p)) => Some(history_card(view! { <Failed problem=p/> }.into_any())),
+        Some(Ok(list)) => Some(history_card(
+            view! {
+                <ul class="hist-list">
+                    {list.iter().map(|h| view! {
+                        <li><span class="faint small">{crate::time::moment(&h.at).map_or(h.at.clone(), |m| m.text)}</span>" "<span class="small">{history_line(h)}</span></li>
+                    }).collect_view()}
+                </ul>
+            }
+            .into_any(),
+        )),
     }
+    }
+}
+
+fn history_card(body: AnyView) -> AnyView {
+    view! {
+        <details class="card staff-card">
+            <summary class="card-head">
+                <span class="chev-r"><Icon name="chev" small=true/></span>
+                <span class="strong iconline"><Icon name="history"/>"History"</span>
+                <span class="xs faint">"arrivals, counted-time changes, activations and regrades"</span>
+            </summary>
+            <div class="card-pad">{body}</div>
+        </details>
+    }
+    .into_any()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_details_show_only_what_has_something_in_it() {
+        assert_eq!(run_details(None, None), None);
+        assert_eq!(
+            run_details(Some(""), Some("  \n")),
+            None,
+            "blank is nothing"
+        );
+        assert_eq!(
+            run_details(Some("collected 12 items"), Some("")),
+            Some((Some("collected 12 items".into()), None))
+        );
+        assert_eq!(
+            run_details(None, Some("pod exited 0")),
+            Some((None, Some("pod exited 0".into())))
+        );
+    }
 
     fn entry(kind: &str, actor: Option<&str>, details: serde_json::Value) -> HistoryEntry {
         HistoryEntry {
