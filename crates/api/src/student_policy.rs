@@ -123,7 +123,11 @@ fn view(d: &db::StudentPolicy, course: &Dates) -> Result<StudentPolicyView, ApiE
 
 /// A student's own policy as stored: their date edits in the `dates` group.
 fn policy_json(dates: DateEdits) -> Result<String, ApiError> {
-    serde_json::to_string(&PolicyEdits { dates }).map_err(|e| internal("writing the policy", e))
+    serde_json::to_string(&PolicyEdits {
+        dates,
+        ..Default::default()
+    })
+    .map_err(|e| internal("writing the policy", e))
 }
 
 /// `GET …/policy/students` (staff): who has their own policy.

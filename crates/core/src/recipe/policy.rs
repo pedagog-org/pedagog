@@ -1,12 +1,18 @@
-//! The `policy:` block: when submissions are accepted (`dates`).
-//! Everything is optional; the file's values are defaults that a course can
-//! edit field by field. What students see of their results is the tests'
-//! own (`@visibility`); `results:` here is retired.
+//! The `policy:` block: when submissions are accepted (`dates`), how many
+//! attempts a student gets and which counts, and, for workspace assignments,
+//! the `workspace:` group (the time limit and the rest). Everything is
+//! optional; the file's values are defaults that a course can edit field by
+//! field, and a student's own policy edits the course's. What students see of
+//! their results is the tests' own (`@visibility`); `results:` here is retired.
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use super::limits::{
+    Counting, Length, Limit, NewAttempt, Resources, TimeLimitEdit, ViewFiles, Warnings,
+};
+use super::platform::PlatformKind;
 use crate::results::Visibility;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -14,6 +20,15 @@ use crate::results::Visibility;
 pub struct AssignmentPolicy {
     #[serde(default)]
     pub dates: Dates,
+    /// How many attempts a student gets (default unlimited).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempts: Option<Limit>,
+    /// Which attempt counts (default latest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count_attempt: Option<Counting>,
+    /// Workspace assignments only (refused on others at upload).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspacePolicy>,
     /// Retired (visibility lives in the tests): read, and ignored, in builds
     /// stored before; refused in uploads (see [`AssignmentPolicy::problems`]).
     #[serde(default, skip_serializing)]
@@ -21,18 +36,92 @@ pub struct AssignmentPolicy {
 }
 
 impl AssignmentPolicy {
-    /// What an upload's `policy:` block may no longer say.
-    pub fn problems(&self) -> Vec<String> {
+    /// What an upload's `policy:` block may not say, for an assignment on
+    /// `platform`.
+    pub fn problems(&self, platform: &PlatformKind) -> Vec<String> {
+        let mut out = Vec::new();
         if self.results.is_some() {
-            vec![
+            out.push(
                 "policy.results: visibility lives in the tests now (@visibility on each \
                  test); remove policy.results and upload again"
                     .to_owned(),
-            ]
-        } else {
-            Vec::new()
+            );
+        }
+        if self.workspace.is_some() && *platform != PlatformKind::Workspace {
+            out.push(format!(
+                "policy.workspace: only workspace assignments have workspace settings, and \
+                 this one's platform is {}; remove policy.workspace, or make it \
+                 environment.platform.kind: workspace",
+                platform.as_str()
+            ));
+        }
+        out
+    }
+
+    /// The file's value of a policy key (see [`KEYS`]), as text.
+    pub fn key(&self, key: &str) -> Option<String> {
+        let w = self.workspace.as_ref();
+        match key {
+            "attempts" => self.attempts.map(|v| v.to_string()),
+            "count_attempt" => self.count_attempt.map(|v| v.to_string()),
+            "time_limit" => w?.time_limit.map(|v| v.to_string()),
+            "pausable" => w?.pausable.map(|v| v.to_string()),
+            "new_attempt" => w?.new_attempt.map(|v| v.to_string()),
+            "attempt_submissions" => w?.attempt_submissions.map(|v| v.to_string()),
+            "count_attempt_submission" => w?.count_attempt_submission.map(|v| v.to_string()),
+            "warnings" => w?.warnings.as_ref().map(ToString::to_string),
+            "view_files" => w?.view_files.map(|v| v.to_string()),
+            _ => None,
         }
     }
+}
+
+/// The `workspace:` group: settings only a workspace assignment has. Each is
+/// optional; [`Rules`] has the defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspacePolicy {
+    /// How long an attempt lasts from when its workspace is first ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_limit: Option<Length>,
+    /// Whether Pause stops the workspace and the clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pausable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_attempt: Option<NewAttempt>,
+    /// How many submissions an attempt takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_submissions: Option<Limit>,
+    /// Which submission of an attempt counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count_attempt_submission: Option<Counting>,
+    /// When warnings come before the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warnings: Option<Warnings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_files: Option<ViewFiles>,
+    /// The file's alone: courses and students don't edit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<Resources>,
+}
+
+/// The policy keys besides the dates and resources, as the api, the CSV and
+/// `hammer` name them. Those from `time_limit` on are the workspace group's.
+pub const KEYS: [&str; 9] = [
+    "attempts",
+    "count_attempt",
+    "time_limit",
+    "pausable",
+    "new_attempt",
+    "attempt_submissions",
+    "count_attempt_submission",
+    "warnings",
+    "view_files",
+];
+
+/// Whether `key` belongs to the workspace group.
+pub fn workspace_key(key: &str) -> bool {
+    KEYS[2..].contains(&key)
 }
 
 /// A retired block, whatever it held.
@@ -83,12 +172,237 @@ impl DateEdits {
 }
 
 /// Edits to an assignment's policy, group by group (the course's over the
-/// file's, a student's own over the course's), as stored: `{"dates": {...}}`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+/// file's, a student's own over the course's), as stored:
+/// `{"dates": {...}, "attempts": 2, "workspace": {...}}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyEdits {
     #[serde(default)]
     pub dates: DateEdits,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempts: Option<Limit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count_attempt: Option<Counting>,
+    #[serde(default, skip_serializing_if = "WorkspaceEdits::is_empty")]
+    pub workspace: WorkspaceEdits,
+}
+
+/// Edits of the workspace group. A time limit may be `none` (no limit), and a
+/// student's own may be a multiplier of the course's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceEdits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_limit: Option<TimeLimitEdit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pausable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_attempt: Option<NewAttempt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_submissions: Option<Limit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count_attempt_submission: Option<Counting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warnings: Option<Warnings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_files: Option<ViewFiles>,
+}
+
+impl WorkspaceEdits {
+    pub fn is_empty(&self) -> bool {
+        *self == WorkspaceEdits::default()
+    }
+}
+
+fn parsed<T: std::str::FromStr<Err = String>>(key: &str, text: &str) -> Result<T, String> {
+    text.parse().map_err(|e| format!("{key}: {e}"))
+}
+
+impl PolicyEdits {
+    /// Whether any of the workspace group is edited.
+    pub fn has_workspace(&self) -> bool {
+        !self.workspace.is_empty()
+    }
+
+    /// An edit of a policy key (see [`KEYS`]), as text.
+    pub fn key(&self, key: &str) -> Option<String> {
+        let w = &self.workspace;
+        match key {
+            "attempts" => self.attempts.map(|v| v.to_string()),
+            "count_attempt" => self.count_attempt.map(|v| v.to_string()),
+            "time_limit" => w.time_limit.map(|v| v.to_string()),
+            "pausable" => w.pausable.map(|v| v.to_string()),
+            "new_attempt" => w.new_attempt.map(|v| v.to_string()),
+            "attempt_submissions" => w.attempt_submissions.map(|v| v.to_string()),
+            "count_attempt_submission" => w.count_attempt_submission.map(|v| v.to_string()),
+            "warnings" => w.warnings.as_ref().map(ToString::to_string),
+            "view_files" => w.view_files.map(|v| v.to_string()),
+            _ => None,
+        }
+    }
+
+    /// Edit a policy key from its text (`2`, `unlimited`, `90m`, `1.5x`,
+    /// `true`, `15m,5m,1m`, …).
+    pub fn set_key(&mut self, key: &str, text: &str) -> Result<(), String> {
+        let w = &mut self.workspace;
+        match key {
+            "attempts" => self.attempts = Some(parsed(key, text)?),
+            "count_attempt" => self.count_attempt = Some(parsed(key, text)?),
+            "time_limit" => w.time_limit = Some(parsed(key, text)?),
+            "pausable" => {
+                w.pausable = Some(match text.trim() {
+                    "true" | "yes" => true,
+                    "false" | "no" => false,
+                    _ => return Err(format!("pausable: {text:?} isn't true or false")),
+                })
+            }
+            "new_attempt" => w.new_attempt = Some(parsed(key, text)?),
+            "attempt_submissions" => w.attempt_submissions = Some(parsed(key, text)?),
+            "count_attempt_submission" => w.count_attempt_submission = Some(parsed(key, text)?),
+            "warnings" => w.warnings = Some(parsed(key, text)?),
+            "view_files" => w.view_files = Some(parsed(key, text)?),
+            _ => return Err(format!("{key:?} isn't a policy setting")),
+        }
+        Ok(())
+    }
+
+    /// Drop the edit of a policy key; false if there's no such key.
+    pub fn clear_key(&mut self, key: &str) -> bool {
+        let w = &mut self.workspace;
+        match key {
+            "attempts" => self.attempts = None,
+            "count_attempt" => self.count_attempt = None,
+            "time_limit" => w.time_limit = None,
+            "pausable" => w.pausable = None,
+            "new_attempt" => w.new_attempt = None,
+            "attempt_submissions" => w.attempt_submissions = None,
+            "count_attempt_submission" => w.count_attempt_submission = None,
+            "warnings" => w.warnings = None,
+            "view_files" => w.view_files = None,
+            _ => return false,
+        }
+        true
+    }
+
+    /// What a course's edits may not say: its time limit is a length (or
+    /// `none`), not a multiplier.
+    pub fn course_problem(&self) -> Option<String> {
+        matches!(self.workspace.time_limit, Some(TimeLimitEdit::Times(_))).then(|| {
+            "time_limit: a multiplier is for a student's own time limit; give the course a \
+             length, e.g. 90m"
+                .to_owned()
+        })
+    }
+}
+
+/// The limits in effect for a student (or the course): the student's own,
+/// then the course's, then the file's, then the defaults.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rules {
+    pub attempts: Limit,
+    pub count_attempt: Counting,
+    /// `None`: untimed.
+    pub time_limit: Option<Length>,
+    pub pausable: bool,
+    pub new_attempt: NewAttempt,
+    pub attempt_submissions: Limit,
+    pub count_attempt_submission: Counting,
+    pub warnings: Warnings,
+    pub view_files: ViewFiles,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Rules {
+            attempts: Limit::Unlimited,
+            count_attempt: Counting::Latest,
+            time_limit: None,
+            pausable: false,
+            new_attempt: NewAttempt::Fresh,
+            attempt_submissions: Limit::Unlimited,
+            count_attempt_submission: Counting::Latest,
+            warnings: Warnings::default(),
+            view_files: ViewFiles::Visible,
+        }
+    }
+}
+
+impl Rules {
+    /// The rules in effect: `own` over `course` over `file`. A multiplier
+    /// multiplies the course's limit, so it follows the course's changes.
+    pub fn of(file: &AssignmentPolicy, course: &PolicyEdits, own: Option<&PolicyEdits>) -> Rules {
+        let d = Rules::default();
+        let fw = file.workspace.clone().unwrap_or_default();
+        let (cw, ow) = (&course.workspace, own.map(|o| &o.workspace));
+        let course_limit = match cw.time_limit {
+            Some(e) => e.over(fw.time_limit),
+            None => fw.time_limit,
+        };
+        Rules {
+            attempts: own
+                .and_then(|o| o.attempts)
+                .or(course.attempts)
+                .or(file.attempts)
+                .unwrap_or(d.attempts),
+            count_attempt: own
+                .and_then(|o| o.count_attempt)
+                .or(course.count_attempt)
+                .or(file.count_attempt)
+                .unwrap_or(d.count_attempt),
+            time_limit: match ow.and_then(|w| w.time_limit) {
+                Some(e) => e.over(course_limit),
+                None => course_limit,
+            },
+            pausable: ow
+                .and_then(|w| w.pausable)
+                .or(cw.pausable)
+                .or(fw.pausable)
+                .unwrap_or(d.pausable),
+            new_attempt: ow
+                .and_then(|w| w.new_attempt)
+                .or(cw.new_attempt)
+                .or(fw.new_attempt)
+                .unwrap_or(d.new_attempt),
+            attempt_submissions: ow
+                .and_then(|w| w.attempt_submissions)
+                .or(cw.attempt_submissions)
+                .or(fw.attempt_submissions)
+                .unwrap_or(d.attempt_submissions),
+            count_attempt_submission: ow
+                .and_then(|w| w.count_attempt_submission)
+                .or(cw.count_attempt_submission)
+                .or(fw.count_attempt_submission)
+                .unwrap_or(d.count_attempt_submission),
+            warnings: ow
+                .and_then(|w| w.warnings.clone())
+                .or_else(|| cw.warnings.clone())
+                .or(fw.warnings)
+                .unwrap_or(d.warnings),
+            view_files: ow
+                .and_then(|w| w.view_files)
+                .or(cw.view_files)
+                .or(fw.view_files)
+                .unwrap_or(d.view_files),
+        }
+    }
+
+    /// A key's value in effect, as text (`none` for no time limit).
+    pub fn key(&self, key: &str) -> String {
+        match key {
+            "attempts" => self.attempts.to_string(),
+            "count_attempt" => self.count_attempt.to_string(),
+            "time_limit" => self
+                .time_limit
+                .map_or_else(|| "none".to_owned(), |l| l.to_string()),
+            "pausable" => self.pausable.to_string(),
+            "new_attempt" => self.new_attempt.to_string(),
+            "attempt_submissions" => self.attempt_submissions.to_string(),
+            "count_attempt_submission" => self.count_attempt_submission.to_string(),
+            "warnings" => self.warnings.to_string(),
+            "view_files" => self.view_files.to_string(),
+            _ => String::new(),
+        }
+    }
 }
 
 /// An edit of a deadline: a time, or `none` (no deadline, whatever is below).
@@ -669,6 +983,7 @@ mod tests {
                 due: Some(Deadline::None),
                 ..Default::default()
             },
+            ..Default::default()
         };
         let json = serde_json::to_string(&edits).unwrap();
         assert_eq!(json, r#"{"dates":{"due":"none"}}"#);
@@ -685,6 +1000,126 @@ mod tests {
     }
 
     #[test]
+    fn edits_of_the_other_keys_are_stored_beside_the_dates() {
+        let mut e = PolicyEdits::default();
+        e.set_key("attempts", "2").unwrap();
+        e.set_key("time_limit", "1.5x").unwrap();
+        e.set_key("warnings", "5m,1m").unwrap();
+        e.set_key("pausable", "true").unwrap();
+        let json = serde_json::to_string(&e).unwrap();
+        assert_eq!(
+            json,
+            r#"{"dates":{},"attempts":2,"workspace":{"time_limit":"1.5x","pausable":true,"warnings":["5m","1m"]}}"#
+        );
+        assert_eq!(serde_json::from_str::<PolicyEdits>(&json).unwrap(), e);
+        assert_eq!(e.key("time_limit").as_deref(), Some("1.5x"));
+        assert!(e.has_workspace());
+        assert!(e.course_problem().unwrap().contains("multiplier"));
+        assert!(
+            e.set_key("attempts", "0")
+                .unwrap_err()
+                .starts_with("attempts:")
+        );
+        assert!(e.set_key("pausable", "maybe").is_err());
+        assert!(
+            e.set_key("duration", "90m")
+                .unwrap_err()
+                .contains("isn't a policy setting")
+        );
+        for k in KEYS {
+            assert!(e.clear_key(k), "{k}");
+        }
+        assert_eq!(e, PolicyEdits::default());
+        assert!(
+            serde_json::from_str::<PolicyEdits>(r#"{"workspace":{"resources":{"cpu":2}}}"#)
+                .is_err(),
+            "resources are the file's alone"
+        );
+    }
+
+    const LIMITS: &str = "attempts: 3\ncount_attempt: highest\nworkspace:\n  time_limit: 75m\n  pausable: false\n  new_attempt: continue\n  attempt_submissions: unlimited\n  count_attempt_submission: highest\n  warnings: [15m, 5m, 1m]\n  view_files: hidden\n  resources: { cpu: 2, memory: 2Gi }\n";
+
+    #[test]
+    fn the_limits_and_the_workspace_group_parse() {
+        let p = policy(LIMITS).unwrap();
+        assert_eq!(p.attempts, Some(Limit::Max(3)));
+        assert_eq!(p.count_attempt, Some(Counting::Highest));
+        let w = p.workspace.clone().unwrap();
+        assert_eq!(w.time_limit, Some(Length::minutes(75)));
+        assert_eq!(w.view_files, Some(ViewFiles::Hidden));
+        assert_eq!(w.resources.unwrap().to_string(), "cpu 2, memory 2Gi");
+        assert_eq!(p.key("time_limit").as_deref(), Some("75m"));
+        assert_eq!(p.key("pausable").as_deref(), Some("false"));
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<AssignmentPolicy>(&json).unwrap(), p);
+        assert_eq!(
+            serde_json::to_string(&policy("dates: { open: always }\n").unwrap()).unwrap(),
+            r#"{"dates":{"open":"always"}}"#,
+            "unset keys aren't stored"
+        );
+    }
+
+    #[test]
+    fn unknown_keys_are_refused_in_each_group() {
+        let err = policy("duration: 90m\n").unwrap_err();
+        assert!(err.contains("unknown field `duration`"), "{err}");
+        let err = policy("workspace:\n  time_limt: 90m\n").unwrap_err();
+        assert!(err.contains("unknown field `time_limt`"), "{err}");
+        let err = policy("workspace:\n  time_limit: 90\n").unwrap_err();
+        assert!(err.contains("90m for 90 minutes"), "{err}");
+        assert!(policy("workspace:\n  view_files: never\n").is_err());
+    }
+
+    #[test]
+    fn a_workspace_group_needs_a_workspace_assignment() {
+        let p = policy(LIMITS).unwrap();
+        assert!(p.problems(&PlatformKind::Workspace).is_empty());
+        let refused = p.problems(&PlatformKind::Upload);
+        assert_eq!(refused.len(), 1);
+        assert!(refused[0].starts_with("policy.workspace:"), "{refused:?}");
+        assert!(refused[0].contains("platform is upload"), "{refused:?}");
+        let general = policy("attempts: 2\ncount_attempt: highest\n").unwrap();
+        assert!(
+            general.problems(&PlatformKind::Upload).is_empty(),
+            "attempts are for every assignment"
+        );
+    }
+
+    #[test]
+    fn rules_take_the_students_then_the_courses_then_the_files() {
+        let file = policy(LIMITS).unwrap();
+        let defaults = Rules::of(&AssignmentPolicy::default(), &PolicyEdits::default(), None);
+        assert_eq!(defaults, Rules::default());
+        assert_eq!(defaults.key("time_limit"), "none");
+        assert_eq!(defaults.key("warnings"), "15m,5m,1m");
+        assert_eq!(defaults.key("attempts"), "unlimited");
+
+        let mut course = PolicyEdits::default();
+        course.set_key("attempts", "2").unwrap();
+        course.set_key("time_limit", "60m").unwrap();
+        let mut own = PolicyEdits::default();
+        own.set_key("attempts", "4").unwrap();
+        own.set_key("view_files", "visible").unwrap();
+
+        let r = Rules::of(&file, &course, None);
+        assert_eq!(r.attempts, Limit::Max(2), "the course's over the file's");
+        assert_eq!(r.time_limit, Some(Length::minutes(60)));
+        assert_eq!(r.count_attempt, Counting::Highest, "the file's");
+        assert_eq!(r.view_files, ViewFiles::Hidden);
+        let mine = Rules::of(&file, &course, Some(&own));
+        assert_eq!(mine.attempts, Limit::Max(4), "their own over the course's");
+        assert_eq!(mine.view_files, ViewFiles::Visible);
+        assert_eq!(mine.time_limit, Some(Length::minutes(60)), "the course's");
+
+        course.set_key("time_limit", "none").unwrap();
+        assert_eq!(
+            Rules::of(&file, &course, None).time_limit,
+            None,
+            "the course took the file's limit away"
+        );
+    }
+
+    #[test]
     fn a_results_block_is_read_but_refused() {
         let old = policy("results:\n  visibility: { error: hidden }\n").unwrap();
         assert_eq!(
@@ -692,11 +1127,11 @@ mod tests {
             Some(Retired),
             "builds stored before still read"
         );
-        assert!(old.problems()[0].contains("visibility lives in the tests"));
+        assert!(old.problems(&PlatformKind::Upload)[0].contains("visibility lives in the tests"));
         assert!(
             policy("dates: { open: always }\n")
                 .unwrap()
-                .problems()
+                .problems(&PlatformKind::Upload)
                 .is_empty()
         );
         let stored = serde_json::to_string(&old).unwrap();
