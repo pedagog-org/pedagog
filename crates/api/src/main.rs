@@ -9,6 +9,7 @@ mod auth;
 mod client_errors;
 mod config;
 mod courses;
+mod dev;
 mod error;
 mod events;
 mod exports;
@@ -83,6 +84,12 @@ async fn serve() -> anyhow::Result<()> {
         smtp = %config.smtp.host, port = config.smtp.port, tls = ?config.smtp.tls,
         login = config.smtp.login.is_some(), "starting pedagog-api"
     );
+    if config.dev_sign_in {
+        tracing::warn!(
+            "TESTING MODE ({}): anyone can sign in as anyone, with no code. Never set it where real people sign in.",
+            config::DEV_SIGN_IN
+        );
+    }
     let state = AppState {
         pool,
         config: Arc::new(config),

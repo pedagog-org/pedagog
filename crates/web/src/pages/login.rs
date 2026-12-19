@@ -151,7 +151,110 @@ pub fn Login() -> impl IntoView {
                 }}
             </div>
             <p class="xs faint" style="text-align: center; max-width: 420px">"Your instructor adds you to courses. If you can’t log in, ask them to check the email they used."</p>
+            <Testing/>
         </main>
+    }
+}
+
+/// How many of someone's courses a testing-mode label names.
+const SHOWN_COURSES: usize = 3;
+
+/// One person in testing mode's list: "Dana Reyes · dreyes@ufl.edu · admin ·
+/// cop3530-s27 instructor, cop3502-f26 grader".
+pub fn testing_label(u: &pedagog_core::api::DevUser) -> String {
+    let mut parts = Vec::new();
+    if !u.name.is_empty() {
+        parts.push(u.name.clone());
+    }
+    parts.push(u.email.clone());
+    if u.role != "student" || u.courses.is_empty() {
+        parts.push(u.role.clone());
+    }
+    if !u.courses.is_empty() {
+        let mut shown: Vec<String> = u
+            .courses
+            .iter()
+            .take(SHOWN_COURSES)
+            .map(|c| format!("{} {}", c.course, c.role))
+            .collect();
+        if u.courses.len() > SHOWN_COURSES {
+            shown.push(format!("+ {} more", u.courses.len() - SHOWN_COURSES));
+        }
+        parts.push(shown.join(", "));
+    }
+    parts.join(" · ")
+}
+
+/// Testing mode (the api's `PEDAGOG_DEV_SIGN_IN`): sign in as anyone from a
+/// list, no code. Shown only when the api offers it.
+#[component]
+fn Testing() -> impl IntoView {
+    let session = use_session();
+    let navigate = use_navigate();
+    let query = use_query_map();
+    let users = LocalResource::new(|| async {
+        crate::api::get::<pedagog_core::api::DevUsers>("/dev/users")
+            .await
+            .ok()
+    });
+    let picked = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+    let sign_in = move || {
+        let email = picked.get_untracked();
+        if email.is_empty() {
+            return;
+        }
+        busy.set(true);
+        error.set(None);
+        let navigate = navigate.clone();
+        let next = safe_next(query.with_untracked(|q| q.get("next")).as_deref());
+        leptos::task::spawn_local(async move {
+            let body = serde_json::json!({ "email": email });
+            match crate::api::post::<serde_json::Value>("/dev/sign-in", &body).await {
+                Ok(_) => {
+                    session.reload();
+                    navigate(&next, Default::default());
+                }
+                Err(Problem { message, .. }) => error.set(Some(message)),
+            }
+            busy.set(false);
+        });
+    };
+    move || {
+        let list = users.get().flatten()?;
+        if picked.get_untracked().is_empty()
+            && let Some(first) = list.users.first()
+        {
+            picked.set(first.email.clone());
+        }
+        let options = list
+            .users
+            .iter()
+            .map(|u| view! { <option value=u.email.clone()>{testing_label(u)}</option> })
+            .collect_view();
+        let sign_in = sign_in.clone();
+        Some(view! {
+            <div class="card auth-card testing" role="region" aria-label="Testing mode">
+                <div class="stack g-1">
+                    <span class="badge b-warn" style="width: fit-content">"Testing mode"</span>
+                    <p class="small muted">"Sign in as anyone, with no code. Never use testing mode where real people sign in."</p>
+                </div>
+                <form class="stack g-3" on:submit=move |e| { e.prevent_default(); sign_in(); }>
+                    <div class="field">
+                        <label class="label" for="testing-user">{format!("Sign in as ({} people)", list.users.len())}</label>
+                        <select class="input" id="testing-user" prop:value=move || picked.get()
+                            on:change=move |e| picked.set(event_target_value(&e))>{options}</select>
+                    </div>
+                    <Show when=move || error.get().is_some()>
+                        <span class="field-error" role="alert"><span aria-hidden="true">"✕"</span>{move || error.get().unwrap_or_default()}</span>
+                    </Show>
+                    <button class="btn btn-block" type="submit" disabled=move || busy.get()>
+                        {move || if busy.get() { "Signing in…" } else { "Sign in" }}
+                    </button>
+                </form>
+            </div>
+        })
     }
 }
 
@@ -170,6 +273,56 @@ fn Resend(wait: RwSignal<u32>, send: impl Fn() + Copy + Send + Sync + 'static) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn testing_labels_name_the_person_and_their_roles() {
+        use pedagog_core::api::{DevCourseRole, DevUser};
+        let course = |c: &str, r: &str| DevCourseRole {
+            course: c.into(),
+            role: r.into(),
+        };
+        let dana = DevUser {
+            email: "dreyes@ufl.edu".into(),
+            name: "Dana Reyes".into(),
+            role: "admin".into(),
+            courses: vec![
+                course("cop3530-s27", "instructor"),
+                course("cop3502-f26", "grader"),
+            ],
+        };
+        assert_eq!(
+            testing_label(&dana),
+            "Dana Reyes · dreyes@ufl.edu · admin · cop3530-s27 instructor, cop3502-f26 grader"
+        );
+        let ada = DevUser {
+            email: "a.okafor@ufl.edu".into(),
+            name: "Ada Okafor".into(),
+            role: "student".into(),
+            courses: vec![course("cop3530-s27", "student")],
+        };
+        assert_eq!(
+            testing_label(&ada),
+            "Ada Okafor · a.okafor@ufl.edu · cop3530-s27 student",
+            "a student's global role adds nothing"
+        );
+        let unnamed = DevUser {
+            email: "x@ufl.edu".into(),
+            name: String::new(),
+            role: "student".into(),
+            courses: vec![],
+        };
+        assert_eq!(testing_label(&unnamed), "x@ufl.edu · student");
+        let busy = DevUser {
+            courses: (1..=5)
+                .map(|i| course(&format!("c{i}"), "student"))
+                .collect(),
+            ..ada
+        };
+        assert_eq!(
+            testing_label(&busy),
+            "Ada Okafor · a.okafor@ufl.edu · c1 student, c2 student, c3 student, + 2 more"
+        );
+    }
 
     #[test]
     fn countdowns_read_as_minutes_and_seconds() {

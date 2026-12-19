@@ -1,5 +1,5 @@
 # kind: mail goes to Mailpit; the api is reached through a port-forward
-# (`just kind-api`), over plain HTTP.
+# (`just kind-api`), over plain HTTP; testing mode signs in as anyone.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -21,3 +21,5 @@ spec:
               value: "1025"
             - name: PEDAGOG_MAIL_FROM_ADDRESS
               value: pedagog@kind.local
+            - name: PEDAGOG_DEV_SIGN_IN
+              value: "1"
