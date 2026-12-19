@@ -88,7 +88,11 @@ fn keys_of(a: &StaffAssignment) -> Keys {
         name: a.name.to_lowercase(),
         window: window_rank(a.window),
         due: m.due.as_ref().map(|d| d.ms),
-        late_due: m.late_due.as_ref().map(|d| d.ms),
+        late_due: m
+            .late_due
+            .as_ref()
+            .map(|d| d.ms)
+            .or(m.late_always.then_some(f64::INFINITY)),
         current: a.current_build,
         latest: a.latest_build.as_ref().map(|b| b.id),
         submitted: a.counts.submitted,
@@ -177,7 +181,7 @@ fn Row(course: String, a: StaffAssignment) -> impl IntoView {
             </td>
             <td><Badge words=window/></td>
             <td class="nowrap small">{date(m.due.clone())}</td>
-            <td class="nowrap small">{date(m.late_due.clone())}</td>
+            <td class="nowrap small">{if m.late_always { view! { <span>"always"</span> }.into_any() } else { date(m.late_due.clone()) }}</td>
             <td class="nowrap">{match a.current_build {
                 Some(id) => view! { <span class="badge b-accent"><span class="gl" aria-hidden="true">"★"</span>{format!("build {id}")}</span> }.into_any(),
                 None => view! { <span class="faint">"none yet"</span> }.into_any(),

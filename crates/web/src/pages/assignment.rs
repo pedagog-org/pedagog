@@ -214,7 +214,11 @@ fn Header(page: StudentAssignmentPage) -> impl IntoView {
                 {a.dates.late_due.clone().map(|l| view! {
                     <div class="stack">
                         <dt class="eyebrow">"Late until"</dt>
-                        <dd style="margin: 0"><When rfc3339=l/>" "<span class="faint">"· then submissions are refused"</span></dd>
+                        {if l == "always" {
+                            view! { <dd style="margin: 0">"Any time: late work is always accepted"</dd> }.into_any()
+                        } else {
+                            view! { <dd style="margin: 0"><When rfc3339=l/>" "<span class="faint">"· then submissions are refused"</span></dd> }.into_any()
+                        }}
                     </div>
                 })}
                 {(a.dates.due.is_none() && a.window == Window::Open).then(|| view! {

@@ -32,6 +32,7 @@ pub fn moments(d: &DatesView) -> Moments {
         open: at(&d.open),
         due: at(&d.due),
         late_due: at(&d.late_due),
+        late_always: d.late_due.as_deref() == Some("always"),
     }
 }
 

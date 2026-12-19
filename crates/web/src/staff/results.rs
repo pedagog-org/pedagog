@@ -148,6 +148,7 @@ pub fn Results() -> impl IntoView {
                     "Results "
                     <span class="count">{move || live.with(|l| l.as_ref().map(|p| p.submitted.to_string()).unwrap_or_default())}</span>
                 </A>
+                <A href=move || format!("{}/policies", base()) attr:class="tab">"Policies"</A>
             </nav>
             {move || match (shape.get(), failed.get()) {
                 (None, Some(p)) => view! {
@@ -652,7 +653,12 @@ pub fn badges(r: &ResultRow, cat: Category, flat: bool) -> AnyView {
         Category::NotSubmitted if flat => Some(view! { <span class="badge b-outline"><Icon name="inbox" small=true/>"Not submitted"</span> }.into_any()),
         _ => None,
     };
-    view! { {late}{outdated}{status} }.into_any()
+    let own = r.own_policy.then(|| view! {
+        <span class="badge b-outline" data-tip="They have their own policy (the Policies tab); lateness follows it.">
+            <Icon name="clock" small=true/>"own policy"
+        </span>
+    });
+    view! { {late}{own}{outdated}{status} }.into_any()
 }
 
 #[cfg(test)]

@@ -11,6 +11,8 @@ pub mod members;
 mod members_popups;
 pub mod overview;
 mod peek;
+pub mod policies;
+mod policies_popups;
 pub mod results;
 mod results_popups;
 pub mod student;
