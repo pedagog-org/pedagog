@@ -492,6 +492,7 @@ The api is the public entry point: people log in with a code sent to their email
    | `PEDAGOG_JOBS_URL` | `http://pedagog-jobs.pedagog-builds.svc:8080` | Where uploads and submissions go |
    | `PEDAGOG_MAX_UPLOAD_BYTES` | 50 MiB | The largest assignment archive passed on (match `jobs`') |
    | `PEDAGOG_WEB_DIR` | `/usr/share/pedagog/web` (in the image) | The web UI's files, served outside `/api`; unset: the api alone |
+   | `PEDAGOG_DEV_SIGN_IN` | unset (kind: `1`) | Testing mode: the login page signs in as anyone, no code. Never set it where real people sign in |
 
 4. **The first admin:**
 

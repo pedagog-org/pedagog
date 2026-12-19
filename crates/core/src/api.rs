@@ -7,6 +7,31 @@ use serde::{Deserialize, Serialize};
 use crate::changes::Notify;
 use crate::view::Stage;
 
+/// Testing mode (`PEDAGOG_DEV_SIGN_IN`): everyone the login page can sign
+/// in as, admins first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DevUsers {
+    pub users: Vec<DevUser>,
+}
+
+/// One person testing mode can sign in as.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DevUser {
+    pub email: String,
+    pub name: String,
+    /// Their global role: `admin`, `staff` or `student`.
+    pub role: String,
+    /// Their roles in courses they belong to.
+    pub courses: Vec<DevCourseRole>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DevCourseRole {
+    pub course: String,
+    /// `instructor`, `grader` or `student`.
+    pub role: String,
+}
+
 /// A person, as listings show them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserView {

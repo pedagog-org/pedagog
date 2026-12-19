@@ -39,7 +39,14 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
 
 fn api(state: AppState) -> Router {
     let max_upload = state.config.max_upload_bytes;
-    Router::new()
+    let testing = if state.config.dev_sign_in {
+        Router::new()
+            .route("/dev/users", get(crate::dev::users))
+            .route("/dev/sign-in", post(crate::dev::sign_in))
+    } else {
+        Router::new()
+    };
+    testing
         .route("/healthz", get(|| async { "ok" }))
         .route("/auth/start", post(start))
         .route("/auth/finish", post(finish))
@@ -249,23 +256,29 @@ async fn finish(
     let me = crate::users::view(&user);
     Ok(match kind {
         SessionKind::Cli => Json(serde_json::json!({ "token": token, "user": me })).into_response(),
-        SessionKind::Web => {
-            let secure = if state.config.cookie_secure {
-                "; Secure"
-            } else {
-                ""
-            };
-            let max_age = state.config.limits.web_session.as_secs();
-            let cookie = format!(
-                "{COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}{secure}"
-            );
-            (
-                AppendHeaders([(SET_COOKIE, cookie)]),
-                Json(serde_json::json!({ "user": me })),
-            )
-                .into_response()
-        }
+        SessionKind::Web => web_login(&state, &token, &me),
     })
+}
+
+/// A web login's reply: the session cookie and who they are.
+pub(crate) fn web_login(
+    state: &AppState,
+    token: &str,
+    me: &pedagog_core::api::UserView,
+) -> Response {
+    let secure = if state.config.cookie_secure {
+        "; Secure"
+    } else {
+        ""
+    };
+    let max_age = state.config.limits.web_session.as_secs();
+    let cookie =
+        format!("{COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}{secure}");
+    (
+        AppendHeaders([(SET_COOKIE, cookie)]),
+        Json(serde_json::json!({ "user": me })),
+    )
+        .into_response()
 }
 
 async fn logout(State(state): State<AppState>, current: CurrentUser) -> Result<Response, ApiError> {

@@ -19,6 +19,7 @@ pub const JOBS_URL: &str = "PEDAGOG_JOBS_URL";
 pub const MAX_UPLOAD_BYTES: &str = "PEDAGOG_MAX_UPLOAD_BYTES";
 pub const MAIL_PER_SECOND: &str = "PEDAGOG_MAIL_PER_SECOND";
 pub const WEB_DIR: &str = "PEDAGOG_WEB_DIR";
+pub const DEV_SIGN_IN: &str = "PEDAGOG_DEV_SIGN_IN";
 
 const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
 const DEFAULT_JOBS_URL: &str = "http://pedagog-jobs.pedagog-builds.svc:8080";
@@ -45,6 +46,9 @@ pub struct Config {
     pub mail_per_second: u32,
     /// The web UI's built files, served outside `/api`; none: the api alone.
     pub web_dir: Option<std::path::PathBuf>,
+    /// Testing mode: anyone can sign in as anyone, with no code. For local
+    /// development and demos only.
+    pub dev_sign_in: bool,
 }
 
 /// How mail leaves: a relay that may or may not want a login, with or
@@ -166,6 +170,7 @@ impl Config {
                 None => 5,
             },
             web_dir: var(WEB_DIR).filter(|d| !d.is_empty()).map(Into::into),
+            dev_sign_in: matches!(var(DEV_SIGN_IN).as_deref(), Some("1" | "true")),
         })
     }
 }
@@ -188,6 +193,15 @@ mod tests {
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect();
         Config::from_vars(|k| vars.get(k).cloned())
+    }
+
+    #[test]
+    fn testing_mode_is_off_unless_asked_for() {
+        assert!(!config(&[]).unwrap().dev_sign_in);
+        assert!(!config(&[(DEV_SIGN_IN, "0")]).unwrap().dev_sign_in);
+        assert!(!config(&[(DEV_SIGN_IN, "yes")]).unwrap().dev_sign_in);
+        assert!(config(&[(DEV_SIGN_IN, "1")]).unwrap().dev_sign_in);
+        assert!(config(&[(DEV_SIGN_IN, "true")]).unwrap().dev_sign_in);
     }
 
     #[test]

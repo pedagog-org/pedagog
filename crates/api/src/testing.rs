@@ -136,9 +136,22 @@ pub async fn serve(pool: PgPool) -> (String, Arc<Mutex<Vec<Mail>>>) {
 
 /// [`serve`], plus what the stand-in jobs was asked.
 pub async fn serve_full(pool: PgPool) -> (String, Arc<Mutex<Vec<Mail>>>, JobsSeen) {
+    serve_configured(pool, |_| {}).await
+}
+
+/// [`serve`] in testing mode (`PEDAGOG_DEV_SIGN_IN`).
+pub async fn serve_dev(pool: PgPool) -> String {
+    serve_configured(pool, |c| c.dev_sign_in = true).await.0
+}
+
+async fn serve_configured(
+    pool: PgPool,
+    tweak: impl FnOnce(&mut Config),
+) -> (String, Arc<Mutex<Vec<Mail>>>, JobsSeen) {
     let (jobs_url, seen) = stub_jobs().await;
     let (mailer, outbox) = Mailer::memory();
-    let config = config(jobs_url);
+    let mut config = config(jobs_url);
+    tweak(&mut config);
     // Its own pool on the test's database: sqlx draws every test's pool from
     // one shared set of 20 connections, and a connection the server still
     // holds when a test ends isn't handed back, which starved later tests.
@@ -280,6 +293,7 @@ fn config(jobs_url: String) -> Config {
         max_upload_bytes: 1 << 20,
         mail_per_second: 1000,
         web_dir: None,
+        dev_sign_in: false,
     }
 }
 
