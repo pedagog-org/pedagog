@@ -592,7 +592,7 @@ fn Page(
             {failure.map(|(why, err, problems)| view! {
                 <div class="alert alert-fail"><span class="ic" aria-hidden="true">"✕"</span><div class="body">
                     <span class="strong">{format!("Couldn’t be graded: {why}")}</span>
-                    {err.map(|e| view! { <span class="small mono">{e}</span> })}
+                    {err.map(|e| view! { <pre class="code small err-box">{e}</pre> })}
                     {problems.into_iter().map(|p| view! { <span class="small">{p}</span> }).collect_view()}
                 </div></div>
             })}

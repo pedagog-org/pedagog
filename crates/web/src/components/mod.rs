@@ -1,5 +1,6 @@
 //! Pieces the pages share, each drawn with pedagog.css's classes.
 
+pub mod dropzone;
 pub mod icons;
 pub mod results;
 pub mod steps;

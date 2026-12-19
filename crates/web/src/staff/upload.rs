@@ -7,6 +7,7 @@ use leptos_router::components::A;
 use leptos_router::hooks::use_params_map;
 use pedagog_core::api::{BuildPage, Uploaded};
 
+use crate::components::dropzone::{Dropzone, Takes};
 use crate::components::steps::Progress;
 use crate::components::{Failed, When};
 use crate::describe::size;
@@ -72,32 +73,19 @@ pub fn Upload() -> impl IntoView {
     let course = Signal::derive(move || params.with(|p| p.get("course").unwrap_or_default()));
     let existing = Signal::derive(move || params.with(|p| p.get("assignment")));
     let files = RwSignal::new_local(Vec::<Picked>::new());
-    let over = RwSignal::new(false);
     let regrade = RwSignal::new(existing.get_untracked().is_some());
     let tell = RwSignal::new(Tell::Changed);
     let take_dates = RwSignal::new(false);
     let sending = RwSignal::new(None::<f64>);
     let refused = RwSignal::new(None::<String>);
     let uploaded = RwSignal::new(None::<Uploaded>);
-    let file_input = NodeRef::<leptos::html::Input>::new();
-    let folder_input = NodeRef::<leptos::html::Input>::new();
-    Effect::new(move || {
-        if let Some(i) = folder_input.get() {
-            let _ = i.set_attribute("webkitdirectory", "");
-        }
-    });
     let pick = move |more: Vec<Picked>| {
         refused.set(None);
         if !more.is_empty() {
             files.set(more);
         }
     };
-    let on_pick = move |input: NodeRef<leptos::html::Input>| {
-        if let Some(i) = input.get_untracked() {
-            pick(crate::upload::from_input(&i));
-            i.set_value("");
-        }
-    };
+    let on_files = Callback::new(pick);
     let summary = Memo::new(move |_| {
         let list: Vec<(String, u64)> =
             files.with(|f| f.iter().map(|p| (p.path.clone(), p.size)).collect());
@@ -156,21 +144,10 @@ pub fn Upload() -> impl IntoView {
                                 <h2 class="h2" id="up-src">"Assignment"</h2>
                                 {move || match summary.get() {
                                     None => view! {
-                                        <div class=move || if over.get() { "drop is-over" } else { "drop" } style="padding: 22px"
-                                            on:dragover=move |e: web_sys::DragEvent| { e.prevent_default(); over.set(true); }
-                                            on:dragleave=move |_| over.set(false)
-                                            on:drop=move |e: web_sys::DragEvent| {
-                                                e.prevent_default();
-                                                over.set(false);
-                                                leptos::task::spawn_local(async move { pick(crate::upload::from_drop(&e).await); });
-                                            }>
-                                            <span class="strong">"Drop the assignment folder or an archive"</span>
-                                            <span class="small muted">"The folder with "<span class="mono">"assignment.yml"</span>", or a .tar.gz / .zip of it"</span>
-                                            <div class="row g-2" style="justify-content: center">
-                                                <button class="btn btn-sm" type="button" on:click=move |_| { if let Some(i) = folder_input.get() { i.click(); } }>"Choose folder"</button>
-                                                <button class="btn btn-sm" type="button" on:click=move |_| { if let Some(i) = file_input.get() { i.click(); } }>"Choose archive"</button>
-                                            </div>
-                                        </div>
+                                        <Dropzone title="Drop the assignment folder or an archive"
+                                            hint="The folder with assignment.yml, or a .tar.gz / .zip of it"
+                                            takes=Takes::FilesOrFolder accept=".zip,.tgz,.tar.gz,.gz" files_label="Choose archive"
+                                            on_files=on_files/>
                                     }
                                     .into_any(),
                                     Some((said, ok)) => view! {
@@ -184,8 +161,6 @@ pub fn Upload() -> impl IntoView {
                                     }
                                     .into_any(),
                                 }}
-                                <input type="file" accept=".zip,.tgz,.tar.gz,.gz" class="sr-only" tabindex="-1" aria-hidden="true" node_ref=file_input on:change=move |_| on_pick(file_input)/>
-                                <input type="file" multiple class="sr-only" tabindex="-1" aria-hidden="true" node_ref=folder_input on:change=move |_| on_pick(folder_input)/>
                             </section>
                             <section class="card card-pad stack g-4" aria-labelledby="up-opt">
                                 <h2 class="h2" id="up-opt">"Options"</h2>

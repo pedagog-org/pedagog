@@ -2,6 +2,7 @@
 //! "Send anyway" and when it counts), changing a counted time, and making an
 //! outdated submission count (it's regraded first; whom to tell).
 
+use crate::components::dropzone::{Dropzone, Takes};
 use leptos::prelude::*;
 use pedagog_core::api::{Activated, Retimed, StaffStudentPage, SubmissionRow, SubmitReply};
 
@@ -147,13 +148,10 @@ fn submit_for(
             .unwrap_or(0.0)
             .total_cmp(&crate::time::millis(b).unwrap_or(0.0))
     });
-    let input = NodeRef::<leptos::html::Input>::new();
-    let on_pick = move |_| {
-        if let Some(i) = input.get_untracked() {
-            files.set(crate::upload::from_input(&i));
-            anyway.set(false);
-        }
-    };
+    let on_files = Callback::new(move |picked: Vec<Picked>| {
+        files.set(picked);
+        anyway.set(false);
+    });
     let can = move || {
         files.with(|f| !f.is_empty())
             && (checked.get().ok() || anyway.get())
@@ -221,12 +219,19 @@ fn submit_for(
     let due_for_now = due;
     let body = view! {
         <div class="stack g-2">
-            <label class="label" for="sf-files">"Files"</label>
-            <input id="sf-files" class="input" type="file" multiple node_ref=input on:change=on_pick/>
+            <span class="label">"Files"</span>
+            {move || if files.with(Vec::is_empty) {
+                view! {
+                    <Dropzone title="Drop their files or folder here" hint="or one .zip / .tar.gz archive"
+                        takes=Takes::FilesOrFolder compact=true on_files=on_files/>
+                }.into_any()
+            } else {
+                view! {
+                    <ul class="filelist">{files.with(|f| f.iter().map(|p| view! { <li><span class="fn">{p.path.clone()}</span><span class="xs faint">{size(p.size)}</span></li> }).collect_view())}</ul>
+                    <button class="btn-link small" type="button" style="align-self: flex-start" on:click=move |_| { files.set(Vec::new()); anyway.set(false); }>"Choose other files"</button>
+                }.into_any()
+            }}
             {rules_line.map(|r| view! { <span class="xs faint">{r}</span> })}
-            {move || files.with(|f| (!f.is_empty()).then(|| view! {
-                <ul class="filelist">{f.iter().map(|p| view! { <li><span class="fn">{p.path.clone()}</span><span class="xs faint">{size(p.size)}</span></li> }).collect_view()}</ul>
-            }))}
             {move || {
                 let c = checked.get();
                 (files.with(|f| !f.is_empty()) && !c.ok()).then(|| {
