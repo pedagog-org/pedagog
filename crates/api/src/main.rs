@@ -2,7 +2,8 @@
 //! submissions and results, filtered by who's asking.
 //!
 //! `pedagog-api` serves; `pedagog-api add-admin <email>` makes someone an
-//! admin (how the first admin gets in).
+//! admin (how the first admin gets in); `pedagog-api migrate-down <version>`
+//! reverts the migrations above `<version>` (rolling an upgrade back).
 
 mod assignments;
 mod auth;
@@ -58,15 +59,53 @@ fn main() -> anyhow::Result<()> {
             };
             runtime.block_on(add_admin(email))
         }
-        Some(other) => anyhow::bail!("unknown command {other:?} (expected none, or add-admin)"),
+        Some("migrate-down") => {
+            let to = down_to(&args[2..])?;
+            runtime.block_on(migrate_down(to))
+        }
+        Some(other) => {
+            anyhow::bail!("unknown command {other:?} (expected none, add-admin or migrate-down)")
+        }
         None => runtime.block_on(serve()),
     }
 }
 
+fn database_url() -> anyhow::Result<String> {
+    std::env::var(config::DATABASE_URL)
+        .map_err(|_| anyhow::anyhow!("{} must be set", config::DATABASE_URL))
+}
+
+/// `migrate-down`'s version: one whole number, 0 or more.
+fn down_to(args: &[String]) -> anyhow::Result<i64> {
+    let usage = format!(
+        "usage: pedagog-api migrate-down <version> (reverts every migration above it; \
+         0 reverts all; this build's latest is {})",
+        db::latest_migration()
+    );
+    let [version] = args else {
+        anyhow::bail!("{usage}");
+    };
+    match version.parse::<i64>() {
+        Ok(v) if v >= 0 => Ok(v),
+        _ => anyhow::bail!("{version:?} isn't a migration version; {usage}"),
+    }
+}
+
+/// Revert migrations without running any first: api and jobs must be stopped.
+async fn migrate_down(to: i64) -> anyhow::Result<()> {
+    let pool = db::connect(&database_url()?).await?;
+    let reverted = db::migrate_down(&pool, to).await?;
+    if reverted.is_empty() {
+        println!("nothing above {to} to revert");
+    } else {
+        let list: Vec<String> = reverted.iter().map(i64::to_string).collect();
+        println!("reverted {}; the database is at {to}", list.join(", "));
+    }
+    Ok(())
+}
+
 async fn add_admin(email: &str) -> anyhow::Result<()> {
-    let url = std::env::var(config::DATABASE_URL)
-        .map_err(|_| anyhow::anyhow!("{} must be set", config::DATABASE_URL))?;
-    let pool = db::connect(&url).await?;
+    let pool = db::connect(&database_url()?).await?;
     db::run_migrations(&pool).await?;
     match db::accounts::set_role(&pool, email, pedagog_store::GlobalRole::Admin).await? {
         db::accounts::RoleSet::Set { user, .. } => println!("{} is an admin", user.email),
@@ -131,5 +170,37 @@ async fn cleanup(state: AppState) {
             Err(e) => tracing::warn!(error = %e, "removing expired sessions failed"),
         }
         tokio::time::sleep(CLEANUP_EVERY).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn migrate_down_takes_one_version() {
+        assert_eq!(down_to(&args(&["26"])).unwrap(), 26);
+        assert_eq!(down_to(&args(&["0"])).unwrap(), 0);
+        for bad in [
+            &[][..],
+            &["26", "25"],
+            &["-1"],
+            &["latest"],
+            &["0026_runtime_params"],
+        ] {
+            let why = down_to(&args(bad)).unwrap_err().to_string();
+            assert!(
+                why.contains("usage: pedagog-api migrate-down <version>"),
+                "{bad:?}: {why}"
+            );
+            assert!(
+                why.contains(&format!("latest is {}", db::latest_migration())),
+                "{why}"
+            );
+        }
     }
 }
