@@ -31,9 +31,9 @@ use pedagog_core::recipe::render::{SESSION_ARG, SESSION_STAGE};
 use crate::KubeClient;
 
 const KANIKO_IMAGE: &str = "gcr.io/kaniko-project/executor:v1.24.0";
-const KANIKO_CONTAINER: &str = "kaniko";
+pub(crate) const KANIKO_CONTAINER: &str = "kaniko";
 /// The init container that builds a workspace's session image.
-const SESSION_CONTAINER: &str = "kaniko-session";
+pub(crate) const SESSION_CONTAINER: &str = "kaniko-session";
 const RECIPES_PATH: &str = "/pedagog/recipes";
 /// Where the OS layer's init step installs `vend` from.
 const VEND_PATH: &str = "/pedagog/recipes/lib/vend";
@@ -500,7 +500,7 @@ impl Builder {
     }
 }
 
-fn has_container(pod: &k8s_openapi::api::core::v1::Pod, name: &str) -> bool {
+pub(crate) fn has_container(pod: &k8s_openapi::api::core::v1::Pod, name: &str) -> bool {
     pod.spec.as_ref().is_some_and(|s| {
         s.init_containers
             .iter()
