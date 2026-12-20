@@ -860,16 +860,18 @@ pub async fn stop_for_later(
 }
 
 /// Continue an attempt stopped for later: the student may start it again,
-/// with `grant`. False unless it's stopped for later.
+/// with `grant` (`None`: its clock as it was, for an untimed one). False
+/// unless it's stopped for later.
 pub async fn resume(
     pool: &PgPool,
     attempt: i64,
-    grant: Grant,
+    grant: Option<Grant>,
     change: Change<'_>,
 ) -> sqlx::Result<bool> {
     let (ms, until) = match grant {
-        Grant::Ms(ms) => (Some(ms), None),
-        Grant::Until(at) => (None, Some(at as f64)),
+        Some(Grant::Ms(ms)) => (Some(ms), None),
+        Some(Grant::Until(at)) => (None, Some(at as f64)),
+        None => (None, None),
     };
     let mut tx = pool.begin().await?;
     let done = sqlx::query!(
@@ -1287,9 +1289,9 @@ pub(crate) mod tests {
             "the student waits for staff"
         );
 
-        assert!(resume(&pool, attempt, Grant::Ms(600_000), by("{}")).await?);
+        assert!(resume(&pool, attempt, Some(Grant::Ms(600_000)), by("{}")).await?);
         assert!(
-            !resume(&pool, attempt, Grant::Ms(1), by("{}")).await?,
+            !resume(&pool, attempt, Some(Grant::Ms(1)), by("{}")).await?,
             "only stopped ones"
         );
         let resumed = session(&pool, restarted).await?.unwrap().attempt;
@@ -1453,7 +1455,13 @@ pub(crate) mod tests {
             Some((1_000 + 3_900_000, EndedBy::Limit))
         );
         stop_for_later(&pool, c.attempt.id, None, None, Change::default()).await?;
-        resume(&pool, c.attempt.id, Grant::Ms(60_000), Change::default()).await?;
+        resume(
+            &pool,
+            c.attempt.id,
+            Some(Grant::Ms(60_000)),
+            Change::default(),
+        )
+        .await?;
         let c = session(&pool, s).await?.unwrap();
         assert_eq!(
             c.ending(1_000).unwrap(),
