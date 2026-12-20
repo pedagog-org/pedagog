@@ -54,8 +54,8 @@ pub enum Command {
     Use(UseArgs),
     /// Your submissions to an assignment (or a student's, for staff).
     Submissions(SubmissionsArgs),
-    /// An assignment's policy in this course (its dates): the file's, with the
-    /// course's edits, and students' own.
+    /// An assignment's policy in this course (its dates and limits): the
+    /// file's, with the course's edits, and students' own.
     #[command(subcommand)]
     Policy(PolicyCmd),
     /// (Retired: what students see is set in the tests.)
@@ -482,18 +482,118 @@ pub enum AssignmentsCmd {
     },
 }
 
+/// The limits `hammer policy set` takes, each as the api's text.
+#[derive(clap::Args, Debug, Default)]
+pub struct LimitArgs {
+    /// How many attempts: a number or `unlimited`.
+    #[arg(long, value_name = "N|unlimited")]
+    pub attempts: Option<String>,
+    /// Which attempt counts.
+    #[arg(long, value_name = "latest|highest")]
+    pub which_attempt_counts: Option<String>,
+    /// Workspace: how long an attempt lasts (90m, 1h30m; `none` for no
+    /// limit); with --for, also a multiplier of the course's (1.5x).
+    #[arg(long, value_name = "LENGTH|FACTORx|none")]
+    pub time_limit: Option<String>,
+    /// Workspace: whether students may pause (stopping the clock).
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
+    pub pausable: Option<String>,
+    /// Workspace: what a new attempt starts from.
+    #[arg(long, value_name = "fresh|continue")]
+    pub new_attempt: Option<String>,
+    /// Workspace: how many submissions an attempt takes.
+    #[arg(long, value_name = "N|unlimited")]
+    pub submissions_per_attempt: Option<String>,
+    /// Workspace: which submission of an attempt counts.
+    #[arg(long, value_name = "latest|highest")]
+    pub which_submission_counts: Option<String>,
+    /// Workspace: when warnings come before the end (15m,5m,1m; `none`).
+    #[arg(long, value_name = "LENGTHS")]
+    pub warnings: Option<String>,
+    /// Workspace: when students see their own files.
+    #[arg(
+        long,
+        value_name = "visible|after_attempt|after_end|after_publish|hidden"
+    )]
+    pub view_files: Option<String>,
+}
+
+impl LimitArgs {
+    /// Each limit given, by the api's key.
+    pub fn given(&self) -> Vec<(&'static str, &str)> {
+        [
+            ("attempts", &self.attempts),
+            ("which_attempt_counts", &self.which_attempt_counts),
+            ("time_limit", &self.time_limit),
+            ("pausable", &self.pausable),
+            ("new_attempt", &self.new_attempt),
+            ("submissions_per_attempt", &self.submissions_per_attempt),
+            ("which_submission_counts", &self.which_submission_counts),
+            ("warnings", &self.warnings),
+            ("view_files", &self.view_files),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| v.as_deref().map(|v| (k, v)))
+        .collect()
+    }
+}
+
+/// The limits `hammer policy clear` drops.
+#[derive(clap::Args, Debug, Default)]
+pub struct LimitFlags {
+    #[arg(long)]
+    pub attempts: bool,
+    #[arg(long)]
+    pub which_attempt_counts: bool,
+    #[arg(long)]
+    pub time_limit: bool,
+    #[arg(long)]
+    pub pausable: bool,
+    #[arg(long)]
+    pub new_attempt: bool,
+    #[arg(long)]
+    pub submissions_per_attempt: bool,
+    #[arg(long)]
+    pub which_submission_counts: bool,
+    #[arg(long)]
+    pub warnings: bool,
+    #[arg(long)]
+    pub view_files: bool,
+}
+
+impl LimitFlags {
+    /// The api's keys of the limits named.
+    pub fn named(&self) -> Vec<&'static str> {
+        [
+            ("attempts", self.attempts),
+            ("which_attempt_counts", self.which_attempt_counts),
+            ("time_limit", self.time_limit),
+            ("pausable", self.pausable),
+            ("new_attempt", self.new_attempt),
+            ("submissions_per_attempt", self.submissions_per_attempt),
+            ("which_submission_counts", self.which_submission_counts),
+            ("warnings", self.warnings),
+            ("view_files", self.view_files),
+        ]
+        .into_iter()
+        .filter_map(|(k, on)| on.then_some(k))
+        .collect()
+    }
+}
+
 #[derive(clap::Subcommand)]
 pub enum PolicyCmd {
-    /// The dates in effect and where each comes from (anyone in the course).
+    /// The dates and limits in effect and where each comes from (anyone in
+    /// the course); staff also see whose time limit won't fit their window.
     Show {
         assignment: String,
         #[arg(short = 'c', long)]
         course: Option<String>,
     },
-    /// Edit the course's dates (RFC 3339 with an offset, e.g.
-    /// 2026-09-08T23:59:00-04:00; `none` takes a deadline away); other fields
-    /// keep their values. With --for, set one student's own policy instead
-    /// (replacing any they had).
+    /// Edit the course's policy: dates (RFC 3339 with an offset, e.g.
+    /// 2026-09-08T23:59:00-04:00; `none` takes a deadline away) and limits;
+    /// other fields keep their values. With --for, set one student's own
+    /// policy instead (replacing any they had).
     Set {
         assignment: String,
         #[arg(short = 'c', long)]
@@ -514,6 +614,8 @@ pub enum PolicyCmd {
         /// forever, `none` none at all.
         #[arg(long, value_name = "TIME")]
         late_due: Option<String>,
+        #[command(flatten)]
+        limits: Box<LimitArgs>,
     },
     /// Drop the course's edits (all, or the fields given): the file's apply
     /// again. With --for, a student's own policy goes (the course's applies).
@@ -522,7 +624,11 @@ pub enum PolicyCmd {
         #[arg(short = 'c', long)]
         course: Option<String>,
         /// A student's email: drop their own policy.
-        #[arg(long = "for", value_name = "EMAIL", conflicts_with_all = ["open", "due", "late_due"])]
+        #[arg(long = "for", value_name = "EMAIL", conflicts_with_all = [
+            "open", "due", "late_due", "attempts", "which_attempt_counts", "time_limit", "pausable",
+            "new_attempt", "submissions_per_attempt", "which_submission_counts", "warnings",
+            "view_files",
+        ])]
         for_: Option<String>,
         #[arg(long)]
         open: bool,
@@ -530,6 +636,8 @@ pub enum PolicyCmd {
         due: bool,
         #[arg(long)]
         late_due: bool,
+        #[command(flatten)]
+        limits: LimitFlags,
     },
     /// The students with their own policy (staff).
     Students {
@@ -538,7 +646,8 @@ pub enum PolicyCmd {
         course: Option<String>,
     },
     /// Set students' own policies from a CSV: `email,open,due,late_due,note`
-    /// with a header; empty cells follow the course's.
+    /// and any limit columns (`attempts`, `time_limit`, …) with a header;
+    /// empty cells follow the course's.
     Import {
         assignment: String,
         file: PathBuf,

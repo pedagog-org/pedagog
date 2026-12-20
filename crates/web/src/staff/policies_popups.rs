@@ -1,18 +1,25 @@
-//! The Policies tab's popups: changing the assignment's dates (or resetting
-//! them to the file's), a student's own policy, importing students' own
-//! policies from a CSV, and removing one.
+//! The Policies tab's popups: changing the assignment's dates or limits (or
+//! resetting them to the file's), a student's own policy, importing students'
+//! own policies from a CSV, and removing one.
 
 use leptos::prelude::*;
 use pedagog_core::api::{DateField, Member, PolicyImport, PolicyShown, StudentPolicyView};
+use pedagog_core::recipe::policy::{KEYS, workspace_key};
 
 use super::policies::{said, said_late};
+use super::policies_fit::{
+    Layers, edits, extensions, own_note, own_warning, wide_note, wide_warnings,
+};
+use super::policies_limits::LimitRow;
 use crate::components::icons::Icon;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Which {
     Course,
+    /// The assignment's limits: attempts, counting and the workspace group.
+    Limits,
     /// Add (`None`) or edit a student's own policy.
-    Student(Option<StudentPolicyView>),
+    Student(Option<Box<StudentPolicyView>>),
     Import,
     /// Remove this student's own policy.
     Remove(String),
@@ -81,46 +88,98 @@ const OPENS: &[(&str, &str)] = &[("always", "Always")];
 const DUE: &[(&str, &str)] = &[("none", "No deadline")];
 const LATE: &[(&str, &str)] = &[("none", "Never"), ("always", "Always")];
 
-/// One date's row: a choice of what's below, a time, or the special value.
+/// A date as its line shows it: "Always", "Dec 22 · 11:59 PM".
+fn capital(v: String) -> String {
+    let mut c = v.chars();
+    c.next()
+        .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+}
+
+/// One date's line in a `.lrows` list, like a limit's: its value, marked
+/// when edited; clicking it opens the choices: what's below, a time, or the
+/// special values.
 #[component]
 fn PickRow(
     label: &'static str,
+    icon: &'static str,
     pick: RwSignal<Pick>,
-    below: String,
-    /// The date below, which a new time starts from.
-    start: Option<String>,
+    /// The date below, as stored (`None`: not set).
+    below: Option<String>,
+    /// Whose date is below: "The file’s", "The assignment’s".
+    whose: &'static str,
+    say: fn(&str) -> String,
     /// The special words it offers and their labels (`none` → "Never").
     specials: &'static [(&'static str, &'static str)],
+    /// The line whose choices are open; one at a time.
+    open: RwSignal<Option<&'static str>>,
 ) -> impl IntoView {
-    let start = StoredValue::new(start);
+    let below = StoredValue::new(below);
+    let below_said =
+        move || below.with_value(|b| b.as_deref().map_or_else(|| "not set".to_owned(), say));
     let kind = move || match pick.get() {
         Pick::Below => "below".to_owned(),
         Pick::At(_) => "at".to_owned(),
         Pick::Special(w) => w,
     };
+    let now = move || match pick.get() {
+        Pick::Below => below_said(),
+        Pick::At(v) => from_input(&v).map_or(v, |iso| say(&iso)),
+        Pick::Special(w) => say(&w),
+    };
+    let edited = move || pick.with(|p| !matches!(p, Pick::Below));
+    let is_open = move || open.get() == Some(label);
+    let choose = move |k: &str| {
+        pick.set(match k {
+            "at" => Pick::At(match pick.get_untracked() {
+                Pick::At(v) => v,
+                _ => below.with_value(|b| {
+                    start_at(b.as_deref(), crate::time::to_input, || {
+                        to_input(&crate::time::iso_now())
+                    })
+                }),
+            }),
+            "below" => Pick::Below,
+            w => Pick::Special(w.to_owned()),
+        });
+    };
+    let time = move || match pick.get() {
+        Pick::At(v) => Some(view! {
+            <input class="input sel" type="datetime-local" aria-label=format!("{label}: time") prop:value=v
+                on:input=move |e| pick.set(Pick::At(event_target_value(&e)))/>
+        }),
+        _ => None,
+    };
+    let radio = move |k: &'static str, text: String| {
+        view! {
+            <label class="lrow-pick">
+                <input type="radio" name=format!("date-{label}") prop:checked=move || kind() == k on:change=move |_| choose(k)/>
+                <span>{text}</span>
+                {move || (k == "at" && kind() == "at").then(time)}
+            </label>
+        }
+    };
     view! {
-        <div class="stack g-1">
-            <span class="small">{label}</span>
-            <div class="row g-2">
-                <select class="input sel" aria-label=label prop:value=kind
-                    on:change=move |e| pick.set(match event_target_value(&e).as_str() {
-                        "at" => Pick::At(match pick.get_untracked() { Pick::At(v) => v, _ => start.with_value(|s| start_at(s.as_deref(), crate::time::to_input, || to_input(&crate::time::iso_now()))) }),
-                        "below" => Pick::Below,
-                        w => Pick::Special(w.to_owned()),
-                    })>
-                    <option value="below" selected=move || kind() == "below">{below.clone()}</option>
-                    <option value="at" selected=move || kind() == "at">"A time"</option>
-                    {specials.iter().map(|&(w, s)| view! { <option value=w selected=move || kind() == w>{s}</option> }).collect_view()}
-                </select>
-                {move || match pick.get() {
-                    Pick::At(v) => Some(view! {
-                        <input class="input sel" type="datetime-local" aria-label=format!("{label}: time") prop:value=v
-                            on:input=move |e| pick.set(Pick::At(event_target_value(&e)))/>
-                    }),
-                    _ => None,
-                }}
+        <button type="button" class="lrow" aria-expanded=move || is_open().to_string()
+            on:click=move |_| open.update(|o| *o = if *o == Some(label) { None } else { Some(label) })>
+            <span class="lrow-ic"><Icon name=icon/></span>
+            <span class="lrow-name">
+                {move || edited().then(|| view! { <span class="edit-dot" aria-hidden="true"></span> })}
+                {label}
+                {move || edited().then(|| view! { <span class="sr-only">" (edited)"</span> })}
+            </span>
+            <span class="lrow-now">
+                <span>{move || capital(now())}</span>
+                {move || edited().then(|| view! { <span class="lrow-was">"· "<s>{capital(below_said())}</s></span> })}
+                <span class="lrow-chev" aria-hidden="true">{move || if is_open() { "▾" } else { "›" }}</span>
+            </span>
+        </button>
+        {move || is_open().then(|| view! {
+            <div class="lrow-edit" role="radiogroup" aria-label=label>
+                {radio("below", format!("{whose} ({})", below_said()))}
+                {radio("at", "A time".to_owned())}
+                {specials.iter().map(|&(w, t)| radio(w, t.to_owned())).collect_view()}
             </div>
-        </div>
+        })}
     }
 }
 
@@ -254,22 +313,28 @@ pub fn PolicyPopup(
     which: Which,
     base: String,
     policy: Option<PolicyShown>,
+    /// The students with their own policy, to check a change against.
+    #[prop(optional)]
+    own: Vec<StudentPolicyView>,
     close: impl Fn() + Copy + Send + Sync + 'static,
     done: impl Fn() + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let busy = RwSignal::new(false);
     let said_back = RwSignal::new(None::<String>);
     let refused = RwSignal::new(None::<String>);
-    let policy = policy.unwrap_or(PolicyShown {
-        open: None,
-        due: None,
-        late_due: None,
-        status: String::new(),
-        file: Default::default(),
-    });
+    let policy = policy.unwrap_or_default();
     let (title, body, go): (String, AnyView, AnyView) = match which {
-        Which::Course => course(&base, &policy, busy, said_back, refused, done),
-        Which::Student(d) => student(&base, &policy, d, busy, said_back, refused, done),
+        Which::Course => course(&base, &policy, &own, busy, refused, done, close),
+        Which::Limits => limits(&base, &policy, &own, busy, refused, done, close),
+        Which::Student(d) => student(
+            &base,
+            &policy,
+            d.map(|d| *d),
+            busy,
+            said_back,
+            refused,
+            done,
+        ),
         Which::Import => import(&base, busy, said_back, refused, done),
         Which::Remove(email) => remove(&base, email, busy, said_back, refused, done),
     };
@@ -297,20 +362,14 @@ pub fn PolicyPopup(
     }
 }
 
-fn below_label(prefix: &str, value: Option<&str>, say: fn(&str) -> String) -> String {
-    match value {
-        Some(v) => format!("{prefix} ({})", say(v)),
-        None => format!("{prefix} (not set)"),
-    }
-}
-
 fn course(
     base: &str,
     d: &PolicyShown,
+    own: &[StudentPolicyView],
     busy: RwSignal<bool>,
-    said_back: RwSignal<Option<String>>,
     refused: RwSignal<Option<String>>,
     done: impl Fn() + Copy + Send + Sync + 'static,
+    close: impl Fn() + Copy + Send + Sync + 'static,
 ) -> (String, AnyView, AnyView) {
     let course_value = |f: &Option<DateField>| {
         f.as_ref()
@@ -327,6 +386,7 @@ fn course(
         .map(|v| RwSignal::new(pick_of(v.as_deref(), to_input)));
     let [open, due, late] = picks;
     let file = d.file.clone();
+    let open_line = RwSignal::new(None);
     let path = format!("{base}/policy");
     let save = move |_| {
         let names = ["open", "due", "late_due"];
@@ -345,16 +405,16 @@ fn course(
             }
         }
         if set.is_empty() && reset.is_empty() {
-            return;
+            return close();
         }
         let path = path.clone();
         busy.set(true);
         refused.set(None);
         leptos::task::spawn_local(async move {
-            let mut status = None;
+            let mut saved = false;
             if !set.is_empty() {
                 match crate::api::put::<PolicyShown>(&path, &serde_json::Value::Object(set)).await {
-                    Ok(d) => status = Some(d.status),
+                    Ok(_) => saved = true,
                     Err(p) => {
                         refused.set(Some(p.message));
                         busy.set(false);
@@ -369,26 +429,162 @@ fn course(
                 ))
                 .await
                 {
-                    Ok(d) => status = Some(d.status),
+                    Ok(_) => saved = true,
                     Err(p) => refused.set(Some(p.message)),
                 }
             }
-            if let Some(s) = status {
-                said_back.set(Some(format!("Saved. It’s {s} now.")));
+            if saved {
                 done();
+                if refused.with_untracked(Option::is_none) {
+                    close();
+                }
             }
             busy.set(false);
         });
     };
+    let (layers, own) = (
+        StoredValue::new(Layers::of(d)),
+        StoredValue::new(extensions(own)),
+    );
+    let warnings = move || {
+        let dates = [open, due, late].map(|p| value_of(&p.get(), from_input));
+        layers
+            .with_value(|l| {
+                let changed = l.as_ref()?.with_dates(edits(dates, [])?.dates);
+                Some(own.with_value(|own| wide_warnings(&changed, own)))
+            })
+            .unwrap_or_default()
+    };
     let body = view! {
-        <p class="small muted">"Each date is the assignment file’s unless you set it here. “No deadline” takes the file’s away; without a due date there’s no late window either."</p>
-        <PickRow label="Opens" pick=open below=below_label("The file’s", file.open.as_deref(), said) start=file.open.clone() specials=OPENS/>
-        <PickRow label="Due" pick=due below=below_label("The file’s", file.due.as_deref(), said) start=file.due.clone() specials=DUE/>
-        <PickRow label="Late until" pick=late below=below_label("The file’s", file.late_due.as_deref(), said_late) start=file.late_due.clone() specials=LATE/>
+        <p class="small muted">"Each date is the assignment file’s unless you change it here. Click one to change it. “No deadline” takes the file’s away; without a due date there’s no late window either."</p>
+        <div class="lrows">
+            <PickRow label="Opens" icon="calendar" pick=open below=file.open.clone() whose="The file’s" say=said specials=OPENS open=open_line/>
+            <PickRow label="Due" icon="clock" pick=due below=file.due.clone() whose="The file’s" say=said specials=DUE open=open_line/>
+            <PickRow label="Late until" icon="late" pick=late below=file.late_due.clone() whose="The file’s" say=said_late specials=LATE open=open_line/>
+        </div>
+        {wide_note(warnings)}
     }
     .into_any();
     let go = view! { <button class="btn btn-primary" type="button" disabled=move || busy.get() on:click=save>"Save"</button> }.into_any();
     ("Change the assignment’s dates".to_owned(), body, go)
+}
+
+/// One limit in a popup: its key, its pick, where it started, and what's
+/// below it.
+type LimitPick = (
+    &'static str,
+    RwSignal<Option<String>>,
+    Option<String>,
+    String,
+);
+
+fn limits(
+    base: &str,
+    d: &PolicyShown,
+    own: &[StudentPolicyView],
+    busy: RwSignal<bool>,
+    refused: RwSignal<Option<String>>,
+    done: impl Fn() + Copy + Send + Sync + 'static,
+    close: impl Fn() + Copy + Send + Sync + 'static,
+) -> (String, AnyView, AnyView) {
+    let picks: Vec<LimitPick> = KEYS
+        .iter()
+        .filter_map(|&k| d.limit(k).map(|s| (k, s)))
+        .map(|(k, s)| {
+            let start = (s.from == "course").then(|| s.value.clone());
+            (k, RwSignal::new(start.clone()), start, s.file.clone())
+        })
+        .collect();
+    let picks = StoredValue::new(picks);
+    let path = format!("{base}/policy");
+    let save = move |_| {
+        let mut set = serde_json::Map::new();
+        let mut reset = Vec::new();
+        picks.with_value(|ps| {
+            for (k, pick, start, _) in ps {
+                match pick.get_untracked() {
+                    now if now == *start => {}
+                    Some(v) => {
+                        set.insert((*k).to_owned(), v.into());
+                    }
+                    None => reset.push(*k),
+                }
+            }
+        });
+        if set.is_empty() && reset.is_empty() {
+            return close();
+        }
+        let path = path.clone();
+        busy.set(true);
+        refused.set(None);
+        leptos::task::spawn_local(async move {
+            let mut saved = false;
+            if !set.is_empty() {
+                match crate::api::put::<PolicyShown>(&path, &serde_json::Value::Object(set)).await {
+                    Ok(_) => saved = true,
+                    Err(p) => {
+                        refused.set(Some(p.message));
+                        busy.set(false);
+                        return;
+                    }
+                }
+            }
+            if !reset.is_empty() {
+                match crate::api::delete::<PolicyShown>(&format!(
+                    "{path}?fields={}",
+                    reset.join(",")
+                ))
+                .await
+                {
+                    Ok(_) => saved = true,
+                    Err(p) => refused.set(Some(p.message)),
+                }
+            }
+            if saved {
+                done();
+                if refused.with_untracked(Option::is_none) {
+                    close();
+                }
+            }
+            busy.set(false);
+        });
+    };
+    let open = RwSignal::new(None);
+    let row = move |(k, pick, _, file): &LimitPick| {
+        view! { <LimitRow key=k pick=*pick below=file.clone() whose="The file’s" open=open/> }
+    };
+    let workspace = d.workspace;
+    let (layers, own) = (
+        StoredValue::new(Layers::of(d)),
+        StoredValue::new(extensions(own)),
+    );
+    let warnings = move || {
+        let now: Vec<_> =
+            picks.with_value(|ps| ps.iter().map(|(k, p, ..)| (*k, p.get())).collect());
+        layers
+            .with_value(|l| {
+                let changed = l.as_ref()?.with_limits(now)?;
+                Some(own.with_value(|own| wide_warnings(&changed, own)))
+            })
+            .unwrap_or_default()
+    };
+    let body = view! {
+        <p class="small muted">"Each limit is the assignment file’s unless you change it here. Click one to change it."</p>
+        <div class="stack g-2">
+            <h3 class="lrows-h">"Attempts"</h3>
+            <div class="lrows">{picks.with_value(|ps| ps.iter().filter(|p| !workspace_key(p.0)).map(row).collect_view())}</div>
+        </div>
+        {workspace.then(|| view! {
+            <div class="stack g-2">
+                <h3 class="lrows-h">"Workspace"</h3>
+                <div class="lrows">{picks.with_value(|ps| ps.iter().filter(|p| workspace_key(p.0)).map(row).collect_view())}</div>
+            </div>
+        })}
+        {wide_note(warnings)}
+    }
+    .into_any();
+    let go = view! { <button class="btn btn-primary" type="button" disabled=move || busy.get() on:click=save>"Save"</button> }.into_any();
+    ("Change the assignment’s limits".to_owned(), body, go)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -456,6 +652,24 @@ fn student(
         crate::cache::Kind::Revalidate,
         |path| async move { crate::api::get::<Vec<Member>>(&path).await },
     );
+    // The limits this popup changes; others they have (from a CSV or hammer) are kept.
+    let had = editing
+        .as_ref()
+        .map(|e| e.limits.clone())
+        .unwrap_or_default();
+    let own: Vec<(&'static str, RwSignal<Option<String>>, String)> = own_keys(d.workspace)
+        .into_iter()
+        .map(|k| {
+            let below = d.limit(k).map(|s| s.value.clone()).unwrap_or_default();
+            (k, RwSignal::new(had.get(k).cloned()), below)
+        })
+        .collect();
+    let kept: Vec<(String, String)> = had
+        .into_iter()
+        .filter(|(k, _)| !own.iter().any(|o| o.0 == k))
+        .collect();
+    let (own, kept) = (StoredValue::new(own), StoredValue::new(kept));
+    let open_limit = RwSignal::new(None);
     let adding = editing.is_none();
     let base = base.to_owned();
     let save = move |_| {
@@ -469,6 +683,18 @@ fn student(
                 body[k] = v.into();
             }
         }
+        kept.with_value(|kept| {
+            for (k, v) in kept {
+                body[k] = v.clone().into();
+            }
+        });
+        own.with_value(|own| {
+            for (k, p, _) in own {
+                if let Some(v) = p.get_untracked() {
+                    body[*k] = v.into();
+                }
+            }
+        });
         let path = format!(
             "{base}/policy/students/{}",
             String::from(js_sys::encode_uri_component(&who))
@@ -490,6 +716,26 @@ fn student(
         [open, due, late]
             .iter()
             .any(|p| !p.with(|p| matches!(p, Pick::Below)))
+            || own.with_value(|own| own.iter().any(|(_, p, _)| p.with(Option::is_some)))
+            || kept.with_value(|kept| !kept.is_empty())
+    };
+    let layers = StoredValue::new(Layers::of(d));
+    let warning = move || {
+        let dates = [open, due, late].map(|p| value_of(&p.get(), from_input));
+        let limits: Vec<(String, String)> = own.with_value(|own| {
+            own.iter()
+                .filter_map(|(k, p, _)| p.get().map(|v| ((*k).to_owned(), v)))
+                .collect()
+        });
+        let mine = kept.with_value(|kept| {
+            edits(
+                dates,
+                kept.iter()
+                    .chain(&limits)
+                    .map(|(k, v)| (k.as_str(), v.as_str())),
+            )
+        })?;
+        layers.with_value(|l| l.as_ref()?.misfit(Some(&mine)).map(own_warning))
     };
     let body = view! {
         {if adding {
@@ -500,13 +746,19 @@ fn student(
             let name = editing.as_ref().map(|e| e.name.clone()).unwrap_or_default();
             view! { <div class="stack g-1 small">"Student"<Picked name=name email=email.get_untracked()/></div> }.into_any()
         }}
-        <p class="small muted">"Each date is the assignment’s unless set here."</p>
-        <PickRow label="Opens" pick=open below=below_label("The assignment’s", a_open.as_deref(), said) start=a_open.clone() specials=OPENS/>
-        <PickRow label="Due" pick=due below=below_label("The assignment’s", a_due.as_deref(), said) start=a_due.clone() specials=DUE/>
-        <PickRow label="Late until" pick=late below=below_label("The assignment’s", a_late.as_deref(), said_late) start=a_late.clone() specials=LATE/>
+        <p class="small muted">"Each setting is the assignment’s unless changed here. Click one to change it."</p>
+        <div class="lrows">
+            <PickRow label="Opens" icon="calendar" pick=open below=a_open.clone() whose="The assignment’s" say=said specials=OPENS open=open_limit/>
+            <PickRow label="Due" icon="clock" pick=due below=a_due.clone() whose="The assignment’s" say=said specials=DUE open=open_limit/>
+            <PickRow label="Late until" icon="late" pick=late below=a_late.clone() whose="The assignment’s" say=said_late specials=LATE open=open_limit/>
+            {own.with_value(|own| own.iter().map(|(k, pick, below)| view! {
+                <LimitRow key=k pick=*pick below=below.clone() whose="The assignment’s" open=open_limit times=true/>
+            }).collect_view())}
+        </div>
         <label class="stack g-1 small">"Note (staff see it)"
             <input class="input" placeholder="e.g. DRC accommodation" prop:value=move || note.get() on:input=move |e| note.set(event_target_value(&e))/>
         </label>
+        {own_note(warning)}
     }
     .into_any();
     let go = view! {
@@ -593,6 +845,7 @@ fn import(
             <summary class="small">"The file’s format"</summary>
             <div class="stack g-2 small">
                 <span>"A CSV with a header row: "<span class="mono">"email"</span>", then any of "<span class="mono">"open"</span>", "<span class="mono">"due"</span>", "<span class="mono">"late_due"</span>" and "<span class="mono">"note"</span>". Dates are RFC 3339 times with an offset; "<span class="mono">"none"</span>" takes a deadline away; an empty cell keeps the assignment’s."</span>
+                <span>"Limits may have columns too: "<span class="mono">"attempts"</span>" (a number or "<span class="mono">"unlimited"</span>"), and for a workspace "<span class="mono">"time_limit"</span>" (a length like "<span class="mono">"90m"</span>", or a multiple of the assignment’s like "<span class="mono">"1.5x"</span>"), "<span class="mono">"warnings"</span>" and the rest."</span>
                 <pre class="code small">"email,due,late_due,note\nl.nguyen@ufl.edu,2026-12-22T23:59:00-05:00,2026-12-24T23:59:00-05:00,DRC\nf.acosta@ufl.edu,none,,"</pre>
                 <span>"A student listed again gets this policy instead of their old one."</span>
             </div>
@@ -602,6 +855,7 @@ fn import(
                 <ul class="hist-list small" role="status">
                     <li>{import_line(&p, true)}</li>
                     {p.skipped.iter().map(|s| view! { <li>{format!("Line {} skipped: {}", s.line, s.why)}</li> }).collect_view()}
+                    {p.fit.iter().map(|f| view! { <li>{format!("{}: {}", f.email, misfit_line(f))}</li> }).collect_view()}
                 </ul>
             </div>
         })}
@@ -618,6 +872,24 @@ fn import(
     }
     .into_any();
     ("Import students’ own policies".to_owned(), body, go)
+}
+
+/// The limits a student's own policy popup changes: attempts, and a
+/// workspace assignment's time limit.
+pub fn own_keys(workspace: bool) -> Vec<&'static str> {
+    if workspace {
+        vec!["attempts", "time_limit"]
+    } else {
+        vec!["attempts"]
+    }
+}
+
+/// Why someone's time limit won't fit, in words.
+pub fn misfit_line(f: &pedagog_core::api::FitWarning) -> String {
+    format!(
+        "a time limit of {} won’t fit in their window of {}",
+        f.limit, f.window
+    )
 }
 
 /// What an import did (or would do), in a line.
@@ -763,6 +1035,7 @@ mod tests {
             set: 1,
             replaced: 2,
             skipped: vec![],
+            fit: vec![],
         };
         assert_eq!(
             import_line(&r, true),
@@ -796,6 +1069,7 @@ mod browser {
             late_due: f("2026-12-12T23:59:00Z"),
             status: "closed".into(),
             file: DatesView::default(),
+            ..Default::default()
         }
     }
 
@@ -810,26 +1084,17 @@ mod browser {
             }
         });
         settle(10).await;
-        let selects: Vec<web_sys::HtmlSelectElement> = all(&page, "select")
-            .into_iter()
-            .map(|e| e.unchecked_into())
-            .collect();
-        assert_eq!(selects.len(), 3);
-        let words = |i: usize| -> Vec<String> {
-            (0..selects[i].length())
-                .filter_map(|o| selects[i].item(o))
-                .map(|o| o.text_content().unwrap_or_default())
-                .collect()
-        };
+        assert_eq!(labels(&page)[..3], ["Opens", "Due", "Late until"]);
+        line(&page, "Late until").click();
+        settle(10).await;
         assert_eq!(
-            words(2)[1..],
+            choices(&page).0[1..],
             ["A time", "Never", "Always"],
             "late until offers never and always"
         );
-        selects[1].set_value("at");
-        selects[1]
-            .dispatch_event(&web_sys::Event::new("change").unwrap())
-            .unwrap();
+        line(&page, "Due").click();
+        settle(10).await;
+        pick(&page, "A time");
         settle(10).await;
         let due: web_sys::HtmlInputElement = page
             .query_selector("input[aria-label='Due: time']")
@@ -846,6 +1111,8 @@ mod browser {
         due.dispatch_event(&web_sys::Event::new("input").unwrap())
             .unwrap();
         settle(20).await;
+        line(&page, "Late until").click();
+        settle(10).await;
         let late: web_sys::HtmlInputElement = page
             .query_selector("input[aria-label='Late until: time']")
             .unwrap()
@@ -856,5 +1123,433 @@ mod browser {
             crate::time::to_input("2026-12-22T23:59:00Z"),
             "two days' grace kept"
         );
+    }
+
+    fn workspace() -> PolicyShown {
+        let s = |key: &str, value: &str, from: &str| pedagog_core::api::Setting {
+            key: key.into(),
+            value: value.into(),
+            from: from.into(),
+            file: value.into(),
+        };
+        PolicyShown {
+            limits: vec![
+                s("attempts", "2", "file"),
+                s("which_attempt_counts", "latest", "default"),
+                s("time_limit", "75m", "file"),
+                s("pausable", "false", "default"),
+                s("new_attempt", "fresh", "default"),
+                s("submissions_per_attempt", "unlimited", "default"),
+                s("which_submission_counts", "latest", "default"),
+                s("warnings", "15m,5m,1m", "default"),
+                s("view_files", "visible", "default"),
+            ],
+            workspace: true,
+            ..assignment()
+        }
+    }
+
+    fn labels(page: &web_sys::HtmlElement) -> Vec<String> {
+        all(page, ".lrow-name")
+            .iter()
+            .map(|e| e.text_content().unwrap_or_default())
+            .collect()
+    }
+
+    fn line(page: &web_sys::HtmlElement, name: &str) -> web_sys::HtmlElement {
+        all(page, ".lrow")
+            .into_iter()
+            .find(|e| e.text_content().unwrap_or_default().contains(name))
+            .expect("the line")
+            .unchecked_into()
+    }
+
+    /// The open line's choices, and the one picked.
+    fn choices(page: &web_sys::HtmlElement) -> (Vec<String>, Option<String>) {
+        let picks = all(page, ".lrow-edit .lrow-pick");
+        let words = picks
+            .iter()
+            .map(|e| e.text_content().unwrap_or_default())
+            .collect();
+        let picked = picks
+            .iter()
+            .find(|e| {
+                e.query_selector("input[type=radio]")
+                    .unwrap()
+                    .is_some_and(|i| i.unchecked_into::<web_sys::HtmlInputElement>().checked())
+            })
+            .map(|e| e.text_content().unwrap_or_default());
+        (words, picked)
+    }
+
+    fn pick(page: &web_sys::HtmlElement, word: &str) {
+        let label = all(page, ".lrow-edit .lrow-pick")
+            .into_iter()
+            .find(|e| e.text_content().unwrap_or_default().starts_with(word))
+            .expect("the choice");
+        let radio: web_sys::HtmlInputElement = label
+            .query_selector("input[type=radio]")
+            .unwrap()
+            .unwrap()
+            .unchecked_into();
+        radio.set_checked(true);
+        radio
+            .dispatch_event(&web_sys::Event::new("change").unwrap())
+            .unwrap();
+    }
+
+    #[wasm_bindgen_test]
+    async fn the_workspace_group_shows_only_for_workspace_assignments() {
+        let page = mount(|| {
+            view! {
+                <Router>
+                    <PolicyPopup which=Which::Limits base="/courses/c/assignments/a".into() policy=Some(workspace())
+                        close=|| () done=|| ()/>
+                </Router>
+            }
+        });
+        settle(10).await;
+        let shown = labels(&page);
+        assert_eq!(shown.len(), 9, "{shown:?}");
+        assert!(shown.contains(&"Time limit".to_owned()));
+        assert!(
+            all(&page, ".lrow-edit").is_empty(),
+            "every line starts closed"
+        );
+
+        let upload = PolicyShown {
+            limits: workspace().limits.into_iter().take(2).collect(),
+            workspace: false,
+            ..assignment()
+        };
+        let page = mount(move || {
+            view! {
+                <Router>
+                    <PolicyPopup which=Which::Limits base="/courses/c/assignments/a".into() policy=Some(upload)
+                        close=|| () done=|| ()/>
+                </Router>
+            }
+        });
+        settle(10).await;
+        assert_eq!(labels(&page), ["Attempts", "Which attempt counts"]);
+        let groups: Vec<String> = all(&page, "h3")
+            .iter()
+            .map(|e| e.text_content().unwrap_or_default())
+            .collect();
+        assert_eq!(groups, ["Attempts"], "no workspace group");
+    }
+
+    #[wasm_bindgen_test]
+    async fn save_with_nothing_changed_just_closes() {
+        for which in [Which::Limits, Which::Course] {
+            let closed = RwSignal::new(false);
+            let name = format!("{which:?}");
+            let page = mount(move || {
+                view! {
+                    <Router>
+                        <PolicyPopup which=which.clone() base="/courses/c/assignments/a".into() policy=Some(workspace())
+                            close=move || closed.set(true) done=|| ()/>
+                    </Router>
+                }
+            });
+            settle(10).await;
+            let save: web_sys::HtmlElement = all(&page, ".dialog-f .btn-primary")[0]
+                .clone()
+                .unchecked_into();
+            assert_eq!(save.text_content().as_deref(), Some("Save"));
+            save.click();
+            settle(10).await;
+            assert!(closed.get_untracked(), "{name}");
+            assert!(all(&page, "[role=status]").is_empty(), "no saved message");
+        }
+    }
+
+    #[wasm_bindgen_test]
+    async fn a_line_opens_its_choices_and_marks_an_edit() {
+        let page = mount(|| {
+            view! {
+                <Router>
+                    <PolicyPopup which=Which::Limits base="/courses/c/assignments/a".into() policy=Some(workspace())
+                        close=|| () done=|| ()/>
+                </Router>
+            }
+        });
+        settle(10).await;
+        let pausing = line(&page, "Pausing");
+        assert_eq!(
+            pausing.get_attribute("aria-expanded").as_deref(),
+            Some("false")
+        );
+        pausing.click();
+        settle(10).await;
+        assert_eq!(
+            pausing.get_attribute("aria-expanded").as_deref(),
+            Some("true")
+        );
+        let (words, picked) = choices(&page);
+        assert_eq!(
+            words,
+            ["The file’s (not allowed)", "Allowed", "Not allowed"]
+        );
+        assert_eq!(picked.as_deref(), Some("The file’s (not allowed)"));
+        assert!(all(&page, ".edit-dot").is_empty(), "nothing edited yet");
+
+        pick(&page, "Not allowed");
+        settle(10).await;
+        assert_eq!(choices(&page).1.as_deref(), Some("Not allowed"));
+        assert_eq!(
+            all(&page, ".edit-dot").len(),
+            1,
+            "the file’s value, picked by name, is an edit"
+        );
+        let was: Vec<String> = all(&page, ".lrow-was s")
+            .iter()
+            .map(|e| e.text_content().unwrap_or_default())
+            .collect();
+        assert_eq!(was, ["Not allowed"], "the file’s value, struck through");
+
+        line(&page, "Attempts").click();
+        settle(10).await;
+        assert_eq!(
+            pausing.get_attribute("aria-expanded").as_deref(),
+            Some("false"),
+            "one line open at a time"
+        );
+        pick(&page, "The file’s");
+        settle(10).await;
+        assert_eq!(
+            all(&page, ".edit-dot").len(),
+            1,
+            "attempts follows the file"
+        );
+    }
+
+    #[wasm_bindgen_test]
+    async fn a_students_own_time_limit_may_be_a_multiple() {
+        let page = mount(|| {
+            view! {
+                <Router>
+                    <PolicyPopup which=Which::Student(None) base="/courses/c/assignments/a".into() policy=Some(workspace())
+                        close=|| () done=|| ()/>
+                </Router>
+            }
+        });
+        settle(10).await;
+        line(&page, "Time limit").click();
+        settle(10).await;
+        assert_eq!(
+            choices(&page).0,
+            [
+                "The assignment’s (1 hour 15 minutes)",
+                "A length",
+                "A multiple",
+                "No time limit"
+            ]
+        );
+        pick(&page, "A multiple");
+        settle(10).await;
+        let factor: web_sys::HtmlInputElement = page
+            .query_selector("input[aria-label='Time limit: value']")
+            .unwrap()
+            .expect("the multiple's input")
+            .unchecked_into();
+        assert_eq!(factor.value(), "1.5");
+    }
+
+    /// An exam open 9:00–11:00 (the file's), timed at an hour.
+    fn exam() -> PolicyShown {
+        let f = |v: &str| {
+            Some(DateField {
+                value: v.into(),
+                from: "file".into(),
+            })
+        };
+        let mut d = PolicyShown {
+            open: f("2026-12-01T09:00:00Z"),
+            due: f("2026-12-01T11:00:00Z"),
+            late_due: None,
+            file: DatesView {
+                open: Some("2026-12-01T09:00:00Z".into()),
+                due: Some("2026-12-01T11:00:00Z".into()),
+                late_due: None,
+            },
+            ..workspace()
+        };
+        for s in d.limits.iter_mut().filter(|s| s.key == "time_limit") {
+            (s.value, s.file) = ("60m".into(), "60m".into());
+        }
+        d
+    }
+
+    fn extension(name: &str, due: Option<&str>, time_limit: Option<&str>) -> StudentPolicyView {
+        StudentPolicyView {
+            name: name.into(),
+            email: format!("{}@x.edu", name.to_lowercase()),
+            due: due.map(Into::into),
+            limits: time_limit
+                .map(|t| [("time_limit".to_owned(), t.to_owned())].into())
+                .unwrap_or_default(),
+            ..Default::default()
+        }
+    }
+
+    /// The warning above the footer: its heading's and lines' text.
+    fn warned(page: &web_sys::HtmlElement) -> Vec<String> {
+        all(
+            page,
+            ".dialog-b .alert-warn .body > span, .dialog-b .alert-warn li",
+        )
+        .iter()
+        .map(|e| e.text_content().unwrap_or_default())
+        .collect()
+    }
+
+    fn type_into(page: &web_sys::HtmlElement, label: &str, value: &str) {
+        let input: web_sys::HtmlInputElement = page
+            .query_selector(&format!("input[aria-label='{label}']"))
+            .unwrap()
+            .expect("the input")
+            .unchecked_into();
+        input.set_value(value);
+        input
+            .dispatch_event(&web_sys::Event::new("input").unwrap())
+            .unwrap();
+    }
+
+    fn local(iso: &str) -> String {
+        crate::time::to_input(iso).unwrap()
+    }
+
+    fn save_enabled(page: &web_sys::HtmlElement) -> bool {
+        !all(page, ".dialog-f .btn-primary")[0]
+            .clone()
+            .unchecked_into::<web_sys::HtmlButtonElement>()
+            .disabled()
+    }
+
+    #[wasm_bindgen_test]
+    async fn a_students_popup_warns_while_their_limit_wont_fit() {
+        let page = mount(|| {
+            view! {
+                <Router>
+                    <PolicyPopup which=Which::Student(Some(Box::new(extension("Linh", None, None))))
+                        base="/courses/c/assignments/a".into() policy=Some(exam()) close=|| () done=|| ()/>
+                </Router>
+            }
+        });
+        settle(10).await;
+        assert!(warned(&page).is_empty(), "an hour fits two");
+        line(&page, "Due").click();
+        settle(10).await;
+        pick(&page, "A time");
+        settle(10).await;
+        type_into(&page, "Due: time", &local("2026-12-01T09:01:00Z"));
+        settle(10).await;
+        assert_eq!(
+            warned(&page),
+            ["A time limit of 1 hour won’t fit in their window of 1 minute."]
+        );
+        assert!(save_enabled(&page), "a warning, not a block");
+
+        line(&page, "Time limit").click();
+        settle(10).await;
+        pick(&page, "A multiple");
+        settle(10).await;
+        type_into(&page, "Time limit: value", "0.5");
+        settle(10).await;
+        assert_eq!(
+            warned(&page),
+            ["A time limit of 30 minutes won’t fit in their window of 1 minute."],
+            "half the assignment's"
+        );
+        line(&page, "Due").click();
+        settle(10).await;
+        type_into(&page, "Due: time", &local("2026-12-01T09:45:00Z"));
+        settle(10).await;
+        assert!(warned(&page).is_empty(), "30 minutes fit in 45");
+    }
+
+    #[wasm_bindgen_test]
+    async fn changing_limits_warns_whose_limit_stops_fitting() {
+        let own = vec![
+            extension("Linh", Some("2026-12-01T11:30:00Z"), Some("1.5x")),
+            extension("Ana", None, None),
+        ];
+        let page = mount(move || {
+            view! {
+                <Router>
+                    <PolicyPopup which=Which::Limits base="/courses/c/assignments/a".into() policy=Some(exam())
+                        own=own close=|| () done=|| ()/>
+                </Router>
+            }
+        });
+        settle(10).await;
+        assert!(warned(&page).is_empty(), "everyone fits");
+        line(&page, "Time limit").click();
+        settle(10).await;
+        pick(&page, "A length");
+        settle(10).await;
+        type_into(&page, "Time limit: value", "110m");
+        settle(10).await;
+        assert_eq!(
+            warned(&page),
+            [
+                "With these changes:",
+                "Linh (extension): 2 hours 45 minutes won’t fit in 2 hours 30 minutes"
+            ],
+            "1.5 × 110 minutes; everyone else fits"
+        );
+        assert!(save_enabled(&page), "a warning, not a block");
+        type_into(&page, "Time limit: value", "150m");
+        settle(10).await;
+        assert_eq!(
+            warned(&page),
+            [
+                "With these changes:",
+                "students without an extension: 2 hours 30 minutes won’t fit in their window of 2 hours",
+                "Linh (extension): 3 hours 45 minutes won’t fit in 2 hours 30 minutes",
+                "Ana (extension): 2 hours 30 minutes won’t fit in 2 hours",
+            ]
+        );
+        pick(&page, "The file’s");
+        settle(10).await;
+        assert!(warned(&page).is_empty(), "back to the file's hour");
+    }
+
+    #[wasm_bindgen_test]
+    async fn changing_dates_warns_who_wont_fit() {
+        let own = vec![
+            extension("Linh", Some("2026-12-01T11:30:00Z"), None),
+            extension("Ana", None, Some("2x")),
+        ];
+        let page = mount(move || {
+            view! {
+                <Router>
+                    <PolicyPopup which=Which::Course base="/courses/c/assignments/a".into() policy=Some(exam())
+                        own=own close=|| () done=|| ()/>
+                </Router>
+            }
+        });
+        settle(10).await;
+        assert!(warned(&page).is_empty(), "Ana's two hours just fit");
+        line(&page, "Due").click();
+        settle(10).await;
+        pick(&page, "A time");
+        settle(10).await;
+        type_into(&page, "Due: time", &local("2026-12-01T09:30:00Z"));
+        settle(10).await;
+        assert_eq!(
+            warned(&page),
+            [
+                "With these changes:",
+                "students without an extension: 1 hour won’t fit in their window of 30 minutes",
+                "Ana (extension): 2 hours won’t fit in 30 minutes",
+            ],
+            "Linh's own due date stays"
+        );
+        assert!(save_enabled(&page), "a warning, not a block");
+        pick(&page, "No deadline");
+        settle(10).await;
+        assert!(warned(&page).is_empty(), "no close, nothing to fit");
     }
 }

@@ -1,13 +1,18 @@
-//! An assignment's Policies tab (staff): the dates in effect and where each
-//! comes from, and the students with a policy of their own. Instructors change
-//! them in popups (`policies_popups.rs`); graders read them.
+//! An assignment's Policies tab (staff): the dates and limits in effect and
+//! where each comes from, whose time limit won't fit their window, and the
+//! students with a policy of their own. Instructors change them in popups
+//! (`policies_popups.rs`); graders read them.
 
 use leptos::prelude::*;
 use leptos_router::components::A;
 use leptos_router::hooks::use_params_map;
-use pedagog_core::api::{DateField, PolicyShown, StaffAssignmentPage, StudentPolicyView};
+use pedagog_core::api::{
+    DateField, FitWarning, PolicyShown, Setting, StaffAssignmentPage, StudentPolicyView,
+};
+use pedagog_core::recipe::policy::workspace_key;
 
-use super::policies_popups::{PolicyPopup, Which};
+use super::policies_limits::{own_limits, said as said_limit};
+use super::policies_popups::{PolicyPopup, Which, misfit_line};
 use super::table::fuzzy;
 use crate::cache::{Kind, invalidate, use_cached};
 use crate::components::icons::Icon;
@@ -46,8 +51,17 @@ pub fn own_line(d: &StudentPolicyView, said: impl Fn(&str) -> String) -> String 
     ]
     .into_iter()
     .flatten()
+    .chain(own_limits(&d.limits))
     .collect::<Vec<_>>()
     .join(", ")
+}
+
+/// How many students can't finish within their window, in a heading.
+pub fn fit_heading(n: usize) -> String {
+    match n {
+        1 => "1 student can’t finish within their window".to_owned(),
+        n => format!("{n} students can’t finish within their window"),
+    }
 }
 
 /// The route: `/courses/:course/assignments/:assignment/policies`.
@@ -95,6 +109,13 @@ pub fn Policies() -> impl IntoView {
                 <A href=move || format!("{}/policies", base()) attr:class="tab" attr:aria-current="page">"Policies"</A>
             </nav>
             <div class="stack g-5 sp-col">
+                {move || match policy.get() {
+                    Some(Ok(d)) if !d.fit.is_empty() => {
+                        let own = students.get().and_then(Result::ok).unwrap_or_default();
+                        Some(view! { <FitAlert fit=d.fit.clone() own=own manages=manages.get() popup=popup/> })
+                    }
+                    _ => None,
+                }}
                 <section class="card">
                     <div class="card-head">
                         <span class="stack g-1">
@@ -113,10 +134,46 @@ pub fn Policies() -> impl IntoView {
                             Some(Err(p)) => view! { <Failed problem=p/> }.into_any(),
                             Some(Ok(d)) => view! {
                                 <dl class="kv dates-kv">
-                                    {field_row("Opens", d.open.clone(), said)}
-                                    {field_row("Due", d.due.clone(), said)}
-                                    {field_row("Late until", d.late_due.clone(), said_late)}
+                                    {field_row("Opens", d.open.clone(), d.file.open.clone(), said)}
+                                    {field_row("Due", d.due.clone(), d.file.due.clone(), said)}
+                                    {field_row("Late until", d.late_due.clone(), d.file.late_due.clone(), said_late)}
                                 </dl>
+                            }.into_any(),
+                        }}
+                    </div>
+                </section>
+                <section class="card">
+                    <div class="card-head">
+                        <span class="stack g-1">
+                            <h2 class="h2">"Attempts and limits"</h2>
+                            <span class="small muted">"How many tries students get and which one counts."</span>
+                        </span>
+                        {move || manages.get().then(|| view! {
+                            <button class="btn btn-sm" type="button" on:click=move |_| popup.set(Some(Which::Limits))>
+                                <Icon name="clock" small=true/>"Change limits"
+                            </button>
+                        })}
+                    </div>
+                    <div class="card-pad">
+                        {move || match policy.get() {
+                            None => view! { <Loading rows=2/> }.into_any(),
+                            Some(Err(p)) => view! { <Failed problem=p/> }.into_any(),
+                            Some(Ok(d)) => view! {
+                                <div class="kv-groups">
+                                    <dl class="kv dates-kv">
+                                        {d.limits.iter().filter(|s| !workspace_key(&s.key)).map(limit_row).collect_view()}
+                                    </dl>
+                                    {d.workspace.then(|| view! {
+                                        <h3 class="h3">"Workspace"</h3>
+                                        <dl class="kv dates-kv">
+                                            {d.limits.iter().filter(|s| workspace_key(&s.key)).map(limit_row).collect_view()}
+                                            {d.resources.clone().map(|r| view! {
+                                                <dt>"Resources"</dt>
+                                                <dd>{r}</dd>
+                                            })}
+                                        </dl>
+                                    })}
+                                </div>
                             }.into_any(),
                         }}
                     </div>
@@ -172,6 +229,11 @@ pub fn Policies() -> impl IntoView {
                                                                     <Icon name="alert" small=true/>"earlier than the assignment’s"
                                                                 </span>
                                                             })}
+                                                            {d.fit.as_ref().map(|f| view! {
+                                                                <span class="badge b-warn" data-tip=misfit_line(f)>
+                                                                    <Icon name="alert" small=true/>"won’t fit their window"
+                                                                </span>
+                                                            })}
                                                         </span>
                                                         <span class="small">{own_line(&d, said)}</span>
                                                         <span class="xs faint">
@@ -183,7 +245,7 @@ pub fn Policies() -> impl IntoView {
                                                     {manages.get_untracked().then(|| view! {
                                                         <span class="row g-1 nw">
                                                             <button class="btn btn-sm btn-ghost" type="button"
-                                                                on:click=move |_| popup.set(Some(Which::Student(Some(edit.clone()))))>"Edit"</button>
+                                                                on:click=move |_| popup.set(Some(Which::Student(Some(Box::new(edit.clone())))))>"Edit"</button>
                                                             <button class="btn btn-sm btn-danger-outline" type="button"
                                                                 on:click=move |_| popup.set(Some(Which::Remove(gone.clone())))>"Remove"</button>
                                                         </span>
@@ -200,25 +262,95 @@ pub fn Policies() -> impl IntoView {
             </div>
             {move || popup.get().map(|w| view! {
                 <PolicyPopup which=w base=base() policy=policy.get_untracked().and_then(Result::ok)
+                    own=students.get_untracked().and_then(Result::ok).unwrap_or_default()
                     close=move || popup.set(None) done=refresh/>
             })}
         </Shell>
     }
 }
 
-fn field_row(label: &'static str, f: Option<DateField>, say: fn(&str) -> String) -> AnyView {
+/// A line's name, with a dot when it's edited for this assignment.
+fn name(label: &'static str, edited: bool) -> impl IntoView {
+    view! {
+        <dt>
+            {edited.then(|| view! { <span class="edit-dot" aria-hidden="true"></span> })}
+            {label}
+            {edited.then(|| view! { <span class="sr-only">" (edited)"</span> })}
+        </dt>
+    }
+}
+
+/// A line's value; when edited, the file's after it, struck through.
+fn value(now: String, file: Option<String>) -> impl IntoView {
+    view! {
+        <dd class="row g-2">
+            <span>{now}</span>
+            {file.map(|f| view! { <span class="lrow-was" data-tip="Edited for this assignment">"· "<s>{f}</s></span> })}
+        </dd>
+    }
+}
+
+fn limit_row(s: &Setting) -> impl IntoView {
+    let edited = s.from == "course";
+    view! {
+        {name(super::policies_limits::label(&s.key), edited)}
+        {value(said_limit(&s.key, &s.value), edited.then(|| said_limit(&s.key, &s.file)))}
+    }
+}
+
+/// The students whose time limit won't fit their window, each with a way to
+/// give them their own close.
+#[component]
+fn FitAlert(
+    fit: Vec<FitWarning>,
+    own: Vec<StudentPolicyView>,
+    manages: bool,
+    popup: RwSignal<Option<Which>>,
+) -> impl IntoView {
+    let heading = fit_heading(fit.len());
+    view! {
+        <div class="alert alert-warn" role="status">
+            <span class="ic" aria-hidden="true">"!"</span>
+            <div class="body">
+                <span class="strong">{heading}</span>
+                <span class="small">"Their time limit is longer than the time from open to their close, so even starting at open they can’t have all of it. Give them their own close, or a shorter limit."</span>
+                <ul class="fit-list small">
+                    {fit.into_iter().map(|f| {
+                        let mine = own.iter().find(|d| d.email == f.email).cloned().unwrap_or_else(|| StudentPolicyView {
+                            email: f.email.clone(),
+                            name: f.name.clone(),
+                            ..Default::default()
+                        });
+                        let who = if f.name.trim().is_empty() { f.email.clone() } else { f.name.clone() };
+                        view! {
+                            <li class="row g-2">
+                                <span class="strong5">{who}</span>
+                                <span class="faint">{misfit_line(&f)}</span>
+                                {manages.then(|| view! {
+                                    <button class="btn-link small" type="button"
+                                        on:click=move |_| popup.set(Some(Which::Student(Some(Box::new(mine.clone())))))>"Set their own close…"</button>
+                                })}
+                            </li>
+                        }
+                    }).collect_view()}
+                </ul>
+            </div>
+        </div>
+    }
+}
+
+fn field_row(
+    label: &'static str,
+    f: Option<DateField>,
+    file: Option<String>,
+    say: fn(&str) -> String,
+) -> AnyView {
     match f {
-        Some(f) => view! {
-            <dt>{label}</dt>
-            <dd class="row g-2">
-                <span>{say(&f.value)}</span>
-                <span class=if f.from == "course" { "chip chip-staff" } else { "chip" }
-                    data-tip=if f.from == "course" { "Set for this course" } else { "From the assignment file" }>
-                    {if f.from == "course" { "course" } else { "file" }}
-                </span>
-            </dd>
+        Some(f) => {
+            let edited = f.from == "course";
+            let file = edited.then(|| file.as_deref().map_or_else(|| "not set".to_owned(), say));
+            view! { {name(label, edited)}{value(say(&f.value), file)} }.into_any()
         }
-        .into_any(),
         None => view! { <dt>{label}</dt><dd class="faint">"not set"</dd> }.into_any(),
     }
 }
@@ -239,6 +371,7 @@ mod tests {
             set_by: None,
             set_at: String::new(),
             earlier: false,
+            ..Default::default()
         };
         let plain = |v: &str| {
             if v == "none" {
@@ -253,5 +386,25 @@ mod tests {
             ..d
         };
         assert_eq!(own_line(&forever, plain), "due D, late work any time");
+        let extra = StudentPolicyView {
+            limits: [("time_limit", "1.5x"), ("attempts", "2")]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect(),
+            ..forever
+        };
+        assert_eq!(
+            own_line(&extra, plain),
+            "due D, late work any time, 2 attempts, 1.5× the time"
+        );
+    }
+
+    #[test]
+    fn the_fit_warning_counts_students() {
+        assert_eq!(fit_heading(1), "1 student can’t finish within their window");
+        assert_eq!(
+            fit_heading(3),
+            "3 students can’t finish within their window"
+        );
     }
 }

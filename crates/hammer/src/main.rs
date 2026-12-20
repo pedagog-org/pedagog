@@ -389,16 +389,18 @@ fn run_policy(cmd: PolicyCmd) -> Result<()> {
             open,
             due,
             late_due,
+            limits,
         } => {
             let (api, a) = assignment_path(course, &assignment)?;
+            let mut body = serde_json::json!({
+                "open": open, "due": due, "late_due": late_due,
+                "note": note.unwrap_or_default(),
+            });
+            for (k, v) in limits.given() {
+                body[k] = v.into();
+            }
             let set = api
-                .put(
-                    &format!("{a}/policy/students/{}", segment(&email)),
-                    &serde_json::json!({
-                        "open": open, "due": due, "late_due": late_due,
-                        "note": note.unwrap_or_default(),
-                    }),
-                )
+                .put(&format!("{a}/policy/students/{}", segment(&email)), &body)
                 .map_err(|e| miette!("{e}"))?;
             manage::student_policies(&serde_json::json!([set]))
         }
@@ -410,14 +412,16 @@ fn run_policy(cmd: PolicyCmd) -> Result<()> {
             open,
             due,
             late_due,
+            limits,
         } => {
             let (api, a) = assignment_path(course, &assignment)?;
+            let mut body = serde_json::json!({ "open": open, "due": due, "late_due": late_due });
+            for (k, v) in limits.given() {
+                body[k] = v.into();
+            }
             manage::policy(
-                &api.put(
-                    &format!("{a}/policy"),
-                    &serde_json::json!({ "open": open, "due": due, "late_due": late_due }),
-                )
-                .map_err(|e| miette!("{e}"))?,
+                &api.put(&format!("{a}/policy"), &body)
+                    .map_err(|e| miette!("{e}"))?,
             )
         }
         PolicyCmd::Clear {
@@ -467,11 +471,13 @@ fn run_policy(cmd: PolicyCmd) -> Result<()> {
             open,
             due,
             late_due,
+            limits,
         } => {
             let (api, a) = assignment_path(course, &assignment)?;
             let fields: Vec<&str> = [("open", open), ("due", due), ("late_due", late_due)]
                 .into_iter()
                 .filter_map(|(f, on)| on.then_some(f))
+                .chain(limits.named())
                 .collect();
             let q = manage::query(&[("fields", (!fields.is_empty()).then(|| fields.join(",")))]);
             manage::policy(

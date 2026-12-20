@@ -892,7 +892,7 @@ pub struct MemberChange {
 
 /// A student's own policy (`GET …/assignments/{a}/policy/students`, staff):
 /// its dates, field by field.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StudentPolicyView {
     pub email: String,
     pub name: String,
@@ -906,6 +906,13 @@ pub struct StudentPolicyView {
     pub set_at: String,
     /// One of their deadlines is now earlier than the course's.
     pub earlier: bool,
+    /// Their own limits, by key (`attempts`, `time_limit`, …), as text; a
+    /// time limit may be a multiplier (`1.5x`) of the course's.
+    #[serde(default)]
+    pub limits: std::collections::BTreeMap<String, String>,
+    /// Their time limit doesn't fit their window.
+    #[serde(default)]
+    pub fit: Option<FitWarning>,
 }
 
 /// `POST …/policy/students/import`: whose policies were (or would be) set.
@@ -916,6 +923,35 @@ pub struct PolicyImport {
     /// Students whose own policy was replaced.
     pub replaced: usize,
     pub skipped: Vec<SkippedRow>,
+    /// Those imported whose time limit won't fit their window.
+    #[serde(default)]
+    pub fit: Vec<FitWarning>,
+}
+
+/// Someone whose time limit is longer than their window (open to close):
+/// starting at open, they still can't have all of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FitWarning {
+    pub email: String,
+    pub name: String,
+    /// Their time limit, e.g. "2 hours 30 minutes".
+    pub limit: String,
+    /// Their window, open to close.
+    pub window: String,
+}
+
+/// One of an assignment's limits in effect (`attempts`, `time_limit`, …),
+/// where it comes from, and what a course's edit of it replaces.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Setting {
+    pub key: String,
+    /// As text: `2`, `unlimited`, `90m`, `none` (no time limit), `true`,
+    /// `15m,5m,1m`, `latest`, …
+    pub value: String,
+    /// `course` (an edit), `file` (the assignment file's) or `default`.
+    pub from: String,
+    /// The file's value, else the default.
+    pub file: String,
 }
 
 /// One of an assignment's dates in effect, and where it comes from.
@@ -928,7 +964,7 @@ pub struct DateField {
 }
 
 /// `GET …/assignments/{a}/policy`: the dates in effect, field by field.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicyShown {
     pub open: Option<DateField>,
     pub due: Option<DateField>,
@@ -938,4 +974,24 @@ pub struct PolicyShown {
     /// The assignment file's own dates, for "reset to the file's".
     #[serde(default)]
     pub file: DatesView,
+    /// The limits in effect: attempts and counting, and for a workspace
+    /// assignment its workspace group.
+    #[serde(default)]
+    pub limits: Vec<Setting>,
+    /// A workspace assignment (it has the workspace group).
+    #[serde(default)]
+    pub workspace: bool,
+    /// What the file asks for a session's workspace (`cpu 2, memory 2Gi`).
+    #[serde(default)]
+    pub resources: Option<String>,
+    /// Staff only: the students whose time limit won't fit their window.
+    #[serde(default)]
+    pub fit: Vec<FitWarning>,
+}
+
+impl PolicyShown {
+    /// The limit `key` in effect, if shown.
+    pub fn limit(&self, key: &str) -> Option<&Setting> {
+        self.limits.iter().find(|s| s.key == key)
+    }
 }

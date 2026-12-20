@@ -141,7 +141,9 @@ impl AssignmentFiles {
     /// is set. Starter and solution are optional (no solution ⇒ validation is
     /// skipped, not failed).
     pub fn problems(&self, assignment: &AssignmentYaml) -> Vec<String> {
-        let mut problems = assignment.policy_block().problems();
+        let mut problems = assignment
+            .policy_block()
+            .problems(&assignment.environment.platform.kind);
         if let Some(testing) = &assignment.testing
             && self.tests.is_none()
         {
