@@ -283,6 +283,7 @@ pub async fn show(
             assignment,
             rules: crate::student::rules(&state, &a).await?,
             highest: p.highest_for(Some(current.user.id)),
+            scores_note: p.scores_note(Some(current.user.id)),
         })
         .into_response());
     }

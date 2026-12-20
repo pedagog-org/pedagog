@@ -1455,6 +1455,16 @@ mod tests {
         assert_eq!(r["tests"][0]["feedback"][0]["steps"][0]["reason"], "pushes");
         assert_eq!(r["hidden_until"], serde_json::json!(["release"]));
         assert_eq!(r["hidden_never"], true);
+        let page: StudentAssignmentPage =
+            serde_json::from_value(json(get(&format!("{url}{BASE}"), &alice).await).await).unwrap();
+        assert_eq!(
+            page.scores_note.unwrap().lines(),
+            [
+                "1 hidden test (4 points) isn't included: results when released.",
+                "1 hidden test (3 points) isn't included: results not shown."
+            ],
+            "the list's note, from a graded run on the current build"
+        );
         assert!(!mine.to_string().contains("assert 3 == 4") && !mine.to_string().contains("trace"));
 
         let bob = login(&url, &outbox, "bob@ufl.edu").await;

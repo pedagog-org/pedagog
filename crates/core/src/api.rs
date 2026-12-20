@@ -215,6 +215,10 @@ pub struct StudentAssignmentPage {
     /// not their latest.
     #[serde(default)]
     pub highest: bool,
+    /// What their submissions list says about the tests behind its scores,
+    /// from the current build's results (`None`: none to read).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scores_note: Option<crate::view::ScoresNote>,
 }
 
 /// One of your courses on Home, with what needs you.
