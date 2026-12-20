@@ -1099,6 +1099,15 @@ mod browser {
         });
         settle(10).await;
         assert!(text(&popup, ".dialog-b").contains("must include linked_list.py"));
+        assert!(text(&popup, ".dialog-b").contains("Count toward their attempts"));
+        let ticks = all(&popup, ".dialog-b input[type=checkbox]");
+        assert_eq!(ticks.len(), 1);
+        assert!(
+            ticks[0]
+                .unchecked_ref::<web_sys::HtmlInputElement>()
+                .checked(),
+            "it uses one of their attempts by default"
+        );
         let send = popup
             .query_selector(".dialog-f .btn-primary")
             .unwrap()

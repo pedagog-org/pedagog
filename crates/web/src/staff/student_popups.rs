@@ -29,11 +29,13 @@ pub enum CountsAt {
     Chosen(String),
 }
 
-/// The submit query: `?for=…&at=…` and, when sending anyway, `&skip=required,size`.
-/// `email` and a chosen `at` are already encoded.
-pub fn submit_query(email: &str, at: &str, skip: bool) -> String {
+/// The submit query: `?for=…&at=…`, `&skip=required,size` when sending anyway,
+/// and `&attempt=false` when it isn't one of their attempts. `email` and a
+/// chosen `at` are already encoded.
+pub fn submit_query(email: &str, at: &str, skip: bool, attempt: bool) -> String {
     let skip = if skip { "&skip=required,size" } else { "" };
-    format!("?for={email}&at={at}{skip}")
+    let attempt = if attempt { "" } else { "&attempt=false" };
+    format!("?for={email}&at={at}{skip}{attempt}")
 }
 
 /// How late a time is against the deadline, in a few words (`None`: on time).
@@ -133,6 +135,7 @@ fn submit_for(
     let rules = page.rules.clone().unwrap_or_default();
     let files = RwSignal::new_local(Vec::<Picked>::new());
     let anyway = RwSignal::new(false);
+    let attempt = RwSignal::new(true);
     let at = RwSignal::new(CountsAt::Now);
     let progress = RwSignal::new(None::<f64>);
     let checked = {
@@ -175,7 +178,12 @@ fn submit_for(
         };
         let url = format!(
             "{path}{}",
-            submit_query(&email, &when, !checked.get_untracked().ok())
+            submit_query(
+                &email,
+                &when,
+                !checked.get_untracked().ok(),
+                attempt.get_untracked(),
+            )
         );
         let list = files.get_untracked();
         let who = who.clone();
@@ -304,6 +312,11 @@ fn submit_for(
                 _ => None,
             }}
         </fieldset>
+        <label class="check small">
+            <input type="checkbox" prop:checked=move || attempt.get() on:change=move |e| attempt.set(event_target_checked(&e))/>
+            <span class="stack"><span>"Count toward their attempts"</span>
+                <span class="hint">"Unticked, it doesn’t use one of their attempts. Staff are never refused at their limit."</span></span>
+        </label>
         <span class="xs faint">{format!("It counts for {first} as soon as it’s graded.")}</span>
         {move || progress.get().map(|p| view! { <div class="meter" role="progressbar"><span style=format!("width: {:.0}%", p * 100.0)></span></div> })}
     }
@@ -431,10 +444,18 @@ mod tests {
 
     #[test]
     fn the_query_says_for_whom_when_and_what_to_skip() {
-        assert_eq!(submit_query("a%40x", "now", false), "?for=a%40x&at=now");
         assert_eq!(
-            submit_query("a%40x", "last", true),
+            submit_query("a%40x", "now", false, true),
+            "?for=a%40x&at=now"
+        );
+        assert_eq!(
+            submit_query("a%40x", "last", true, true),
             "?for=a%40x&at=last&skip=required,size"
+        );
+        assert_eq!(
+            submit_query("a%40x", "now", false, false),
+            "?for=a%40x&at=now&attempt=false",
+            "not one of their attempts"
         );
     }
 
