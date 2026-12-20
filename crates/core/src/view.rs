@@ -542,6 +542,10 @@ pub struct ScoresNote {
     pub hidden: Vec<HiddenGroup>,
 }
 
+fn n(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 impl ScoresNote {
     pub fn of(results: &Results, ended: bool, released: bool) -> ScoresNote {
         let view = student_view(results, &results.visibilities(), ended, released);
@@ -558,13 +562,16 @@ impl ScoresNote {
         }
     }
 
-    /// "Scores include 2 tests with hidden details and 1 score-only test.",
-    /// then a line per timing: "2 hidden tests (5 points) aren't included:
-    /// results when released."
+    /// [`ScoresNote::kinds`], then [`ScoresNote::hidden_lines`].
     pub fn lines(&self) -> Vec<String> {
-        let mut lines = Vec::new();
-        let n =
-            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        self.kinds()
+            .into_iter()
+            .chain(self.hidden_lines())
+            .collect()
+    }
+
+    /// "Scores include 2 tests with hidden details and 1 score-only test."
+    pub fn kinds(&self) -> Option<String> {
         let kinds: Vec<String> = [
             (self.details_hidden > 0).then(|| {
                 n(
@@ -579,9 +586,13 @@ impl ScoresNote {
         .into_iter()
         .flatten()
         .collect();
-        if !kinds.is_empty() {
-            lines.push(format!("Scores include {}.", kinds.join(" and ")));
-        }
+        (!kinds.is_empty()).then(|| format!("Scores include {}.", kinds.join(" and ")))
+    }
+
+    /// A line per timing: "2 hidden tests (5 points) aren't included:
+    /// results when released."
+    pub fn hidden_lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
         for g in &self.hidden {
             let tests = g.tests + g.named.len();
             let points = g.points + g.named.iter().map(|t| t.points).sum::<f64>();
