@@ -7,7 +7,8 @@ use walkdir::WalkDir;
 
 use pedagog_core::recipe::os::OsDef;
 use pedagog_core::recipe::platform::PlatformRecipe;
-use pedagog_core::recipe::primitives::{Ingredient, IngredientSource};
+use pedagog_core::recipe::primitives::ingredient::vend_path;
+use pedagog_core::recipe::primitives::{Ingredient, IngredientFile, IngredientSource};
 use pedagog_core::recipe::toolchain::ToolchainRecipe;
 
 use crate::cli::VendArgs;
@@ -41,18 +42,27 @@ pub fn run_vend(args: VendArgs, dirs: Vec<PathBuf>) -> Result<()> {
             println!("Vending {} ... nothing to vend", target.label);
             continue;
         }
-        for ingredient in &target.ingredients {
-            let out_dir = target.recipe_dir.join("ingredients").join(&target.label);
-            std::fs::create_dir_all(&out_dir)
+        // Every target's file: a build picks its own.
+        for (to, file) in target.ingredients.iter().flat_map(|i| {
+            i.all_files()
+                .into_iter()
+                .map(|(t, f)| (vend_path(t, &i.output), f))
+        }) {
+            let out_path = target
+                .recipe_dir
+                .join("ingredients")
+                .join(&target.label)
+                .join(&to);
+            let out_dir = out_path.parent().unwrap_or(&out_path);
+            std::fs::create_dir_all(out_dir)
                 .map_err(|e| miette!("failed to create {}: {}", out_dir.display(), e))?;
-            let out_path = out_dir.join(&ingredient.output);
-            print!("Vending {} ... {} ", target.label, ingredient.output);
-            if is_cached(ingredient, &out_path) {
+            print!("Vending {} ... {to} ", target.label);
+            if is_cached(file, &out_path) {
                 println!("✓ (cached)");
                 continue;
             }
-            let fetched = fetch(ingredient, &out_path)
-                .and_then(|()| verify_sha256(&out_path, &ingredient.sha256));
+            let fetched =
+                fetch(file, &out_path).and_then(|()| verify_sha256(&out_path, &file.sha256));
             match fetched {
                 Ok(()) => println!("✓"),
                 Err(e) => {
@@ -78,11 +88,13 @@ fn prune(dirs: &[PathBuf], targets: &[RecipeTarget]) -> Result<Vec<PathBuf>> {
     let declared: std::collections::HashSet<PathBuf> = targets
         .iter()
         .flat_map(|t| {
-            t.ingredients.iter().map(|i| {
-                t.recipe_dir
-                    .join("ingredients")
-                    .join(&t.label)
-                    .join(&i.output)
+            t.ingredients.iter().flat_map(|i| {
+                i.all_files().into_iter().map(|(target, _)| {
+                    t.recipe_dir
+                        .join("ingredients")
+                        .join(&t.label)
+                        .join(vend_path(target, &i.output))
+                })
             })
         })
         .collect();
@@ -112,8 +124,8 @@ fn prune(dirs: &[PathBuf], targets: &[RecipeTarget]) -> Result<Vec<PathBuf>> {
     Ok(removed)
 }
 
-fn fetch(ingredient: &Ingredient, out_path: &Path) -> Result<(), String> {
-    match &ingredient.source {
+fn fetch(file: &IngredientFile, out_path: &Path) -> Result<(), String> {
+    match &file.source {
         IngredientSource::Github(gh) => github::download(gh, out_path)?,
         IngredientSource::Url(url) => {
             let status = Command::new("curl")
@@ -130,8 +142,8 @@ fn fetch(ingredient: &Ingredient, out_path: &Path) -> Result<(), String> {
 
 /// A previously vended file is reused while it still matches its checksum
 /// (otherwise it's deleted and fetched again).
-fn is_cached(ingredient: &Ingredient, path: &Path) -> bool {
-    path.exists() && verify_sha256(path, &ingredient.sha256).is_ok()
+fn is_cached(file: &IngredientFile, path: &Path) -> bool {
+    path.exists() && verify_sha256(path, &file.sha256).is_ok()
 }
 
 /// Refuses (and deletes) a download whose SHA-256 isn't the recipe's.
@@ -299,6 +311,8 @@ mod tests {
         let ing = dir.join("ingredients");
         for (path, content) in [
             ("platform/workspace/code-server.deb", "new"),
+            ("platform/workspace/linux-x64/cs.deb", "new"),
+            ("platform/workspace/linux-x64/old.deb", "stale"),
             ("platform/interactive/code-server.deb", "stale"),
             ("toolchain/python/3.12/notes.txt", "stale"),
             (".keep", ""),
@@ -310,9 +324,13 @@ mod tests {
             "output: code-server.deb\nurl: https://example.com/cs.deb\nsha256: {HELLO}\n"
         ))
         .unwrap();
+        let per_target: Ingredient = serde_yaml::from_str(&format!(
+            "output: cs.deb\nfiles:\n  linux-x64:\n    url: https://example.com/cs.deb\n    sha256: {HELLO}\n"
+        ))
+        .unwrap();
         let targets = [RecipeTarget {
             label: "platform/workspace".into(),
-            ingredients: vec![ingredient],
+            ingredients: vec![ingredient, per_target],
             recipe_dir: dir.clone(),
         }];
         let mut removed = prune(std::slice::from_ref(&dir), &targets).unwrap();
@@ -321,10 +339,12 @@ mod tests {
             removed,
             [
                 PathBuf::from("ingredients/platform/interactive/code-server.deb"),
+                PathBuf::from("ingredients/platform/workspace/linux-x64/old.deb"),
                 PathBuf::from("ingredients/toolchain/python/3.12/notes.txt"),
             ]
         );
         assert!(ing.join("platform/workspace/code-server.deb").exists());
+        assert!(ing.join("platform/workspace/linux-x64/cs.deb").exists());
         assert!(ing.join(".keep").exists());
         assert!(
             !ing.join("platform/interactive").exists(),
@@ -344,11 +364,8 @@ mod tests {
         assert!(path.exists());
     }
 
-    fn ingredient(sha256: &str) -> Ingredient {
-        serde_yaml::from_str(&format!(
-            "output: f\nurl: 'https://example.com/f'\nsha256: {sha256}\n"
-        ))
-        .unwrap()
+    fn ingredient(sha256: &str) -> IngredientFile {
+        serde_yaml::from_str(&format!("url: 'https://example.com/f'\nsha256: {sha256}\n")).unwrap()
     }
 
     #[test]

@@ -133,7 +133,8 @@ async fn plan_builds(
         if only.is_some_and(|o| o != id) || in_flight.contains(&id) {
             continue;
         }
-        let spec = resolve_base(os_id, store).map_err(|e| anyhow!(e))?;
+        let spec =
+            resolve_base(os_id, store, crate::config::BUILD_TARGET).map_err(|e| anyhow!(e))?;
         let ImageSpec::Base { image, .. } = &spec else {
             continue;
         };

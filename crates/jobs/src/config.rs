@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use pedagog_core::env::Env;
+use pedagog_core::recipe::primitives::Target;
 use pedagog_k8s::Disk;
 use pedagog_k8s::build::BuildEnv;
 use pedagog_k8s::grade::RunSize;
@@ -11,6 +12,15 @@ use pedagog_store::objects::ObjectsConfig;
 
 use crate::archive::Limits;
 use crate::submissions::SubmissionLimits;
+
+/// jobs builds for the processor it runs on: its build pods go to nodes like
+/// it (`kubernetes.io/arch`), and each ingredient gives that target's file.
+#[cfg(target_arch = "aarch64")]
+pub const BUILD_TARGET: Target = Target::LinuxArm64;
+#[cfg(target_arch = "x86_64")]
+pub const BUILD_TARGET: Target = Target::LinuxX64;
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+compile_error!("jobs builds on linux-arm64 or linux-x64 nodes only");
 
 pub const DATABASE_URL: &str = "DATABASE_URL";
 pub const RECIPES_DIR: &str = "PEDAGOG_RECIPES_DIR";
@@ -218,6 +228,7 @@ impl Config {
                 .build_cache
                 .then(|| format!("{}/pedagog/cache", self.registry)),
             disk: self.build_disk.clone(),
+            target: BUILD_TARGET,
         })
     }
 }
