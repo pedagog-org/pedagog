@@ -649,6 +649,16 @@ impl Dates {
         }
     }
 
+    /// Someone's dates: `own` (a student's own) over the course's edits over
+    /// the file's, field by field.
+    pub fn layered(file: &Dates, course: &DateEdits, own: Option<&DateEdits>) -> Dates {
+        let course = Dates::merged(file, course);
+        match own {
+            Some(own) => Dates::over(&course, own),
+            None => course,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.open.is_none() && self.due.is_none() && self.late_due.is_none()
     }
@@ -816,6 +826,33 @@ mod tests {
         let no_late: DateEdits = serde_json::from_str(r#"{"late_due": "none"}"#).unwrap();
         assert_eq!(Dates::merged(&file, &no_late).late_due, None);
         assert_eq!(Dates::merged(&file, &no_late).due, file.due);
+    }
+
+    #[test]
+    fn someones_dates_are_their_own_over_the_courses_over_the_files() {
+        let at = |s: &str| Instant::try_from(s.to_owned()).unwrap();
+        let file: Dates = serde_json::from_str(
+            r#"{"open": "2026-10-01T09:00:00Z", "due": "2026-10-20T23:59:00Z"}"#,
+        )
+        .unwrap();
+        let course: DateEdits = serde_json::from_str(r#"{"due": "2026-10-21T23:59:00Z"}"#).unwrap();
+        let own: DateEdits =
+            serde_json::from_str(r#"{"late_due": "2026-10-25T23:59:00Z"}"#).unwrap();
+        assert_eq!(
+            Dates::layered(&file, &course, None),
+            Dates::merged(&file, &course),
+            "no own policy: the course's"
+        );
+        let mine = Dates::layered(&file, &course, Some(&own));
+        assert_eq!(mine.open, Some(Open::At(at("2026-10-01T09:00:00Z"))));
+        assert_eq!(mine.due, Some(at("2026-10-21T23:59:00Z")));
+        assert_eq!(mine.late_due, Some(Late::At(at("2026-10-25T23:59:00Z"))));
+        let none: DateEdits = serde_json::from_str(r#"{"due": "none"}"#).unwrap();
+        assert_eq!(
+            Dates::layered(&file, &none, Some(&own)).late_due,
+            None,
+            "the course took the due date away: no late window, even their own"
+        );
     }
 
     #[test]

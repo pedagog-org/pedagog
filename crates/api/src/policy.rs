@@ -52,11 +52,8 @@ impl Policy {
 
     /// `user`'s dates: their own over the course's, field by field.
     pub fn dates_for(&self, user: Option<i64>) -> Dates {
-        let course = self.dates();
-        match user.and_then(|u| self.students.get(&u)) {
-            Some(own) => Dates::over(&course, &own.dates),
-            None => course,
-        }
+        let own = user.and_then(|u| self.students.get(&u));
+        Dates::layered(&self.file.dates, &self.course.dates, own.map(|o| &o.dates))
     }
 
     /// `user`'s limits: their own, then the course's, then the file's.
@@ -67,7 +64,8 @@ impl Policy {
 
     /// `user`'s clock: their window and time limit.
     pub fn clock_for(&self, user: Option<i64>) -> Clock {
-        Clock::of(&self.dates_for(user), &self.rules_for(user))
+        let own = user.and_then(|u| self.students.get(&u));
+        Clock::layered(&self.file, &self.course, own)
     }
 
     /// Whether `user`'s time limit doesn't fit their window, said for staff.

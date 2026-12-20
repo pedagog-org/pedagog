@@ -8,7 +8,7 @@
 
 use time::{Duration, OffsetDateTime};
 
-use crate::recipe::policy::{Dates, Open, Rules};
+use crate::recipe::policy::{AssignmentPolicy, Dates, Open, PolicyEdits, Rules};
 
 /// One student's clock: their window and time limit, from their effective
 /// dates and rules.
@@ -69,6 +69,17 @@ impl Clock {
         }
     }
 
+    /// Someone's clock: `own` (a student's own policy) over the course's
+    /// edits over the file's.
+    pub fn layered(
+        file: &AssignmentPolicy,
+        course: &PolicyEdits,
+        own: Option<&PolicyEdits>,
+    ) -> Clock {
+        let dates = Dates::layered(&file.dates, &course.dates, own.map(|o| &o.dates));
+        Clock::of(&dates, &Rules::of(file, course, own))
+    }
+
     /// When `attempt` ends; `None` when nothing ends it (no limit, no close
     /// and no end set).
     pub fn end(&self, attempt: &Attempt) -> Option<OffsetDateTime> {
@@ -116,7 +127,6 @@ mod tests {
     use time::format_description::well_known::Rfc3339;
 
     use super::*;
-    use crate::recipe::policy::{AssignmentPolicy, PolicyEdits};
 
     fn at(s: &str) -> OffsetDateTime {
         OffsetDateTime::parse(s, &Rfc3339).unwrap()
@@ -197,19 +207,53 @@ mod tests {
         let course = PolicyEdits::default();
         let own: PolicyEdits =
             serde_json::from_str(r#"{"dates": {"due": "2026-12-01T12:00:00Z"}}"#).unwrap();
-        let clock = |own: Option<&PolicyEdits>| {
-            let course_dates = Dates::merged(&file.dates, &course.dates);
-            let dates = own.map_or(course_dates.clone(), |o| {
-                Dates::over(&course_dates, &o.dates)
-            });
-            Clock::of(&dates, &Rules::of(&file, &course, own))
-        };
+        let clock = |own: Option<&PolicyEdits>| Clock::layered(&file, &course, own);
         let late = ready("2026-12-01T10:30:00Z");
         assert_eq!(clock(None).end(&late), Some(at("2026-12-01T11:00:00Z")));
         assert_eq!(
             clock(Some(&own)).end(&late),
             Some(at("2026-12-01T11:45:00Z")),
             "their own close leaves the whole limit"
+        );
+    }
+
+    #[test]
+    fn a_change_to_the_course_can_make_an_extension_stop_fitting() {
+        let file: AssignmentPolicy = serde_yaml::from_str(
+            "dates:\n  open: \"2026-12-01T09:00:00Z\"\n  due: \"2026-12-01T11:00:00Z\"\nworkspace:\n  time_limit: 60m\n",
+        )
+        .unwrap();
+        let mut own: PolicyEdits =
+            serde_json::from_str(r#"{"dates": {"due": "2026-12-01T12:00:00Z"}}"#).unwrap();
+        own.set_key("time_limit", "1.5x").unwrap();
+        let mut course = PolicyEdits::default();
+        assert_eq!(Clock::layered(&file, &course, Some(&own)).misfit(), None);
+        course.set_key("time_limit", "2h").unwrap();
+        assert_eq!(
+            Clock::layered(&file, &course, None).misfit(),
+            None,
+            "two hours fit the course's window"
+        );
+        assert_eq!(
+            Clock::layered(&file, &course, Some(&own)).misfit(),
+            None,
+            "1.5 × 2 hours: exactly their three hours"
+        );
+        course.set_key("time_limit", "150m").unwrap();
+        assert_eq!(
+            Clock::layered(&file, &course, Some(&own)).misfit(),
+            Some(Misfit {
+                limit: mins(225),
+                window: mins(180)
+            }),
+            "1.5 × 150 minutes won't fit their three hours"
+        );
+        assert_eq!(
+            Clock::layered(&file, &course, None).misfit(),
+            Some(Misfit {
+                limit: mins(150),
+                window: mins(120)
+            })
         );
     }
 
