@@ -249,7 +249,8 @@ Each test's result has five parts, each with its own visibility: `visible`, `hid
   Totals count what's shown; while some points are hidden, a score also says the real
   total ("8 / 8 now · 10 points total"; `points_total`), and once nothing is it's just
   "10 / 10" (the results page, the list rows, the course list and Home, `hammer results
-  show`). Their submissions list shows each score on what they can
+  show`, and the regrade and results-updated emails: "Score: 1 / 2 now -> 2 / 2 now · 10
+  points total", then "Score: 9 / 10 -> 10 / 10"). Their submissions list shows each score on what they can
   see, with a note from the current build's results (`StudentAssignmentPage.scores_note`,
   `core::view::ScoresNote`): "Scores include 2 tests with hidden details and 1
   score-only test." whenever there are any, and, while something worth points is
