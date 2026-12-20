@@ -408,9 +408,12 @@ pub async fn time(
         (_, Some(at)) => Some(parse_time("set_end", at)?),
         _ => None,
     };
+    // Only an earlier end needs notice: adding time never cuts anyone short.
+    let earlier = !matches!(need, Need::See);
     let paused = c.attempt.state == AttemptState::Paused;
     if let Some(end) = after
         && end < soonest
+        && earlier
         && !paused
     {
         return Err(refused(
@@ -1113,8 +1116,18 @@ mod tests {
         ready(&pool).await?;
         let (host, tab) = open_tab(&url, id, &alice).await;
         assert_eq!(ask(&url, &host, "/", Some(&tab)).await.0, 200);
-        // Its end passes before the controller's next tick.
+        // A minute left: a grader may still add one (no notice needed).
         let attempt = store::session(&pool, id).await?.unwrap().attempt.id;
+        store::set_end(&pool, attempt, now_ms() + 60_000, Change::default()).await?;
+        let ta = login(&url, &outbox, "ta@ufl.edu").await;
+        let more = post(
+            &format!("{url}/courses/cop3502-f26/sessions/{id}/time"),
+            serde_json::json!({"add_minutes": 1}),
+            Some(&ta),
+        )
+        .await;
+        assert_eq!(more.status(), 200);
+        // Its end passes before the controller's next tick.
         store::set_end(&pool, attempt, now_ms() - 1_000, Change::default()).await?;
         assert_eq!(ask(&url, &host, "/", Some(&tab)).await.0, 401);
         Ok(())
