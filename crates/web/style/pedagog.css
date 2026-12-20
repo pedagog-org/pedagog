@@ -542,7 +542,9 @@ svg.i-xs { width: 12px; height: 12px; vertical-align: -1px; }
 .hist { width: 184px; height: 40px; flex: none; }
 .hist .bar { fill: var(--accent); opacity: .8; } .hist .tl { fill: var(--text-3); font: 9px var(--font-sans); }
 .tri { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
-.tri-list { border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); min-width: 0; }
+.tri-list { border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); min-width: 0; overflow: hidden; }
+/* The last row's own bottom border sits under the list's border, not beside it. */
+.tri-list > :last-child { margin-bottom: -1px; }
 .tri-list > :first-child, .tri-list > :first-child > :first-child { border-radius: var(--r-lg) var(--r-lg) 0 0; }
 .tri-peek { position: sticky; top: 16px; min-width: 0; }
 .inpeek { border-bottom: 1px solid var(--border); background: var(--surface-2); padding: 10px; }
