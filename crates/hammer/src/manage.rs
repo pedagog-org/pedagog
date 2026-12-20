@@ -1105,6 +1105,7 @@ pub fn results_staff(v: &serde_json::Value) -> Vec<String> {
             "feedback",
             "stdout",
             "error",
+            "name",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -1121,6 +1122,7 @@ pub fn results_staff(v: &serde_json::Value) -> Vec<String> {
             sees(&vis["feedback"]),
             sees(&vis["stdout"]),
             sees(&vis["error"]),
+            sees(&vis["name"]),
         ]);
     }
     lines.extend(table(&rows));
@@ -1185,6 +1187,15 @@ pub fn results_staff(v: &serde_json::Value) -> Vec<String> {
 
 /// `results show` for a student: what they may see now.
 pub fn results_mine(v: &serde_json::Value) -> Vec<String> {
+    // No hover in a terminal: the deadline's date goes inline.
+    let dated = |text: &str| match v["deadline"].as_str() {
+        Some(_) => text.replacen(
+            "the deadline",
+            &format!("the deadline ({})", when(&v["deadline"])),
+            1,
+        ),
+        None => text.to_owned(),
+    };
     let mut head = format!("#{}", v["submission"]);
     if v["counts"].as_bool() == Some(true) {
         head.push_str(" (counts)");
@@ -1208,36 +1219,32 @@ pub fn results_mine(v: &serde_json::Value) -> Vec<String> {
     }
     let r = &v["results"];
     let mut lines = vec![format!(
-        "{head}: {}/{} on the tests shown",
-        num(&r["score"]),
-        num(&r["total"])
+        "{head}: {}",
+        pedagog_core::view::score_said(
+            r["score"].as_f64().unwrap_or_default(),
+            r["total"].as_f64().unwrap_or_default(),
+            r["points_total"].as_f64(),
+        )
     )];
     let tests = r["tests"].as_array().cloned().unwrap_or_default();
     let rows: Vec<Vec<String>> = tests
         .iter()
         .map(|t| {
-            vec![
+            let withheld: Option<pedagog_core::view::Withheld> =
+                serde_json::from_value(t["withheld"].clone()).ok();
+            let mut row = vec![
                 str_of(t, "name"),
                 str_of(t, "status"),
                 format!("{}/{}", num(&t["score"]), num(&t["max"])),
-            ]
+            ];
+            row.extend(withheld.map(|w| dated(w.said())));
+            row
         })
         .collect();
     lines.extend(table(&rows));
-    let hidden: Vec<&str> = r["hidden_until"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|w| w.as_str())
-        .collect();
-    if !hidden.is_empty() {
-        lines.push(format!(
-            "some tests are hidden until {}",
-            hidden.join(", others until ")
-        ));
-    } else if r["hidden_never"].as_bool() == Some(true) {
-        lines.push("some tests aren't shown".to_owned());
-    }
+    let hidden: Vec<pedagog_core::view::HiddenGroup> =
+        serde_json::from_value(r["hidden"].clone()).unwrap_or_default();
+    lines.extend(hidden.iter().flat_map(|g| g.lines()).map(|l| dated(&l)));
     for t in &tests {
         let mut detail = Vec::new();
         for item in t["feedback"].as_array().into_iter().flatten() {
@@ -1757,6 +1764,25 @@ mod tests {
     }
 
     #[test]
+    fn staff_see_whether_each_tests_name_reaches_the_student() {
+        let part = |shown: bool, value: &str| json!({"shown": shown, "value": value, "why": ""});
+        let staff = json!({"email": "ann@ufl.edu", "name": "Ann", "submission": 7, "counts": true,
+            "late": null, "current_build": 14, "run": {"status": "graded", "build": 14},
+            "tests": [{"name": "find", "status": "pass", "score": 2.0, "max": 2.0,
+                "visibility": {"score": part(true, "visible"), "feedback": part(false, "hidden"),
+                    "stdout": part(false, "hidden"), "error": part(false, "after_end"),
+                    "name": part(false, "hidden")}}]});
+        let lines = results_staff(&staff);
+        let head = lines
+            .iter()
+            .find(|l| l.starts_with("test"))
+            .expect("the table");
+        assert!(head.trim_end().ends_with("error           name"), "{head}");
+        let row = lines.iter().find(|l| l.starts_with("find")).expect("a row");
+        assert!(row.ends_with("after deadline  never"), "{row}");
+    }
+
+    #[test]
     fn results_read_well() {
         let st = |score: f64, total: f64, passed: u32, tests: u32, sees: bool| json!({"score": score, "total": total, "passed": passed, "tests": tests, "student_sees": sees});
         let list = json!({"rows": [
@@ -1787,8 +1813,16 @@ mod tests {
         );
 
         let mine = json!({"submission": 133, "counts": true, "late": "2 hours", "status": "graded",
-            "results": {"score": 2.0, "total": 2.0, "hidden_until": ["release"], "hidden_never": false,
-              "tests": [{"name": "push", "status": "pass", "score": 2.0, "max": 2.0,
+            "deadline": "2026-10-24T03:59:00Z",
+            "results": {"score": 2.0, "total": 2.0, "hidden_until": ["release"], "hidden_never": true,
+              "points_total": 11.0,
+              "hidden": [{"until": "release", "tests": 2, "parts": 1, "points": 6.0, "extra_credit": 2.0,
+                          "named": [{"name": "handles empty list", "points": 2.0}]},
+                         {"until": "never", "tests": 1, "parts": 0, "points": 3.0, "extra_credit": 0.0}],
+              "tests": [{"name": "Test 4", "status": "fail", "score": 0.0, "max": 2.0, "withheld": {"kind": "score_only"}},
+                        {"name": "pop", "status": "pass", "score": 1.0, "max": 1.0,
+                         "withheld": {"kind": "details", "until": "deadline"}},
+                        {"name": "push", "status": "pass", "score": 2.0, "max": 2.0,
                          "feedback": [{"name": "push", "score": 2.0, "max": 3.0, "steps": [
                              {"result": "pass", "points": 2.0, "worth": 2.0, "reason": "pushes"},
                              {"result": "fail", "points": 0.0, "worth": 1.0, "reason": "pops", "message": "pop() lost it"}]}],
@@ -1796,9 +1830,13 @@ mod tests {
         assert_eq!(
             results_mine(&mine),
             [
-                "#133 (counts), late by 2 hours: 2/2 on the tests shown",
-                "push  pass  2/2",
-                "some tests are hidden until release",
+                "#133 (counts), late by 2 hours: 2 / 2 now · 11 points total",
+                "Test 4  fail  0/2  score only",
+                "pop     pass  1/1  details after the deadline (2026-10-24 03:59 UTC)",
+                "push    pass  2/2",
+                "handles empty list · 2 points · results when released",
+                "2 hidden tests and 1 hidden part · 6 points, plus up to 2 extra credit · results when released",
+                "1 hidden test · 3 points · results not shown",
                 "--- push ---",
                 "  push  2/3",
                 "    ✓ +2 pushes",

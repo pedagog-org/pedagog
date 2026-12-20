@@ -865,10 +865,7 @@ fn solution(_: &Env) -> String {
 
 fn submissions_are_graded(e: &Env) -> Result<String> {
     let (_, out) = e.submit(&student("good"), UPLOAD_ID, &[&solution(e), "--wait"])?;
-    require(
-        out.contains("(counts), on time: 10/10 on the tests shown"),
-        || out.clone(),
-    )?;
+    require(out.contains("(counts), on time: 10 / 10"), || out.clone())?;
     *e.good_first.lock().map_err(|x| x.to_string())? =
         first_number_after(&out, "submission ").map(str::to_owned);
     let buggy = e.file("buggy-sub").display().to_string();
@@ -876,9 +873,7 @@ fn submissions_are_graded(e: &Env) -> Result<String> {
     let names_it = out
         .lines()
         .any(|l| l.contains("pop_front") && l.contains("fail"));
-    require(out.contains("9/10 on the tests shown") && names_it, || {
-        out.clone()
-    })?;
+    require(out.contains("9 / 10") && names_it, || out.clone())?;
     Ok("the solution grades 10/10; a buggy one 9/10, naming the failing test".into())
 }
 
@@ -1058,7 +1053,7 @@ fn finder_zip_is_cleaned(e: &Env) -> Result<String> {
         "dropped the wrapping folder hw1/",
         "ignored by the assignment's rules: notes.txt",
         "dropped 2 OS file",
-        "10/10 on the tests shown",
+        "10 / 10",
     ];
     require(all.iter().all(|w| out.contains(w)), || out.clone())?;
     Ok("zip: wrapping folder, notes.txt and OS clutter dropped; graded 10/10".into())
@@ -1578,9 +1573,9 @@ fn visibility_and_release(e: &Env) -> Result<String> {
         .says(&["results", "release", UPLOAD_ID, "-c", &e.course])?;
     let (_, after) = good.says(&["results", "show", UPLOAD_ID, "-c", &e.course])?;
     require(
-        before.contains("9/9 on the tests shown")
-            && before.contains("hidden until")
-            && after.contains("11/11 on the tests shown"),
+        before.contains("9 / 9 now · 11 points total")
+            && before.contains("handles a thousand elements · 2 points · results when released")
+            && after.contains("11 / 11"),
         || format!("before: {before} / after: {after}"),
     )?;
     let mail = mail_after(
@@ -1827,13 +1822,14 @@ fn web_submit(e: &Env) -> Result<String> {
             .text()
             .await
             .map_err(cmd)?;
-        require(of.starts_with(&format!("/ {got} ")), || {
-            format!("the score shown is {got} {of}")
-        })?;
+        require(
+            of == format!("/ {got}") || of.starts_with(&format!("/ {got} now")),
+            || format!("the score shown is {got} {of}"),
+        )?;
         let history = element(&c, Duration::from_secs(30), "#hist-h + .card li").await?;
         let row = history.text().await.map_err(cmd)?;
         require(
-            row.contains(&format!("{got}/{got} shown")) && row.contains("Counts"),
+            row.contains(&format!("{got} / {got}")) && row.contains("Counts"),
             || format!("the history row says {row:?}"),
         )?;
         Ok(format!(
@@ -1864,7 +1860,9 @@ fn nested_feedback(e: &Env) -> Result<String> {
         "v[p] = r[i][free]",
     )?;
     let (_, out) = e.submit(&who, NESTED_ID, &[&buggy.display().to_string(), "--wait"])?;
-    require(out.contains("26.5/28 on the tests shown"), || out.clone())?;
+    require(out.contains("26.5 / 28 now · 32 points total"), || {
+        out.clone()
+    })?;
     const HELD: &str = "C (shown when results are released)";
     const FAILED: &str = "A·v isn't zero for vector 1";
     let (_, before) = who.says(&["results", "show", NESTED_ID, "-c", &e.course])?;
@@ -1874,7 +1872,9 @@ fn nested_feedback(e: &Env) -> Result<String> {
         .skip_while(|l| !l.contains("Null space"))
         .any(|l| l.contains(FAILED));
     require(
-        before.contains("26.5/28 on the tests shown") && under_null_space && !before.contains(HELD),
+        before.contains("26.5 / 28 now · 32 points total")
+            && under_null_space
+            && !before.contains(HELD),
         || format!("before release: {before}"),
     )?;
 
@@ -1943,10 +1943,9 @@ fn nested_feedback(e: &Env) -> Result<String> {
     require(released, || out.clone())?;
     let who = student("nested");
     let (_, after) = who.says(&["results", "show", NESTED_ID, "-c", &e.course])?;
-    require(
-        after.contains("29.5/32 on the tests shown") && after.contains(HELD),
-        || format!("after release: {after}"),
-    )?;
+    require(after.contains("29.5 / 32") && after.contains(HELD), || {
+        format!("after release: {after}")
+    })?;
     Ok(format!(
         "nested parts validate (34/32 with extra credit); a failure five levels down reaches hammer and the page ({page}); a part hidden until release stays out of the totals (26.5/28), then joins them (29.5/32)"
     ))
