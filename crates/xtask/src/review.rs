@@ -807,7 +807,7 @@ fn where_block(w: &Where) -> String {
         }
     }
     out.push(format!(
-        "- Mail: http://localhost:{MAILPIT_PORT} (login codes are in the Subject; kind's login page also signs in without one)"
+        "- Mail: http://localhost:{MAILPIT_PORT} (sign-in codes are in each message's Subject; on kind, the sign-in page also works without one)"
     ));
     if !w.forwards {
         out.push(format!(
