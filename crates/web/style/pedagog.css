@@ -515,6 +515,7 @@ svg.i-xs { width: 12px; height: 12px; vertical-align: -1px; }
 .c-pass { color: var(--pass); } .c-fail { color: var(--fail); } .c-warn { color: var(--warn); }
 .acc { color: var(--accent-text); display: inline-flex; }
 [data-tip] { position: relative; }
+.tip-term { text-decoration: underline dotted; text-underline-offset: 2px; cursor: help; }
 [data-tip]:hover::after, [data-tip]:focus-visible::after {
   content: attr(data-tip); position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); z-index: 30;
   pointer-events: none; white-space: nowrap; font: 400 12.5px/1.4 var(--font-sans); background: var(--text); color: var(--bg);

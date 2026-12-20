@@ -10,7 +10,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use pedagog_core::changes::Changes;
 use pedagog_core::results::{Part, Results};
-use pedagog_core::view::student_view;
+use pedagog_core::view::{score_change_said, score_said, student_view};
 use pedagog_store::db::notices::{self as db, NewNotice, UnnotifiedRun};
 use pedagog_store::db::{accounts, assignments as builds_db, submissions};
 use pedagog_store::{Assignment, CourseRole, GradingRun, NoticeKind, RunStatus};
@@ -79,10 +79,10 @@ fn parsed(run: &GradingRun) -> Option<Results> {
         .and_then(|r| serde_json::from_str(r).ok())
 }
 
-/// The score a student sees of a run now, as `(score, total)`.
-fn shown_score(r: &Results, ended: bool, released: bool) -> (f64, f64) {
+/// The score a student sees of a run now: `(score, total, points_total)`.
+fn shown_score(r: &Results, ended: bool, released: bool) -> (f64, f64, Option<f64>) {
     let v = student_view(r, &r.visibilities(), ended, released);
-    (v.score, v.total)
+    (v.score, v.total, v.points_total)
 }
 
 fn plural(n: usize, one: &str) -> String {
@@ -147,7 +147,6 @@ fn regrade_body(
                 }
             }
         }
-        let fmt = |(s, t): (f64, f64)| format!("{s}/{t}");
         let also: Vec<String> = counts
             .iter()
             .filter(|(_, n)| *n > 0)
@@ -163,8 +162,11 @@ fn regrade_body(
         if was != Some(now_score) {
             lines.push(String::new());
             lines.push(match was {
-                Some(w) => format!("Score on the tests shown: {} -> {}", fmt(w), fmt(now_score)),
-                None => format!("Score on the tests shown: {}", fmt(now_score)),
+                Some(w) => format!("Score: {}", score_change_said(w, now_score)),
+                None => format!(
+                    "Score: {}",
+                    score_said(now_score.0, now_score.1, now_score.2)
+                ),
             });
         }
         if was == Some(now_score) && also.is_empty() && !always {
@@ -325,9 +327,9 @@ pub async fn notify(
         ];
         if let Some(r) = run.as_ref().and_then(parsed) {
             let ended = p.dates_for(Some(to.user_id)).ended(now);
-            let (s, t) = shown_score(&r, ended, released);
+            let (s, t, all) = shown_score(&r, ended, released);
             lines.push(String::new());
-            lines.push(format!("Score on the tests shown: {s}/{t}"));
+            lines.push(format!("Score: {}", score_said(s, t, all)));
         }
         lines.push(String::new());
         lines.push(to.see_them());
@@ -558,7 +560,8 @@ mod tests {
         );
         assert!(mail.body.starts_with("Hi Alice,"), "{}", mail.body);
         assert!(
-            mail.body.contains("Score on the tests shown: 1/2 -> 2/2"),
+            mail.body
+                .contains("Score: 1 / 2 now -> 2 / 2 now · 3 points total"),
             "{}",
             mail.body
         );
@@ -573,7 +576,7 @@ mod tests {
         );
         assert!(
             !mail.body.contains("/3"),
-            "the hidden test's points stay hidden"
+            "the score on what they see, not the raw 2/3"
         );
         Ok(())
     }
@@ -640,7 +643,9 @@ mod tests {
         assert_eq!(kinds, [NoticeKind::Release, NoticeKind::Manual]);
         assert!(notices[0].body.contains("are released") && !notices[0].body.contains("Score"));
         assert!(
-            notices[1].body.contains("Score on the tests shown: 2/2"),
+            notices[1]
+                .body
+                .contains("Score: 2 / 2 now · 3 points total"),
             "{}",
             notices[1].body
         );
