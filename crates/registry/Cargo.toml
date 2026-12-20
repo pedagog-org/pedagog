@@ -10,5 +10,11 @@ publish.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+# A registry program for the tests (tests/fake.rs).
+[[bin]]
+name = "fake-registry"
+path = "src/bin/fake-registry.rs"
+test = false
+
 [lints]
 workspace = true
