@@ -23,7 +23,8 @@ pub struct RegistryRecipe {
     pub namespace: Namespace,
     pub contract: u32,
     pub program: Program,
-    /// The hosts the program and fetched installs reach.
+    /// The hosts the program and fetched installs reach, as host rules
+    /// (`*.` one label, `**.` any depth).
     #[serde(default)]
     pub network: Vec<HostPattern>,
     #[serde(default)]

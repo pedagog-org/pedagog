@@ -616,7 +616,8 @@ warning "packages aren't installed yet: <names>" (`hammer plan` shows it too).
 - **`recipes/registries/<id>.yaml`:** `namespace`, `contract` (refused unless Pedagog
   speaks it, saying whether to update Pedagog or the program), `program` (`image`
   pinned by digest, `build` from a Containerfile in the recipes, or both), `network`
-  hosts, `needs` (`platform:` kind, `toolchain:` id), `context.requires` templates
+  hosts (host rules as in `environment.network`: `example.com`, `*.example.com` for one
+  label, `**.example.com` for any depth), `needs` (`platform:` kind, `toolchain:` id), `context.requires` templates
   (`{platform.<key>}`, `{toolchain.<id>}`) and `install.build`/`install.session`
   commands (`{file}`, `{files}`). A template may only name what `needs` declares, and
   every platform recipe of the needed kind must `provide` the keys it names.
