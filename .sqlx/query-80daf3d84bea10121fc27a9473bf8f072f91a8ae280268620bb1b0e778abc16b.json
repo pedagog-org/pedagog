@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO grading_runs (submission_id, build_id, reason, regrade_batch_id)\n         SELECT c.id, $2, $3, $4 FROM unnest($1::int8[]) AS c(id)\n          WHERE NOT $5 OR EXISTS (\n                SELECT 1 FROM grading_runs g\n                 WHERE g.id = (SELECT max(id) FROM grading_runs WHERE submission_id = c.id)\n                   AND g.build_id <> $2 AND g.status IN ('graded', 'error'))\n          ORDER BY c.id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Int8",
+        "Text",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "80daf3d84bea10121fc27a9473bf8f072f91a8ae280268620bb1b0e778abc16b"
+}

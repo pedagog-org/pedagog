@@ -91,7 +91,7 @@ pub fn Popups(
         Popup::RegradeOutdated => (
             format!("Regrade the {n} outdated"),
             view! {
-                <p>{format!("Grades {n} counting submissions again on {}. Until each finishes, its row shows “Regrading” with no score, for staff and for the student.",
+                <p>{format!("Grades {n} submissions again on {}: each student’s that counts, or under highest each of their graded ones. Until each finishes, its row shows “Regrading” with no score, for staff and for the student.",
                     build.map_or("the current build".to_owned(), |b| format!("build {b}")))}</p>
                 <div class="stack g-2"><span class="label" id="tell-l">"Tell students"</span><TellChoice tell=tell/></div>
             }.into_any(),

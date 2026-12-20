@@ -491,8 +491,9 @@ pub enum RegradeScope {
 }
 
 /// A regrade batch: a new run against `build` for each owner's counting
-/// submission (`All`), or only those graded on another build (`Outdated`),
-/// queued behind new submissions. Returns how many runs it queued.
+/// submission, and under `highest` each of their graded ones (`All`), or only
+/// those graded on another build (`Outdated`), queued behind new submissions.
+/// Returns how many runs it queued.
 pub(crate) async fn queue_regrades(
     tx: &mut sqlx::PgConnection,
     assignment_id: i64,
@@ -513,28 +514,16 @@ pub(crate) async fn queue_regrades(
     .fetch_one(&mut *tx)
     .await?
     .id;
+    let covered = crate::db::submissions::regrade_scope(tx, assignment_id).await?;
     let runs = sqlx::query!(
-        "WITH latest AS (
-             SELECT DISTINCT ON (owner) id, user_id
-               FROM (SELECT id, user_id, counted_at, COALESCE('u' || user_id, 's' || student_id) AS owner
-                       FROM submissions WHERE assignment_id = $1) owned
-              ORDER BY owner, counted_at DESC, id DESC),
-         active AS (
-             SELECT a.user_id, a.submission_id FROM submission_activations a
-              WHERE a.assignment_id = $1
-                AND NOT EXISTS (SELECT 1 FROM submissions s
-                                 WHERE s.assignment_id = a.assignment_id AND s.user_id = a.user_id
-                                   AND s.created_at > a.activated_at)),
-         counting AS (
-             SELECT COALESCE(ac.submission_id, l.id) AS id
-               FROM latest l LEFT JOIN active ac ON ac.user_id = l.user_id)
-         INSERT INTO grading_runs (submission_id, build_id, reason, regrade_batch_id)
-         SELECT c.id, $2, $3, $4 FROM counting c
+        "INSERT INTO grading_runs (submission_id, build_id, reason, regrade_batch_id)
+         SELECT c.id, $2, $3, $4 FROM unnest($1::int8[]) AS c(id)
           WHERE NOT $5 OR EXISTS (
                 SELECT 1 FROM grading_runs g
                  WHERE g.id = (SELECT max(id) FROM grading_runs WHERE submission_id = c.id)
-                   AND g.build_id <> $2 AND g.status IN ('graded', 'error'))",
-        assignment_id,
+                   AND g.build_id <> $2 AND g.status IN ('graded', 'error'))
+          ORDER BY c.id",
+        &covered,
         build,
         RunReason::Regrade.to_string(),
         batch,
@@ -562,8 +551,9 @@ pub(crate) async fn queue_regrades(
     Ok(i64::try_from(runs).unwrap_or(i64::MAX))
 }
 
-/// Regrade every counting submission whose results came from another build
-/// than the current one (`requested_by` asked). `None` without a current build.
+/// Regrade every counting submission (under `highest`, every graded one)
+/// whose results came from another build than the current one (`requested_by`
+/// asked). `None` without a current build.
 pub async fn regrade_outdated(
     pool: &PgPool,
     assignment_id: i64,
@@ -609,31 +599,19 @@ pub async fn outdated_if_current(
     assignment_id: i64,
     build: Option<i64>,
 ) -> sqlx::Result<i64> {
+    let mut conn = pool.acquire().await?;
+    let covered = crate::db::submissions::regrade_scope(&mut conn, assignment_id).await?;
     let n = sqlx::query_scalar!(
-        r#"WITH latest AS (
-               SELECT DISTINCT ON (owner) id, user_id
-                 FROM (SELECT id, user_id, counted_at, COALESCE('u' || user_id, 's' || student_id) AS owner
-                         FROM submissions WHERE assignment_id = $1) owned
-                ORDER BY owner, counted_at DESC, id DESC),
-           active AS (
-               SELECT a.user_id, a.submission_id FROM submission_activations a
-                WHERE a.assignment_id = $1
-                  AND NOT EXISTS (SELECT 1 FROM submissions s
-                                   WHERE s.assignment_id = a.assignment_id AND s.user_id = a.user_id
-                                     AND s.created_at > a.activated_at)),
-           counting AS (
-               SELECT COALESCE(ac.submission_id, l.id) AS id
-                 FROM latest l LEFT JOIN active ac ON ac.user_id = l.user_id)
-           SELECT count(*) AS "n!" FROM counting c
+        r#"SELECT count(*) AS "n!" FROM unnest($1::int8[]) AS c(id)
             WHERE EXISTS (
                   SELECT 1 FROM grading_runs g
                    WHERE g.id = (SELECT max(id) FROM grading_runs WHERE submission_id = c.id)
                      AND g.build_id IS DISTINCT FROM $2
                      AND g.status IN ('graded', 'error'))"#,
-        assignment_id,
+        &covered,
         build
     )
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await?;
     Ok(n)
 }
@@ -1405,8 +1383,9 @@ mod tests {
     async fn regrades_take_the_latest_by_counted_time(pool: PgPool) -> sqlx::Result<()> {
         use crate::db::accounts::upsert_user;
         use crate::db::queue::{claim_next, enqueue_validation};
+        use crate::db::submissions::NewSubmission;
         use crate::db::submissions::tests::current_build;
-        use crate::db::submissions::{NewSubmission, record_submission};
+        use crate::db::submissions::tests::record;
         use crate::{QueuedRun, SubmissionSource};
 
         let old = current_build(&pool, "ll", "img-a").await?;
@@ -1425,9 +1404,10 @@ mod tests {
             size_bytes: 1,
             receipt: "{}",
             activate: false,
+            attempt: true,
         };
-        let latest = record_submission(&pool, &sub(None)).await?;
-        record_submission(&pool, &sub(Some("2026-01-01T00:00:00Z"))).await?;
+        let latest = record(&pool, &sub(None)).await?;
+        record(&pool, &sub(Some("2026-01-01T00:00:00Z"))).await?;
         let mut conn = pool.acquire().await?;
         while claim_next(&mut conn).await?.is_some() {}
 

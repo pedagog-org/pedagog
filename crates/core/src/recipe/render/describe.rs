@@ -470,8 +470,10 @@ Assignment: hw1
 
     #[test]
     fn network_policy_and_multi_version_notes_are_shown() {
-        let network: NetworkSpec =
-            serde_yaml::from_str("mode: deny\nallow:\n  - cidr: 10.0.0.0/8\n").unwrap();
+        let network: NetworkSpec = serde_yaml::from_str(
+            "mode: deny\nallow:\n  - cidr: 10.0.0.0/8\n  - host: '**.pythonhosted.org'\n    ports: [443]\n",
+        )
+        .unwrap();
         let spec = full(
             vec![
                 toolchain("gdb:15", vec![ToolchainOrigin::TopLevel]),
@@ -484,7 +486,10 @@ Assignment: hw1
             &opts(None, FromSource::PrebuiltBase),
         ));
         assert!(
-            out.contains("network: deny by default; allow 10.0.0.0/8 (all ports)"),
+            out.contains(
+                "network: deny by default; allow 10.0.0.0/8 (all ports), \
+                 **.pythonhosted.org:443 (any depth under pythonhosted.org)"
+            ),
             "{out}"
         );
         assert!(
