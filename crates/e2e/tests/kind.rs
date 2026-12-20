@@ -222,6 +222,44 @@ fn example_validates(e: &Env) -> Result<String> {
     Ok("example validates (10/10)".into())
 }
 
+/// The current workspace build recorded a session image: its environment and
+/// starter files, but not the tests or solution the full image has.
+fn session_image_has_no_grading_files(e: &Env) -> Result<String> {
+    let refs = sql(&format!(
+        "SELECT b.session_image_ref || ' ' || b.image_ref FROM assignments a
+           JOIN assignment_builds b ON b.id = a.current_build_id
+          WHERE a.course_id = '{}' AND a.slug = '{EXAMPLE_ID}'",
+        e.course
+    ))?;
+    let Some((session, full)) = refs.trim().split_once(' ') else {
+        return Err(format!("the current build has no session image: {refs:?}"));
+    };
+    require(session == format!("{full}-session"), || {
+        format!("session image {session} isn't beside {full}")
+    })?;
+    let script = "for p in /pedagog/tests /pedagog/solution /pedagog/starter /pedagog/bin/run-tests /usr/bin/code-server; do
+  if [ -e \"$p\" ]; then echo \"has $p\"; else echo \"no $p\"; fi
+done";
+    let out = probe_in("e2e-session-image", "deny", session, script)?;
+    for line in [
+        "no /pedagog/tests",
+        "no /pedagog/solution",
+        "has /pedagog/starter",
+        "has /pedagog/bin/run-tests",
+        "has /usr/bin/code-server",
+    ] {
+        require(out.contains(line), || format!("session image: {out}"))?;
+    }
+    let out = probe_in("e2e-full-image", "deny", full, script)?;
+    require(
+        out.contains("has /pedagog/tests") && out.contains("has /pedagog/solution"),
+        || format!("full image: {out}"),
+    )?;
+    Ok(format!(
+        "{session} has the starter files, pytest helper and code-server, but no tests or solution"
+    ))
+}
+
 fn reupload_rebuilds(e: &Env) -> Result<String> {
     let current = || {
         sql(&format!(
@@ -360,7 +398,7 @@ fn pod_says(namespace: &str, name: &str, pod: &str) -> Result<String> {
         "wait",
         "--for=jsonpath={.status.phase}=Succeeded",
         &format!("pod/{name}"),
-        "--timeout=90s",
+        "--timeout=180s",
     ]))?;
     let logs = ok(&mut kubectl(&[
         "-n", namespace, "logs", name, "-c", "probe",
@@ -378,6 +416,11 @@ fn pod_says(namespace: &str, name: &str, pod: &str) -> Result<String> {
 
 /// A test-run pod: jobs' await-egress init container, then a shell script.
 fn probe(name: &str, network: &str, script: &str) -> Result<String> {
+    probe_in(name, network, "busybox:1.36", script)
+}
+
+/// [`probe`] in another image, its entrypoint replaced by the script.
+fn probe_in(name: &str, network: &str, image: &str, script: &str) -> Result<String> {
     let script = indented(script);
     let pod = format!(
         "apiVersion: v1
@@ -394,7 +437,7 @@ spec:
       args: [await-egress, \"kube-dns.kube-system.svc:9153\", \"30\"]
   containers:
     - name: probe
-      image: busybox:1.36
+      image: {image}
       command: [sh, -c]
       args:
         - |
@@ -2565,6 +2608,12 @@ const SESSIONS: &str = "sessions";
 
 const CHECKS: &[Spec] = &[
     spec("example_validates", example_validates, &[], WORKSPACE),
+    spec(
+        "session_image_has_no_grading_files",
+        session_image_has_no_grading_files,
+        &["example_validates"],
+        WORKSPACE,
+    ),
     spec(
         "reupload_rebuilds",
         reupload_rebuilds,
