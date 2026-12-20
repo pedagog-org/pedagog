@@ -940,7 +940,8 @@ mod tests {
                 activate: false,
             },
         )
-        .await?;
+        .await?
+        .expect("taken");
         let mut conn = pool.acquire().await?;
         db::start_grading(&mut conn, acc.run_id, "g", Isolation::Process).await?;
         let problems = vec!["the tests couldn't all run: SyntaxError".to_owned()];
@@ -1530,7 +1531,8 @@ mod tests {
                 activate: false,
             },
         )
-        .await?;
+        .await?
+        .expect("taken");
         let carol = login(&url, &outbox, "carol@ufl.edu").await;
         let mine: MyResults = serde_json::from_value(
             json(get(&format!("{url}{BASE}/my-results"), &carol).await).await,

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"n!\" FROM unnest($1::int8[]) AS c(id)\n            WHERE EXISTS (\n                  SELECT 1 FROM grading_runs g\n                   WHERE g.id = (SELECT max(id) FROM grading_runs WHERE submission_id = c.id)\n                     AND g.build_id IS DISTINCT FROM $2\n                     AND g.status IN ('graded', 'error'))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "199cc93d3f689441b64ce62ddbe94418a98d8e89cce2ca6ad96c5d6f79772a70"
+}

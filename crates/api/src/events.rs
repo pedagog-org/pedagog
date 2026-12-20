@@ -505,7 +505,8 @@ mod tests {
                     activate: false,
                 },
             )
-            .await?;
+            .await?
+            .expect("taken");
             ids.push(acc.submission_id);
         }
         let (alice, prof) = tokio::join!(

@@ -666,7 +666,8 @@ mod tests {
                 activate: false,
             },
         )
-        .await?;
+        .await?
+        .expect("taken");
         let r = json(send(&url, &ta, "?for=alice@ufl.edu&at=last").await).await;
         assert_eq!(
             (
@@ -747,7 +748,8 @@ mod tests {
                 activate: false,
             },
         )
-        .await?;
+        .await?
+        .expect("taken");
         let (url, outbox, _) = serve_full(pool.clone()).await;
         let alice_token = login(&url, &outbox, "alice@ufl.edu").await;
         let mine = json(

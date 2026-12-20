@@ -345,6 +345,14 @@ pub struct SubmitQuery {
     activate: bool,
 }
 
+/// A student's own submission past their attempts.
+fn out_of_attempts(slug: &str, why: &str) -> Refused {
+    refused(
+        StatusCode::FORBIDDEN,
+        format!("{slug} takes no more submissions from you: {why}"),
+    )
+}
+
 pub async fn submit(
     State(state): State<AppState>,
     UrlPath((course, slug)): UrlPath<(String, String)>,
@@ -365,6 +373,14 @@ pub async fn submit(
                 settings.platform
             ),
         ));
+    }
+    let own = query.by.is_none() && !query.staff;
+    if own
+        && let Some(why) = db::used_every_attempt(&state.pool, assignment.id, query.user)
+            .await
+            .map_err(|e| internal("reading your attempts", e))?
+    {
+        return Err(out_of_attempts(&slug, &why));
     }
     let parts = read_parts(multipart).await?;
 
@@ -410,7 +426,8 @@ pub async fn submit(
         },
     )
     .await
-    .map_err(|e| internal("recording the submission", e))?;
+    .map_err(|e| internal("recording the submission", e))?
+    .map_err(|db::Refused(why)| out_of_attempts(&slug, &why))?;
     let queue_position = queue::position(&state.pool, QueuedRun::Grading(accepted.run_id))
         .await
         .map_err(|e| internal("reading the queue", e))?;
@@ -781,6 +798,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn past_the_attempts_is_forbidden_and_says_how_many() {
+        let r = out_of_attempts("ll", "you've used all 3 of your attempts");
+        assert_eq!(r.status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            r.error,
+            "ll takes no more submissions from you: you've used all 3 of your attempts"
+        );
+    }
 
     use std::io::Write;
 
