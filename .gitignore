@@ -8,3 +8,7 @@
 # already existing elements were commented out
 
 #/target
+
+# Claude Code: agent worktrees and personal settings (.claude/skills/ is checked in).
+.claude/worktrees/
+.claude/settings.local.json
