@@ -651,9 +651,11 @@ mod tests {
         let checked = check_upload(&example(&[], None), &LIMITS, &recipes(), REGISTRY).unwrap();
         assert_eq!(checked.assignment.id.to_string(), "linked-list-python");
         assert!(
-            checked
-                .containerfile
-                .starts_with("FROM registry.test:5000/pedagog/ubuntu:22\n")
+            checked.containerfile.starts_with(
+                "ARG SESSION=session\nFROM registry.test:5000/pedagog/ubuntu:22 AS session\n"
+            ),
+            "a workspace builds its session image first: {}",
+            checked.containerfile
         );
         assert!(
             checked
