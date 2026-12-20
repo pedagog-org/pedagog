@@ -137,7 +137,7 @@ Assignment: pointers-and-memory
 │   └── Platform: workspace
 │       ├── Install code-server
 │       ├── …
-│       └── Configure terminal access
+│       └── Write the start-up script
 ├── TOOLCHAIN
 │   ├── Toolchain: gcc:13
 │   │   ├── Install gcc 13
@@ -154,7 +154,8 @@ Assignment: pointers-and-memory
 │       └── Step 1
 └── RUNTIME
     ├── user: student
-    ├── entrypoint: /usr/bin/code-server --bind-addr 0.0.0.0:8080 …
+    ├── entrypoint: /usr/local/bin/pedagog-start --bind-addr 0.0.0.0:8080 …
+    ├── session params: file_uploads=false, file_downloads=false, terminal=true (courses may change them)
     ├── ports: 8080
     └── network: deny by default; allow *.ubuntu.com:80,443
 ```
