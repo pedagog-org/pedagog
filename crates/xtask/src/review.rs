@@ -239,8 +239,8 @@ pub(crate) fn review(pr: u32, fresh: bool, assignment: Option<&str>) -> Result<(
     let uploaded = steps.time("accounts", || accounts(fresh || reset, assignment))?;
     let web_dev = web_dev(&dev(&node, API.repo), api, &api_key, routes.web);
     let mut cluster = vec![
-        format!("api {}", said(api, &dev(&node, API.repo))),
-        format!("jobs {}", said(jobs, &dev(&node, JOBS.repo))),
+        format!("api {}", said(api, &dev(&node, API.repo), &api_key)),
+        format!("jobs {}", said(jobs, &dev(&node, JOBS.repo), &jobs_key)),
     ];
     if reset {
         cluster.push("database: reset (the OS images rebuild in the background)".into());
@@ -433,11 +433,13 @@ fn web_dev(dev: &Dev, act: Act, want: &str, web_changed: bool) -> bool {
     }
 }
 
-fn said(act: Act, dev: &Dev) -> &'static str {
+/// What the review did about an image whose inputs' key is `want`.
+fn said(act: Act, dev: &Dev, want: &str) -> &'static str {
     match (act, dev) {
         (Act::Build, _) => "built from the PR",
-        (Act::Retag, _) => "from an earlier build of the same files",
-        (Act::Keep, Dev::Built(_)) => "kept (the PR's, or all but its web UI)",
+        (Act::Retag, _) => "back on an earlier build of the PR's files",
+        (Act::Keep, Dev::Built(k)) if k == want => "kept (already the PR's)",
+        (Act::Keep, Dev::Built(_)) => "kept (the PR's but for its web UI)",
         (Act::Keep, _) => "kept (the PR doesn't change it)",
     }
 }
