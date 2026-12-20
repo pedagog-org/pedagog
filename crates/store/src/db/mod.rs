@@ -1,6 +1,6 @@
 //! Postgres access (`feature = "db"`): generic pool/migration infra here, the
 //! per-domain queries in submodules (`accounts`, `builds`, `assignments`,
-//! `submissions`, `queue`).
+//! `submissions`, `queue`, `sessions`).
 
 use sqlx::PgPool;
 use sqlx::migrate::MigrateError;
@@ -15,6 +15,7 @@ pub mod maintenance;
 pub mod notices;
 pub mod policies;
 pub mod queue;
+pub mod sessions;
 pub mod submissions;
 
 /// Max pooled connections for a single service replica.

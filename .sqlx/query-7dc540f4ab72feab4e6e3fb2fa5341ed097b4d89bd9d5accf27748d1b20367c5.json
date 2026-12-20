@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE attempts SET state = 'stopped'\n          WHERE id = $1 AND state IN ('starting', 'running', 'resumable')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7dc540f4ab72feab4e6e3fb2fa5341ed097b4d89bd9d5accf27748d1b20367c5"
+}

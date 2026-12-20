@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT b.session_image_ref, b.runtime_params::text AS \"runtime_params?\", a.volume\n             FROM attempts a LEFT JOIN assignment_builds b ON b.id = a.build_id\n            WHERE a.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session_image_ref",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "assignment_builds",
+            "name": "session_image_ref"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "runtime_params?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "volume",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "volume"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      null,
+      true
+    ]
+  },
+  "hash": "f51c7901c1f1a7a0f3f726aea72170b80462cb3f883c6a2bb45c754e86ae0fdd"
+}

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE workspace_sessions\n            SET link_hash = $2, link_expires_at = now() + $3 * interval '1 second'\n          WHERE id = $1 AND stopped_at IS NULL AND ready_at IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ba617d3a0bb3776fb771d71b87799b51cf74eeb9f57823bddebd8983ce744acc"
+}

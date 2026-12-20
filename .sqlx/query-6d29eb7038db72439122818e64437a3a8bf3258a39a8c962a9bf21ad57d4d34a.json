@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.id, a.state, s.id AS \"live?\"\n           FROM attempts a\n           LEFT JOIN workspace_sessions s ON s.attempt_id = a.id AND s.stopped_at IS NULL\n          WHERE a.assignment_id = $1 AND a.user_id = $2\n          ORDER BY a.number DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "live?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "workspace_sessions",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "6d29eb7038db72439122818e64437a3a8bf3258a39a8c962a9bf21ad57d4d34a"
+}

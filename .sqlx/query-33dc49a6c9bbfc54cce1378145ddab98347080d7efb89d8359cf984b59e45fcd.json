@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (SELECT count(*) FROM session_queue o\n                    WHERE (o.queued_at, o.id) <= (q.queued_at, q.id)) AS \"position!\"\n             FROM session_queue q WHERE q.attempt_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "position!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "33dc49a6c9bbfc54cce1378145ddab98347080d7efb89d8359cf984b59e45fcd"
+}

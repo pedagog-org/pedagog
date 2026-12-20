@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE workspace_sessions\n            SET last_heartbeat = GREATEST(COALESCE(last_heartbeat, '-infinity'),\n                                          LEAST(to_timestamp($2::float8 / 1000), now()))\n          WHERE token_hash = $1 AND stopped_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8cd3b3a715437c9332cd5df995da199efc52383a8ddae7ea837afc8b2adff24d"
+}

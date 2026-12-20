@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE attempts\n            SET state = 'paused', paused_remaining = $2::int8 * interval '1 millisecond',\n                message = COALESCE($3, message), \"grant\" = NULL\n          WHERE id = $1 AND state NOT IN ('ended', 'paused')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "db85f7d480fc2dbdf8449aa1f6e5dbf4a283dfb1e892b39862e2d0c5b0c343dd"
+}

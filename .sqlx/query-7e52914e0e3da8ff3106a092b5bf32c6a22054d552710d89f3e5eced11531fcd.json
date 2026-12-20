@@ -1,0 +1,293 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.id, a.assignment_id, a.user_id, a.number, a.build_id, a.state,\n                      (extract(epoch FROM a.ready_at) * 1000)::int8 AS ready_ms,\n                      a.added_minutes,\n                      (extract(epoch FROM a.end_override) * 1000)::int8 AS end_override_ms,\n                      (extract(epoch FROM a.paused_remaining) * 1000)::int8 AS paused_remaining_ms,\n                      (a.\"grant\"->>'ms')::int8 AS pending_ms,\n                      (extract(epoch FROM a.ended_at) * 1000)::int8 AS ended_ms,\n                      a.ended_how, a.message,\n                      s.id AS \"session_id?\", s.host AS \"host?\", s.pod AS \"pod?\",\n                      (extract(epoch FROM s.created_at) * 1000)::int8 AS created_ms,\n                      (extract(epoch FROM s.ready_at) * 1000)::int8 AS session_ready_ms,\n                      (extract(epoch FROM s.stopped_at) * 1000)::int8 AS stopped_ms,\n                      s.stop_reason AS \"stop_reason?\",\n                      (extract(epoch FROM s.last_heartbeat) * 1000)::int8 AS heartbeat_ms,\n                      s.tab_nonce AS \"tab_nonce?\",\n                      g.course_id, g.slug,\n                      b.policy::text AS \"file_policy?\",\n                      g.policy_overrides::text AS \"course_policy!\",\n                      p.policy::text AS \"own_policy?\"\n                 FROM attempts a\n                 LEFT JOIN workspace_sessions s ON s.attempt_id = a.id AND s.id = (SELECT max(id) FROM workspace_sessions WHERE attempt_id = a.id)\n                 JOIN assignments g ON g.id = a.assignment_id\n                 LEFT JOIN assignment_builds b ON b.id = g.current_build_id\n                 LEFT JOIN student_policies p\n                        ON p.assignment_id = a.assignment_id AND p.user_id = a.user_id\n                WHERE a.assignment_id = $1 AND a.user_id = $2 ORDER BY a.number DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "assignment_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "assignment_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "user_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "number",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "build_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "build_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "ready_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "added_minutes",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "added_minutes"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "end_override_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "paused_remaining_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "pending_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "ended_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "ended_how",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "ended_how"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "message",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "message"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "session_id?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "workspace_sessions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "host?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_sessions",
+            "name": "host"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "pod?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_sessions",
+            "name": "pod"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "created_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 18,
+        "name": "session_ready_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 19,
+        "name": "stopped_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 20,
+        "name": "stop_reason?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_sessions",
+            "name": "stop_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 21,
+        "name": "heartbeat_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 22,
+        "name": "tab_nonce?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_sessions",
+            "name": "tab_nonce"
+          }
+        }
+      },
+      {
+        "ordinal": 23,
+        "name": "course_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "assignments",
+            "name": "course_id"
+          }
+        }
+      },
+      {
+        "ordinal": 24,
+        "name": "slug",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "assignments",
+            "name": "slug"
+          }
+        }
+      },
+      {
+        "ordinal": 25,
+        "name": "file_policy?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 26,
+        "name": "course_policy!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 27,
+        "name": "own_policy?",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      null,
+      false,
+      null,
+      null,
+      null,
+      null,
+      true,
+      true,
+      false,
+      false,
+      true,
+      null,
+      null,
+      null,
+      true,
+      null,
+      true,
+      false,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "7e52914e0e3da8ff3106a092b5bf32c6a22054d552710d89f3e5eced11531fcd"
+}

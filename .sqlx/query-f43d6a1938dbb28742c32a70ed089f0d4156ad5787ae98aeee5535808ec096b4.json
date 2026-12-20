@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE attempts\n              SET state = 'resumable', paused_remaining = NULL,\n                  \"grant\" = CASE WHEN $2::int8 IS NULL THEN NULL\n                                 ELSE jsonb_build_object('ms', $2::int8) END,\n                  end_override = CASE WHEN $3::float8 IS NULL THEN end_override\n                                      ELSE to_timestamp($3::float8 / 1000) END\n            WHERE id = $1 AND state = 'paused'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f43d6a1938dbb28742c32a70ed089f0d4156ad5787ae98aeee5535808ec096b4"
+}

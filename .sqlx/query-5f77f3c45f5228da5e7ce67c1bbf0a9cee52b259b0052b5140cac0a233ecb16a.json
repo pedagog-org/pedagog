@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE workspace_sessions\n            SET tab_nonce = $3, link_hash = NULL, link_expires_at = NULL\n          WHERE host = $1 AND stopped_at IS NULL AND link_hash = $2 AND link_expires_at > now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5f77f3c45f5228da5e7ce67c1bbf0a9cee52b259b0052b5140cac0a233ecb16a"
+}

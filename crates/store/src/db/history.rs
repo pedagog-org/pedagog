@@ -21,6 +21,20 @@ pub enum HistoryKind {
     ActivationEnded,
     /// A regrade finished (`details`: `before`, `after`, `build`, `tell`).
     Regraded,
+    /// Staff added (or took away) time from a workspace attempt
+    /// (`details`: `minutes`, `from`, `to`, `note`).
+    TimeAdded,
+    /// Staff set a workspace attempt's end (`details`: `from`, `to`, `note`).
+    EndSet,
+    /// Staff stopped a workspace attempt for later (`details`: `left`, `message`).
+    Stopped,
+    /// Staff continued one (`details`: what they gave).
+    Continued,
+    /// A workspace attempt ended (`details`: `how`, `message`; `actor`: staff
+    /// who ended it).
+    Ended,
+    /// Staff restarted a workspace attempt's workspace.
+    Restarted,
 }
 
 /// One entry, as staff read it.

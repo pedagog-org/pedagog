@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO workspace_sessions (attempt_id, host) VALUES ($1, 'dddd')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f8f9bc733ac24842d9af3eee7de68a711da5360d66ecc7221e48128209a7e4a9"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE attempts SET end_override = to_timestamp($2::float8 / 1000)\n          WHERE id = $1 AND state <> 'ended'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "198d8b8b2a6803a2c835e49fbd7fbb1da5b8024603a76fae925434a73d66d5ca"
+}
