@@ -30,6 +30,29 @@ jobs:
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
 
+      # The api and jobs Containerfiles compile in RUN --mount=type=cache steps
+      # (the cargo registry and target/). A fresh runner's docker starts with
+      # them empty, so they're saved with actions/cache and put back into the
+      # builder before kind-load builds the images.
+      - name: Docker cache mounts (restore)
+        id: mounts
+        uses: actions/cache@v4
+        with:
+          path: buildkit-cache
+          key: buildkit-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: buildkit-${{ runner.os }}-
+
+      - name: Docker cache mounts (into the builder)
+        uses: reproducible-containers/buildkit-cache-dance@5422eac04292c961a382e0f584ea0f03ad9da723 # v3.4.0
+        with:
+          cache-map: |
+            {
+              "buildkit-cache/cargo-registry": { "target": "/usr/local/cargo/registry", "id": "pedagog-cargo-registry" },
+              "buildkit-cache/api-target": { "target": "/src/target", "id": "pedagog-api-target" },
+              "buildkit-cache/jobs-target": { "target": "/src/target", "id": "pedagog-jobs-target" }
+            }
+          skip-extraction: ${{ steps.mounts.outputs.cache-hit }}
+
       - name: Install kind
         run: |
           curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
