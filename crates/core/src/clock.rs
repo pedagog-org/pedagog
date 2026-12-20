@@ -33,6 +33,17 @@ pub struct Attempt {
     pub end_override: Option<OffsetDateTime>,
 }
 
+impl Attempt {
+    /// From the store's fields: milliseconds and minutes.
+    pub fn stored(ready_ms: i64, added_minutes: i32, end_override_ms: Option<i64>) -> Attempt {
+        Attempt {
+            ready_at: from_millis(ready_ms),
+            added: Duration::minutes(i64::from(added_minutes)),
+            end_override: end_override_ms.map(from_millis),
+        }
+    }
+}
+
 /// What a student starting now would get.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Starting {
@@ -47,6 +58,32 @@ impl Starting {
     pub fn short(&self) -> bool {
         matches!((self.get, self.limit), (Some(get), Some(limit)) if get < limit)
     }
+}
+
+/// What ends an attempt at its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndedBy {
+    /// Its time limit (with any time added).
+    Limit,
+    /// The close (with any time added).
+    Close,
+    /// An end staff set.
+    Set,
+}
+
+/// How long staff may shorten an attempt to, at the least: anyone past their
+/// new end still gets this.
+pub const SHORTEST_NOTICE: Duration = Duration::minutes(2);
+
+/// A time as Unix milliseconds, as the store keeps them.
+pub fn millis(t: OffsetDateTime) -> i64 {
+    i64::try_from(t.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX)
+}
+
+/// [`millis`] back to a time (out of range: the epoch).
+pub fn from_millis(ms: i64) -> OffsetDateTime {
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
+        .unwrap_or(OffsetDateTime::UNIX_EPOCH)
 }
 
 /// A time limit longer than the window it must fit in.
@@ -80,18 +117,41 @@ impl Clock {
         Clock::of(&dates, &Rules::of(file, course, own))
     }
 
+    /// [`Clock::layered`] of the policies as stored: the build's file (`None`
+    /// without a build), the course's edits and a student's own, as JSON.
+    pub fn of_json(file: Option<&str>, course: &str, own: Option<&str>) -> Result<Clock, String> {
+        let file: AssignmentPolicy = match file {
+            Some(f) => serde_json::from_str(f).map_err(|e| format!("the file's policy: {e}"))?,
+            None => AssignmentPolicy::default(),
+        };
+        let course: PolicyEdits =
+            serde_json::from_str(course).map_err(|e| format!("the course's policy: {e}"))?;
+        let own: Option<PolicyEdits> = own
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|e| format!("a student's own policy: {e}"))?;
+        Ok(Clock::layered(&file, &course, own.as_ref()))
+    }
+
     /// When `attempt` ends; `None` when nothing ends it (no limit, no close
     /// and no end set).
     pub fn end(&self, attempt: &Attempt) -> Option<OffsetDateTime> {
+        self.ending(attempt).map(|(end, _)| end)
+    }
+
+    /// When `attempt` ends, and what ends it (the limit when it ties the close).
+    pub fn ending(&self, attempt: &Attempt) -> Option<(OffsetDateTime, EndedBy)> {
         if let Some(end) = attempt.end_override {
-            return Some(end);
+            return Some((end, EndedBy::Set));
         }
         let by_limit = self.limit.map(|l| attempt.ready_at + l);
         let end = match (by_limit, self.close) {
-            (Some(l), Some(c)) => Some(l.min(c)),
-            (l, c) => l.or(c),
+            (Some(l), Some(c)) if c < l => Some((c, EndedBy::Close)),
+            (Some(l), _) => Some((l, EndedBy::Limit)),
+            (None, Some(c)) => Some((c, EndedBy::Close)),
+            (None, None) => None,
         };
-        end.map(|e| e + attempt.added)
+        end.map(|(e, by)| (e + attempt.added, by))
     }
 
     /// How long `attempt` has left at `now` (none below zero); `None` if
@@ -315,6 +375,61 @@ mod tests {
             limit: None,
         };
         assert_eq!(untimed.end(&a), Some(at("2026-12-01T12:00:00Z")));
+    }
+
+    #[test]
+    fn the_ending_says_what_ends_it() {
+        let early = ready("2026-12-01T09:05:00Z");
+        assert_eq!(
+            exam().ending(&early),
+            Some((at("2026-12-01T10:20:00Z"), EndedBy::Limit))
+        );
+        let mut late = ready("2026-12-01T10:30:00Z");
+        late.added = mins(5);
+        assert_eq!(
+            exam().ending(&late),
+            Some((at("2026-12-01T11:05:00Z"), EndedBy::Close)),
+            "the close, with the time added"
+        );
+        let exactly = ready("2026-12-01T09:45:00Z");
+        assert_eq!(
+            exam().ending(&exactly).map(|(_, by)| by),
+            Some(EndedBy::Limit),
+            "a tie is the limit's"
+        );
+        late.end_override = Some(at("2026-12-01T10:40:00Z"));
+        assert_eq!(
+            exam().ending(&late),
+            Some((at("2026-12-01T10:40:00Z"), EndedBy::Set))
+        );
+    }
+
+    #[test]
+    fn a_clock_reads_the_stored_policies() {
+        let file = r#"{"dates": {"open": "2026-12-01T09:00:00Z", "due": "2026-12-01T11:00:00Z"},
+                       "workspace": {"time_limit": "60m"}}"#;
+        let own = r#"{"workspace": {"time_limit": "1.25x"}}"#;
+        let clock = Clock::of_json(Some(file), "{}", Some(own)).unwrap();
+        assert_eq!(clock, exam());
+        assert_eq!(
+            Clock::of_json(None, "{}", None).unwrap().limit,
+            None,
+            "no build: untimed"
+        );
+        assert!(Clock::of_json(Some("{"), "{}", None).is_err());
+        let stored = Attempt::stored(millis(at("2026-12-01T09:00:00Z")), 15, None);
+        assert_eq!(
+            clock.end(&stored),
+            Some(at("2026-12-01T10:30:00Z")),
+            "75 minutes and 15 added"
+        );
+    }
+
+    #[test]
+    fn times_round_trip_through_millis() {
+        let t = at("2026-12-01T09:05:00.250Z");
+        assert_eq!(millis(t), 1_796_115_900_250);
+        assert_eq!(from_millis(millis(t)), t);
     }
 
     #[test]
