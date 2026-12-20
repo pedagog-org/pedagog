@@ -14,14 +14,18 @@ use crate::build::{Builder, JobKey};
 /// How long to wait before asking again for a log that isn't there yet (no
 /// pod, or its container still waiting on init containers).
 const RETRY: Duration = Duration::from_secs(2);
+/// How long a Job may be missing before following gives up: a phase is marked
+/// running just before its Job is created.
+const MISSING_GRACE: Duration = Duration::from_secs(30);
 
 type Reader = Pin<Box<dyn AsyncBufRead + Send>>;
 
 impl Builder {
     /// `key`'s pod log, line by line, from its first line until its container
     /// ends. Waits while the pod is created or initializing; ends without a
-    /// line if the Job ends or vanishes before its container starts.
-    pub fn follow_logs(&self, key: &JobKey) -> impl Stream<Item = String> + Send + 'static {
+    /// line if the Job ends before its container starts, or doesn't exist within
+    /// half a minute.
+    pub fn follow_logs(&self, key: &JobKey) -> impl Stream<Item = String> + Send + use<> {
         let client = self.client_for(key.kind).clone();
         let job = key.name();
         futures::stream::once(async move { open(&client, &job).await })
@@ -37,6 +41,7 @@ async fn open(client: &KubeClient, job: &str) -> Option<Reader> {
         follow: true,
         ..LogParams::default()
     };
+    let give_up = tokio::time::Instant::now() + MISSING_GRACE;
     loop {
         if let Ok(list) = pods.list(&lp).await
             && let Some(name) = newest(list.items)
@@ -46,7 +51,8 @@ async fn open(client: &KubeClient, job: &str) -> Option<Reader> {
         }
         match client.jobs().get_opt(job).await {
             Ok(Some(j)) if crate::build::active(&j) => {}
-            // Ended (its pod is gone, or never ran) or vanished.
+            Ok(None) if tokio::time::Instant::now() < give_up => {}
+            // Ended (its pod is gone, or never ran), or never came.
             Ok(_) => return None,
             // A hiccup talking to the API: ask again.
             Err(_) => {}
@@ -70,7 +76,7 @@ fn newest(pods: Vec<k8s_openapi::api::core::v1::Pod>) -> Option<String> {
 /// replaced. Ends at the end of the reader or its first error.
 pub fn lines<R: AsyncBufRead + Unpin + Send + 'static>(
     reader: R,
-) -> impl Stream<Item = String> + Send + 'static {
+) -> impl Stream<Item = String> + Send + use<R> {
     futures::stream::unfold(reader, |mut r| async move {
         let mut buf = Vec::new();
         match r.read_until(b'\n', &mut buf).await {
