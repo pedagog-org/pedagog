@@ -2,6 +2,7 @@ pub mod command;
 pub mod hook;
 pub mod id;
 pub mod ingredient;
+pub mod package;
 pub mod param;
 pub mod release;
 pub mod step;
@@ -14,6 +15,7 @@ pub use id::{AssignmentId, Id, OsId, PkgName, PlatformId, ToolchainId};
 pub use ingredient::{
     Files, GithubSource, Ingredient, IngredientFile, IngredientSource, MissingTarget, Pin,
 };
+pub use package::{Namespace, PackageName, PackageRef, PackageVersion};
 pub use param::{ParamDef, ParamType, ParamVal};
 pub use step::Step;
 pub use target::Target;

@@ -156,7 +156,8 @@ impl std::fmt::Display for NetworkSpec {
 
 /// RFC 1123 hostname, optionally prefixed with a single `*.` wildcard label.
 /// Stored lowercased.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
 pub struct HostPattern(String);
 
 impl HostPattern {
