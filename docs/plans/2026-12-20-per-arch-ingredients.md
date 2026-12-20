@@ -3,7 +3,7 @@
 An ingredient can pin one file for every architecture, as today, or one file and sha256 per **target**: `linux-arm64` or `linux-x64` (the targets of the [packages and registries plan](2026-12-19-packages-and-registries.md)). A build uses its own target's file.
 
 - **How it was decided:** the user chose this on 2026-12-20, out of three options for the kind e2e's `example_validates` failure in CI (#151).
-- **Status:** draft. The open questions below need answers before implementation starts.
+- **Status:** the user accepted every recommendation below on 2026-12-20 (1A, 2 wait, 3 its own target, 4A, 5 stacked).
 
 ## Rationale
 
@@ -35,9 +35,10 @@ An ingredient can pin one file for every architecture, as today, or one file and
 - **The build's Containerfile names its target's file** (`PEDAGOG_INGREDIENTS` carries that file's sha256). Images built for different targets therefore have different Containerfiles, as they should.
 - **A missing target fails before anything is built,** naming it: "platform/workspace: code-server.deb has no file for linux-x64 (it has linux-arm64)". jobs records it as the build's error. hammer gives the same message when it plans for that target, and `hammer upload`'s local check warns when a recipe the assignment uses lacks a target.
 - **`hammer vend` fetches every target's file.**
+- **A new `vend` rebuilds the OS base images:** the os layer installs `vend`, so their build hash covers it (found while implementing 4A; without it, clusters would keep the old `vend`).
 - **Recipes:** `workspace.yaml` pins both `.deb`s (sha256 checked against the release's own digests). Its fallback `curl` downloads `$(dpkg --print-architecture)`'s file instead of a hard-coded arm64 one.
 
-## Open questions
+## Open questions (decided)
 
 1. **How jobs knows the build's target.** Builds are Kaniko pods; Kaniko builds for the node it runs on.
    - **A. jobs' own architecture** (it's built per architecture), plus a `kubernetes.io/arch` nodeSelector on build pods so a build lands on a node of that architecture. This is the simplest option; a mixed cluster builds only for jobs' architecture. *Recommended.*
