@@ -262,6 +262,7 @@ pub fn Policies() -> impl IntoView {
             </div>
             {move || popup.get().map(|w| view! {
                 <PolicyPopup which=w base=base() policy=policy.get_untracked().and_then(Result::ok)
+                    own=students.get_untracked().and_then(Result::ok).unwrap_or_default()
                     close=move || popup.set(None) done=refresh/>
             })}
         </Shell>

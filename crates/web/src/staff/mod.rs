@@ -12,6 +12,7 @@ mod members_popups;
 pub mod overview;
 mod peek;
 pub mod policies;
+mod policies_fit;
 mod policies_limits;
 mod policies_popups;
 pub mod results;
