@@ -80,6 +80,16 @@ pub fn Build() -> impl IntoView {
         Some(Ok(a)) => a.assignment.name,
         _ => slug.get(),
     };
+    let logs = Memo::new(move |_| match build.get() {
+        Some(Ok(b)) => Some(Logs {
+            id: b.build.id,
+            build_lines: b.build_log_lines,
+            validation_lines: b.validation_log_lines,
+            failed: b.build.build_status == "failed",
+            live: running_phase(&b.build),
+        }),
+        _ => None,
+    });
     view! {
         <Shell course=course>
             <nav class="crumbs" aria-label="Breadcrumb">
@@ -104,9 +114,27 @@ pub fn Build() -> impl IntoView {
                     view! { <Page b=b base=base() manages=super::manages(&session, &course.get()) in_flight=in_flight students=students current=current picking=picking/> }.into_any()
                 }
             }}
+            // Apart from the page, which every event refetches: a live log
+            // stays open (and in place) until its phase changes.
+            {move || logs.get().map(|k| view! {
+                <div class="stack g-5" style="margin-top: 24px">
+                    <Log base=base() id=k.id phase="build" lines=k.build_lines open=k.failed live=k.live == Some("build")/>
+                    <Log base=base() id=k.id phase="validation" lines=k.validation_lines open=false live=k.live == Some("validation")/>
+                </div>
+            })}
             {dialog(base, picking, refresh)}
         </Shell>
     }
+}
+
+/// What the log cards show.
+#[derive(Clone, Debug, PartialEq)]
+struct Logs {
+    id: i64,
+    build_lines: Option<i32>,
+    validation_lines: Option<i32>,
+    failed: bool,
+    live: Option<&'static str>,
 }
 
 #[component]
@@ -207,8 +235,6 @@ fn Page(
                     </section>
                 }
             })}
-            <Log base=base.clone() id=s.id phase="build" lines=b.build_log_lines open=s.build_status == "failed" live=running_phase(&s) == Some("build")/>
-            <Log base=base.clone() id=s.id phase="validation" lines=b.validation_log_lines open=false live=running_phase(&s) == Some("validation")/>
         </div>
     }
 }
