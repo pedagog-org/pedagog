@@ -851,15 +851,16 @@ fn run_builds(cmd: BuildsCmd) -> Result<()> {
 }
 
 /// Follow `build`'s `phase` to stderr while `hammer upload --wait --logs`
-/// waits; a phase over already (it can end between two polls), or one whose
-/// follow ended before its pod's log could be read, prints its stored log.
+/// waits. False if it still needs its stored log: the phase was over already
+/// (it can end between two polls), or its follow printed nothing. That log is
+/// stored just before the build's status moves on, so it's read after the wait.
 fn follow_to_stderr(
     to: &upload::Endpoint,
     course: &str,
     assignment: &str,
     build: i64,
     phase: &str,
-) {
+) -> bool {
     let path = build_log::path(&segment(course), &segment(assignment), build, phase);
     let mut printed = 0usize;
     let followed = {
@@ -870,13 +871,13 @@ fn follow_to_stderr(
         })
     };
     match followed {
-        Ok(how) if needs_stored(&how, printed) => stored_to_stderr(to, &path),
-        Ok(_) => {}
+        Ok(how) => !needs_stored(&how, printed),
         Err(e) => {
             let _ = writeln!(
                 std::io::stderr(),
                 "(the {phase} log couldn't be followed: {e})"
             );
+            false
         }
     }
 }
@@ -1340,20 +1341,21 @@ fn run_upload(args: UploadArgs) -> Result<()> {
                 }
             {
                 let _ = std::io::stdout().flush();
-                follow_to_stderr(
+                if follow_to_stderr(
                     &to,
                     &uploaded.course,
                     &uploaded.assignment,
                     uploaded.build.build_id,
                     phase,
-                );
-                shown.push(phase);
+                ) {
+                    shown.push(phase);
+                }
             }
         },
     )
     .map_err(|e| miette!("{e}"))?;
     if args.logs {
-        // A phase that ran entirely between two polls: its stored log.
+        // A phase that ran between two polls, or whose follow printed nothing.
         for phase in ["build", "validation"] {
             if !shown.contains(&phase) {
                 stored_to_stderr(
