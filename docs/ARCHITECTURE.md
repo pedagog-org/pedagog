@@ -578,7 +578,9 @@ PyPI), each a small program Pedagog calls through a versioned Rust contract
 Assignments list packages apart from toolchains (`environment.packages`). Parsing and the
 checks against the recipes exist; locks, installs and the registry programs come in later
 steps of the [plan](plans/2026-12-19-packages-and-registries.md), so builds don't install
-packages yet, and nothing calls the checks outside tests.
+packages yet. `hammer plan`, `hammer upload`'s local check and jobs' intake refuse an
+invalid list with every problem and its help; intake accepts a valid one with the upload
+warning "packages aren't installed yet: <names>" (`hammer plan` shows it too).
 
 - **References:** `<namespace>:<id>@<version>`, with `<toolchain>/` in front when the
   package belongs to one, or the map form. The namespace picks the registry (`vscode` →
