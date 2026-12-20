@@ -251,10 +251,13 @@ Each test's result has five parts, each with its own visibility: `visible`, `hid
   `core::view::ScoresNote`): "Scores include 2 tests with hidden details and 1
   score-only test." whenever there are any, and, while something worth points is
   hidden, "2 hidden tests (5 points) aren't included: results when released." per
-  timing. `hammer results show` says the same. The trace and the run's own output are staff only; a run
+  timing. `hammer results show` says the same. On the web "the deadline" carries the
+  student's date as a tooltip (focusable); hammer prints it inline (`MyResults.deadline`).
+  The trace and the run's own output are staff only; a run
   that couldn't be graded is a plain sentence (its code didn't load, it timed out, it
   ran out of memory, it crashed, or a problem on our side).
-- **Staff** see everything, with cumulative score columns (visible, after deadline,
+- **Staff** see everything, each test labelled with whether the student sees each
+  part, its name included ("name hidden"), with cumulative score columns (visible, after deadline,
   after release, hidden) and a star on what each student sees now (`hammer results
   list`, `hammer results show <assignment> <student>`). The list has a row for every
   member asked for (active students by default, with or without a submission;
