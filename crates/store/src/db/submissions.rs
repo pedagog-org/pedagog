@@ -690,7 +690,7 @@ pub struct Counting {
     pub submission_id: i64,
     /// Staff made it count (rather than the rule), and who.
     pub activated_by: Option<String>,
-    /// The student's `count_attempt`: what picks it unless activated.
+    /// The student's `which_attempt_counts`: what picks it unless activated.
     pub rule: Rule,
 }
 
@@ -724,7 +724,7 @@ async fn counting_of(
                 user_id: p.user_id?,
                 submission_id: p.counting,
                 activated_by: p.activated_by,
-                rule: p.rules.count_attempt,
+                rule: p.rules.which_attempt_counts,
             })
         })
         .collect())
@@ -1795,7 +1795,7 @@ pub(crate) mod tests {
             (second.submission_id, Rule::Latest)
         );
 
-        course_policy(&pool, build, r#"{"count_attempt": "highest"}"#).await?;
+        course_policy(&pool, build, r#"{"which_attempt_counts": "highest"}"#).await?;
         let c = counts(&pool, a, "s1").await?;
         assert_eq!(
             (c.submission_id, c.rule, c.activated_by),
@@ -1811,7 +1811,7 @@ pub(crate) mod tests {
             &pool,
             a,
             s1.id,
-            r#"{"count_attempt": "latest"}"#,
+            r#"{"which_attempt_counts": "latest"}"#,
             "",
             prof.id,
         )
@@ -1828,7 +1828,7 @@ pub(crate) mod tests {
         pool: PgPool,
     ) -> sqlx::Result<()> {
         let build = current_build(&pool, "ll", "img-a").await?;
-        let a = course_policy(&pool, build, r#"{"count_attempt": "highest"}"#).await?;
+        let a = course_policy(&pool, build, r#"{"which_attempt_counts": "highest"}"#).await?;
         let first = submit(&pool, "s1", build).await?;
         graded(&pool, first.run_id, 7.0).await?;
         let second = submit(&pool, "s1", build).await?;
@@ -1859,7 +1859,7 @@ pub(crate) mod tests {
         use std::time::{Duration, Instant};
 
         let build = current_build(&pool, "ll", "img-a").await?;
-        let a = course_policy(&pool, build, r#"{"count_attempt": "highest"}"#).await?;
+        let a = course_policy(&pool, build, r#"{"which_attempt_counts": "highest"}"#).await?;
         sqlx::query(
             "INSERT INTO users (email, given_name, family_name)
              SELECT 's' || n || '@ufl.edu', 'S', 'N' || n FROM generate_series(1, 300) n",
@@ -1941,7 +1941,7 @@ pub(crate) mod tests {
         pool: PgPool,
     ) -> sqlx::Result<()> {
         let build = current_build(&pool, "ll", "img-a").await?;
-        let a = course_policy(&pool, build, r#"{"count_attempt": "highest"}"#).await?;
+        let a = course_policy(&pool, build, r#"{"which_attempt_counts": "highest"}"#).await?;
         submit(&pool, "s1", build).await?;
         let second = submit(&pool, "s1", build).await?;
         let mut conn = pool.acquire().await?;
@@ -1960,7 +1960,7 @@ pub(crate) mod tests {
         pool: PgPool,
     ) -> sqlx::Result<()> {
         let build = current_build(&pool, "ll", "img-a").await?;
-        let a = course_policy(&pool, build, r#"{"count_attempt": "highest"}"#).await?;
+        let a = course_policy(&pool, build, r#"{"which_attempt_counts": "highest"}"#).await?;
         let first = submit(&pool, "s1", build).await?;
         graded(&pool, first.run_id, 0.0).await?;
         let second = submit(&pool, "s1", build).await?;
@@ -1986,7 +1986,7 @@ pub(crate) mod tests {
         pool: PgPool,
     ) -> sqlx::Result<()> {
         let build = current_build(&pool, "ll", "img-a").await?;
-        let a = course_policy(&pool, build, r#"{"count_attempt": "highest"}"#).await?;
+        let a = course_policy(&pool, build, r#"{"which_attempt_counts": "highest"}"#).await?;
         let best = submit(&pool, "s1", build).await?;
         graded(&pool, best.run_id, 9.0).await?;
         let low = submit(&pool, "s1", build).await?;
@@ -2021,7 +2021,7 @@ pub(crate) mod tests {
         pool: PgPool,
     ) -> sqlx::Result<()> {
         let build = current_build(&pool, "ll", "img-a").await?;
-        let a = course_policy(&pool, build, r#"{"count_attempt": "highest"}"#).await?;
+        let a = course_policy(&pool, build, r#"{"which_attempt_counts": "highest"}"#).await?;
         let own = submit(&pool, "s1", build).await?;
         graded(&pool, own.run_id, 9.0).await?;
         let s1 = crate::db::accounts::user_by_email(&pool, "s1@ufl.edu")
@@ -2135,7 +2135,7 @@ pub(crate) mod tests {
         let a = course_policy(
             &pool,
             build,
-            r#"{"count_attempt": "latest", "workspace": {"count_attempt_submission": "highest"}}"#,
+            r#"{"which_attempt_counts": "latest", "workspace": {"which_submission_counts": "highest"}}"#,
         )
         .await?;
         let best = submit(&pool, "s1", build).await?;
@@ -2158,7 +2158,7 @@ pub(crate) mod tests {
         use crate::db::assignments::{outdated_count, regrade_outdated};
 
         let old = current_build(&pool, "ll", "img-a").await?;
-        let a = course_policy(&pool, old, r#"{"count_attempt": "highest"}"#).await?;
+        let a = course_policy(&pool, old, r#"{"which_attempt_counts": "highest"}"#).await?;
         for score in [3.0, 8.0, 5.0] {
             let s = submit(&pool, "s1", old).await?;
             graded(&pool, s.run_id, score).await?;

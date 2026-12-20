@@ -186,7 +186,7 @@ Besides `dates`, the block has **limits** (`core::recipe::policy`, values parsed
 - **For every assignment:** `attempts` (a number or `unlimited`) and `which_attempt_counts` (`latest | highest`). An attempt is one fresh try: one submission for an upload, a workspace of its own for a workspace.
 - **The `workspace:` group** (workspace assignments only; jobs' upload check refuses it on any other platform): `time_limit`, `pausable`, `new_attempt`, `submissions_per_attempt`, `which_submission_counts`, `warnings`, `view_files` and `resources`.
 - Lengths are written in days, hours, minutes and seconds (`90m`, `1h30m`, `45s`). Unknown keys are refused in every group.
-- Every key but `resources` has a course override and a student's own (see Assignment Uploads, Policy). Uploads enforce `attempts` and `count_attempt` (see Submissions and Grading); sessions, and with them the workspace group, come later ([plan](plans/2026-12-15-workspace-sessions.md)).
+- Every key but `resources` has a course override and a student's own (see Assignment Uploads, Policy). Uploads enforce `attempts` and `which_attempt_counts` (see Submissions and Grading); sessions, and with them the workspace group, come later ([plan](plans/2026-12-15-workspace-sessions.md)).
 - **Attempts** (`attempts`, migration 0024): a workspace attempt will be a row of its own (number, build, state, clock, files), its submissions pointing at it (`submissions.attempt_id`). An upload is an attempt of its own, so its `attempt_id` stays null.
 - **The clock** (`core::clock`, pure): an attempt ends at the earlier of (its workspace's first ready + the effective time limit) and the student's close (`late_due` if set, else `due`), plus any time staff added, which may pass the close; an end staff set wins. With no limit and no close, nothing ends it. It also says what a student starting now would get (the close cuts a late start), and the **fit check**: a time limit longer than the student's window, open to close.
 
@@ -244,9 +244,9 @@ Each test's result has four parts, each with its own visibility: `visible`, `hid
   the list marks it `regrading`, and one student's results show the earlier finished
   run below it. A regrade that can't be graded counts, whatever an older build gave.
 - **What counts** (`core::counting`, applied by `store`): by the student's
-  `count_attempt` (their own, then the course's, then the current build's file), within
-  each attempt by `count_attempt_submission`, then across attempts. An upload is its own
-  attempt, so only `count_attempt` applies there: it alone decides whether the highest
+  `which_attempt_counts` (their own, then the course's, then the current build's file), within
+  each attempt by `which_submission_counts`, then across attempts. An upload is its own
+  attempt, so only `which_attempt_counts` applies there: it alone decides whether the highest
   counts (the wording, which is named, and the regrade scope). `latest` takes the
   latest by counted time; `highest` the best full score (hidden tests included), as a
   fraction of its total, from each submission's latest finished run. Ties go to the

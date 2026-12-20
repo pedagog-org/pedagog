@@ -1496,7 +1496,7 @@ mod tests {
         let (a, b) = course(&pool).await?;
         sqlx::query("UPDATE assignments SET policy_overrides = $2::jsonb WHERE id = $1")
             .bind(a)
-            .bind(r#"{"count_attempt": "latest", "workspace": {"count_attempt_submission": "highest"}}"#)
+            .bind(r#"{"which_attempt_counts": "latest", "workspace": {"which_submission_counts": "highest"}}"#)
             .execute(&pool)
             .await?;
         graded(&pool, a, b, "alice@ufl.edu", None).await?;
@@ -1525,7 +1525,7 @@ mod tests {
         let (a, b) = course(&pool).await?;
         sqlx::query("UPDATE assignments SET policy_overrides = $2::jsonb WHERE id = $1")
             .bind(a)
-            .bind(r#"{"count_attempt": "highest"}"#)
+            .bind(r#"{"which_attempt_counts": "highest"}"#)
             .execute(&pool)
             .await?;
         let best = graded(&pool, a, b, "alice@ufl.edu", None).await?;
@@ -1616,7 +1616,7 @@ mod tests {
                     .await
             }
         };
-        policy(r#"{"count_attempt": "highest"}"#).await?;
+        policy(r#"{"which_attempt_counts": "highest"}"#).await?;
         graded(&pool, a, b, "alice@ufl.edu", Some(ErrorKind::Load)).await?;
         let (url, outbox) = serve(pool.clone()).await;
         let alice = login(&url, &outbox, "alice@ufl.edu").await;
@@ -1643,7 +1643,8 @@ mod tests {
         // The validation results come first: stress after the end.
         validation(Some(scores_visible_but_stress("after_end"))).await?;
         assert!(hidden().await, "before the end");
-        policy(r#"{"count_attempt": "highest", "dates": {"due": "2020-01-01T00:00:00Z"}}"#).await?;
+        policy(r#"{"which_attempt_counts": "highest", "dates": {"due": "2020-01-01T00:00:00Z"}}"#)
+            .await?;
         assert!(!hidden().await, "after the end");
 
         // Stress on release: the end isn't enough.

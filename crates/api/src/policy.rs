@@ -75,8 +75,8 @@ impl Policy {
         Attempts::of(self.rules_for(Some(user)).attempts, used)
     }
 
-    /// Whether `user`'s counting picks by score (`count_attempt: highest`; in a
-    /// workspace also `count_attempt_submission`).
+    /// Whether `user`'s counting picks by score (`which_attempt_counts: highest`; in a
+    /// workspace also `which_submission_counts`).
     pub fn highest_for(&self, user: Option<i64>) -> bool {
         self.rules_for(user).counting().by_score(self.workspace)
     }

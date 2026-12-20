@@ -211,7 +211,7 @@ pub struct StudentAssignmentPage {
     pub assignment: StudentAssignment,
     /// `None` without a usable build.
     pub rules: Option<SubmitRules>,
-    /// Their highest-scoring submission counts (`count_attempt: highest`),
+    /// Their highest-scoring submission counts (`which_attempt_counts: highest`),
     /// not their latest.
     #[serde(default)]
     pub highest: bool,
@@ -885,7 +885,7 @@ pub struct StaffStudentPage {
     pub tests: Option<Vec<StaffTest>>,
     /// The current build's rules, for submitting on their behalf.
     pub rules: Option<SubmitRules>,
-    /// Their highest-scoring submission counts (`count_attempt: highest`),
+    /// Their highest-scoring submission counts (`which_attempt_counts: highest`),
     /// not their latest.
     #[serde(default)]
     pub highest: bool,

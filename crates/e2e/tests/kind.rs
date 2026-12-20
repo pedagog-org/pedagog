@@ -929,7 +929,7 @@ fn own_policy(e: &Env) -> Result<String> {
     Ok("a student's own due date let them submit on time after the course's passed; cleared, they're refused".into())
 }
 
-/// With their own `count_attempt: highest` and three attempts, a student's
+/// With their own `which_attempt_counts: highest` and three attempts, a student's
 /// best of three uploads counts, not their latest; a fourth is refused.
 fn highest_of_three(e: &Env) -> Result<String> {
     let who = student("highest");
@@ -946,7 +946,7 @@ fn highest_of_three(e: &Env) -> Result<String> {
         &who.email,
         "--attempts",
         "3",
-        "--count-attempt",
+        "--which-attempt-counts",
         "highest",
         "--note",
         "e2e",

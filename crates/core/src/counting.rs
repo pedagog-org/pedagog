@@ -1,5 +1,5 @@
 //! Which of a student's submissions counts: the counting rules within each
-//! attempt (`count_attempt_submission`) and across attempts (`count_attempt`),
+//! attempt (`which_submission_counts`) and across attempts (`which_attempt_counts`),
 //! unless staff activated another and nothing newer has arrived since.
 
 use crate::recipe::limits::{Counting, Limit};
@@ -58,9 +58,9 @@ impl Rule {
         submission: Counting::Latest,
     };
 
-    /// Whether it picks by score: `count_attempt`, and in a workspace, whose
-    /// attempts hold several submissions, `count_attempt_submission` too. An
-    /// upload is its own attempt, so only `count_attempt` applies.
+    /// Whether it picks by score: `which_attempt_counts`, and in a workspace, whose
+    /// attempts hold several submissions, `which_submission_counts` too. An
+    /// upload is its own attempt, so only `which_attempt_counts` applies.
     pub fn by_score(self, workspace: bool) -> bool {
         self.attempt == Counting::Highest || (workspace && self.submission == Counting::Highest)
     }
@@ -232,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn an_upload_picks_by_score_only_by_count_attempt() {
+    fn an_upload_picks_by_score_only_by_which_attempt_counts() {
         let submission_highest = Rule {
             attempt: Counting::Latest,
             submission: Counting::Highest,

@@ -405,8 +405,8 @@ impl Rules {
     /// The counting rules within and across attempts.
     pub fn counting(&self) -> crate::counting::Rule {
         crate::counting::Rule {
-            attempt: self.count_attempt,
-            submission: self.count_attempt_submission,
+            attempt: self.which_attempt_counts,
+            submission: self.which_submission_counts,
         }
     }
 
@@ -1162,7 +1162,7 @@ mod tests {
     #[test]
     fn rules_read_from_stored_json() {
         let r = Rules::of_json(
-            Some(r#"{"dates":{},"attempts":3,"count_attempt":"highest"}"#),
+            Some(r#"{"dates":{},"attempts":3,"which_attempt_counts":"highest"}"#),
             r#"{"dates":{},"attempts":"unlimited"}"#,
             Some(r#"{"dates":{},"attempts":5}"#),
         )
