@@ -146,10 +146,21 @@ Detail: [What protects a session without Safe Exam Browser](https://github.com/p
   - A one-time link gives that host its own cookie, which Traefik ForwardAuth checks.
   - The app's sign-in cookie never reaches a pod.
 - **A session image without the hidden tests or solution.**
-- **`session.network`** (default deny); the agent's endpoint is the only other egress.
+- **`session.network`** (default deny); the api, where the agent's endpoint lives, is the only other egress. Session pods have no DNS.
 - **Hardened pods.**
 - **File transfer:** `file_uploads` and `file_downloads`, runtime params of the workspace platform (both default off), shown together as File transfer (see Runtime params).
 - **Instructors get a read-only live view** in a second code-server.
+
+### The agent's endpoint and DNS
+Decided with the user on 2026-12-20, while reviewing the infrastructure PR (#165).
+
+- **The agent's endpoint is on the api, not jobs.**
+  - The agent shares its pod's network with student code, so whatever the agent can reach, student code can too. jobs' `/internal` routes are unauthenticated.
+  - The agent calls the api with its session-scoped token, and the api's own auth and the student's permissions apply.
+  - Session egress allows only the api. There's no route to jobs.
+- **Session pods have no DNS.** DNS would be a channel out of an exam ([#149](https://github.com/pedagog-org/pedagog/issues/149)).
+  - The controller gives the agent the api's address in an environment variable.
+  - Sessions whose `session.network` allows hosts get Cilium DNS name rules later ([#166](https://github.com/pedagog-org/pedagog/issues/166)).
 
 ### Runtime params
 Decided with the user on 2026-12-20.
@@ -222,13 +233,9 @@ Decided with the user on 2026-12-20.
   - watches readiness, then sets `ready_at` on the first ready;
   - stops pods at their end, on idle, on staff action, or on a new build when asked;
   - runs the final-copy Job when the agent is gone;
-  - deletes volumes and checkpoints per retention.
-- **The agent endpoint** (`/internal/sessions/agent`, cluster-internal, token-authenticated):
-  - a live stream of the clock, staff changes and notices;
-  - uploads for checkpoints, snapshots and submissions (manifest plus missing blobs);
-  - restore manifests;
-  - heartbeats.
-- **Intake** takes workspace submissions from the agent, skipping `strip` and `archives` and dropping the rebuildable folders first.
+  - deletes volumes and checkpoints per retention;
+  - gives each pod the api's address in an environment variable (no DNS).
+- **Intake** takes workspace submissions that the api passes on from the agent, skipping `strip` and `archives` and dropping the rebuildable folders first.
 - **Ingredients:** Open VSX VSIX files, with the sha256 locked on first fetch.
 
 ### Api
@@ -241,6 +248,11 @@ Decided with the user on 2026-12-20.
   - `POST …/sessions/{id}/time` (`{add | set_end}`), `/stop`, `/continue`, `/end`, `/reset` (`{keep_time | new_attempt}`), `/restart`, `/view`, `/attempts` (allow another), `/message`;
   - bulk forms of time and continue;
   - `POST …/assignments/{a}/sessions/move` (to the current build).
+- **The agent endpoint** (on the api, not jobs; see The agent's endpoint and DNS): authenticated by the session-scoped token, with the student's permissions:
+  - a live stream of the clock, staff changes and notices;
+  - uploads for checkpoints, snapshots and submissions (manifest plus missing blobs);
+  - restore manifests;
+  - heartbeats.
 - **ForwardAuth:** `GET /internal/forward-auth` checks the host's cookie against `workspace_sessions` (owner or instructor view, running, before its end, newest tab).
 - **Admin:** `DELETE …/attempts/{id}/files` with a reason.
 - **Types:** everything is typed in `core::api`, like the results pages.
@@ -248,7 +260,7 @@ Decided with the user on 2026-12-20.
 ### Agent, command and extension
 - **Agent** (`crates/daemon`):
   - talks localhost HTTP to the extension and command;
-  - keeps one stream to the api;
+  - keeps one stream to the api, at the address in its environment (no DNS);
   - walks and tars the files with the snapshot rules, hashing each file;
   - writes `~/history` (read-only to the student) and checkpoints every 2 minutes if anything changed;
   - polls code-server's `/healthz`.
@@ -267,7 +279,7 @@ Decided with the user on 2026-12-20.
 - **Hosts:** a `*.ws.localhost` entry point on kind with TLS, and the port mapping.
 - **Namespace `pedagog-sessions`:** ResourceQuota, a LimitRange with the defaults (0.25 CPU and 512 MiB requested, 1 CPU and 1.5 GiB limit), and NetworkPolicies:
   - ingress only from Traefik;
-  - egress to the agent endpoint, plus `session.network`.
+  - egress only to the api's pods (the agent's endpoint), and no DNS; `session.network`'s hosts get Cilium DNS name rules later.
 - **RBAC** for `jobs` there: pods, PVCs, Services, IngressRoutes, Jobs.
 - **The flag:** `PEDAGOG_SESSIONS` (off by default) gates the start endpoints and pages.
 
@@ -356,15 +368,15 @@ Each merges to main once reviewed and green, behind `PEDAGOG_SESSIONS`; each upd
    - **tests:** a kind e2e routes a test pod through an IngressRoute with ForwardAuth.
 7. **Sessions core** (`feat/sessions-core`):
    - **store:** 0026 and 0027;
-   - **jobs:** the controller (queue, pods, volumes, routes, readiness, ends, idle stop via the agent's heartbeat, newest tab);
-   - **api:** start, mine, end, the one-time link, ForwardAuth, and the staff time, stop, continue, end and restart actions with History;
+   - **jobs:** the controller (queue, pods, volumes, routes, readiness, ends, idle stop via the agent's heartbeat, newest tab; the api's address in each pod's environment, since session pods have no DNS);
+   - **api:** start, mine, end, the one-time link, ForwardAuth, session-scoped tokens for the agent endpoint (which lives on the api, not jobs: decided 2026-12-20), and the staff time, stop, continue, end and restart actions with History;
    - **events:** session changes on the existing channels;
    - **tests:**
      - store tests: the queue and one live session per attempt;
      - api tests: ForwardAuth (wrong user, ended, older tab), time changes, the fit warning;
      - kind e2e: start → ready → the clock → + time → the end stops the pod.
 8. **The agent and its image** (`feat/session-agent`):
-   - **agent:** `crates/daemon`, the `pedagog/agent` image and its init copy, the token Secret, the agent endpoint and stream;
+   - **agent:** `crates/daemon`, the `pedagog/agent` image and its init copy, the token Secret, the agent endpoint (on the api) and stream;
    - **files:** checkpoints, snapshots with dedupe (0028), restore, `~/history`, the final copy and the fallback Job;
    - **tests:** the agent's tests for the snapshot rules and dedupe; jobs tests for the fallback Job; the kind e2e kills a pod mid-session and refills from the checkpoint.
 9. **The `pedagog` command** (`feat/pedagog-cli`): `submit [--watch] [--end]`, `end`, `attempts`, `results`, `restore [--undo]` through the agent; tests against a fake agent.
