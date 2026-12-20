@@ -1219,9 +1219,12 @@ pub fn results_mine(v: &serde_json::Value) -> Vec<String> {
     }
     let r = &v["results"];
     let mut lines = vec![format!(
-        "{head}: {}/{} on the tests shown",
-        num(&r["score"]),
-        num(&r["total"])
+        "{head}: {}",
+        pedagog_core::view::score_said(
+            r["score"].as_f64().unwrap_or_default(),
+            r["total"].as_f64().unwrap_or_default(),
+            r["points_total"].as_f64(),
+        )
     )];
     let tests = r["tests"].as_array().cloned().unwrap_or_default();
     let rows: Vec<Vec<String>> = tests
@@ -1812,6 +1815,7 @@ mod tests {
         let mine = json!({"submission": 133, "counts": true, "late": "2 hours", "status": "graded",
             "deadline": "2026-10-24T03:59:00Z",
             "results": {"score": 2.0, "total": 2.0, "hidden_until": ["release"], "hidden_never": true,
+              "points_total": 11.0,
               "hidden": [{"until": "release", "tests": 2, "parts": 1, "points": 6.0, "extra_credit": 2.0,
                           "named": [{"name": "handles empty list", "points": 2.0}]},
                          {"until": "never", "tests": 1, "parts": 0, "points": 3.0, "extra_credit": 0.0}],
@@ -1826,7 +1830,7 @@ mod tests {
         assert_eq!(
             results_mine(&mine),
             [
-                "#133 (counts), late by 2 hours: 2/2 on the tests shown",
+                "#133 (counts), late by 2 hours: 2 / 2 now · 11 points total",
                 "Test 4  fail  0/2  score only",
                 "pop     pass  1/1  details after the deadline (2026-10-24 03:59 UTC)",
                 "push    pass  2/2",
