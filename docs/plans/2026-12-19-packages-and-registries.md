@@ -223,11 +223,11 @@ Each PR updates `docs/ARCHITECTURE.md` for what it ships.
 
 1. **The contract crate** (`feat/registry-contract`): `pedagog-registry` v1, `serve` and a local `Client` (podman); tests with a fake registry interface.
 2. **Packages in assignments and recipes** (`feat/packages`): parsing, ambiguity errors, package and registry recipes, toolchain yanks and alternatives, platform `provides`; tests for each error and suggestion.
-3. **The Open VSX registry**:
+3. **The Open VSX registry** ([detailed plan](2026-12-20-registry-interfaces.md)):
    - first, a contract-crate PR (`feat/registry-listen`): the `listen` feature;
    - then the new repo `pedagog-org/registry-open-vsx`: the interface, its tests against recorded responses, and its image CI;
    - then a pedagog PR mounting it at `registries/open-vsx`, and a `recipes` PR adding the registry recipe with the published digest.
-4. **Registries on the instance** (`feat/instance-registries`): store, api routes, `hammer registries`, Deployments, role-aware messages; kind e2e enabling Open VSX.
+4. **Registries on the instance** (`feat/instance-registries`) ([detailed plan](2026-12-20-registry-interfaces.md)): store, api routes, `hammer registries`, Deployments, role-aware messages; kind e2e enabling Open VSX.
 5. **The lock** (`feat/assignment-lock`): `assignment.lock`, `hammer lock`, upload's mismatch check, check messages with kinds.
 6. **Builds from the lock** (`feat/build-from-lock`): cached and fetched installs, `verify`, session-start installs, timings; replaces the sessions plan's PR 3; kind e2e builds a workspace with basedpyright (cached) and a fetched extension.
 7. **Local testing** (`feat/hammer-test`): `hammer test`, `--validate`, `--online`, `upload --list`, the drift warning, `recipes pull`.
