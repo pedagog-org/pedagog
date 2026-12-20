@@ -1,0 +1,7 @@
+# Traefik's CRDs (IngressRoute, Middleware, …) from its release, the same
+# version as the image in ../deployment.yaml. `cargo xtask kind-deploy` applies
+# them before the rest, like cert-manager's.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - https://raw.githubusercontent.com/traefik/traefik/v3.2.3/docs/content/reference/dynamic-configuration/kubernetes-crd-definition-v1.yml

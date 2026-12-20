@@ -6,6 +6,7 @@ resources:
   - namespaces/pedagog-builds.yaml
   - namespaces/pedagog-grading.yaml
   - cert-manager/
+  - traefik/crds/
   - traefik/rbac.yaml
   - traefik/deployment.yaml
   - traefik/service.yaml
@@ -40,3 +41,9 @@ resources:
   - grading/rbac.yaml
   - grading/limit-range.yaml
   - grading/resource-quota.yaml
+  - namespaces/pedagog-sessions.yaml
+  - sessions/limit-range.yaml
+  - sessions/resource-quota.yaml
+  - sessions/network-policy.yaml
+  - sessions/rbac.yaml
+  - sessions/certificate.yaml

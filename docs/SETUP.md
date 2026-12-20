@@ -81,7 +81,7 @@ the switch are still reachable with `podman --connection podman-machine-default 
 cargo xtask kind-up                     # (re)create the cluster, recipes/ mounted into the node
 cargo xtask kind-load all               # build the jobs and api images, load them into the node
                                         # (and restart their deployments once deployed)
-cargo xtask kind-deploy                 # apply deploy/overlays/kind; let the node pull from the registry
+cargo xtask kind-deploy                 # the CRDs, then deploy/overlays/kind; let the node pull from the registry
 cargo xtask kind-rebuild --wait         # build the OS images (`force=true` to rebuild them)
 cargo xtask kind-add-admin <email>      # the first admin
 cargo xtask kind-login <email> [name]   # log a persona in with the code from Mailpit (target/kind/<name>)
@@ -114,6 +114,19 @@ the node pulls images from the in-cluster registry (validation pods run the
 built image); clusters created by `kind-up` already have containerd's per-registry config
 enabled, and older ones get it (with a containerd restart) on the first run.
 
+Workspace session hosts are `https://<host>.ws.localhost:18443` (`kind-up` maps the port;
+a cluster made before that needs `kind-up` again). Their certificate comes from a CA made
+in the cluster, new with each cluster; to open them in a browser without a warning, trust
+it on your own machine (macOS):
+
+```sh
+kubectl --context kind-pedagog -n pedagog-sessions get secret ws-tls \
+  -o 'go-template={{index .data "ca.crt" | base64decode}}' > target/kind-ws-ca.crt
+sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain target/kind-ws-ca.crt
+```
+
+Remove the old one ("Pedagog kind sessions CA" in Keychain Access) after a new `kind-up`.
+
 ---
 
 ## Pinned Versions
@@ -124,7 +137,7 @@ enabled, and older ones get it (with a containerd restart) on the first run.
 | Longhorn | v1.7.2 |
 | MetalLB | v0.14.9 |
 | cert-manager | v1.16.2 |
-| Traefik | v3.2.3 |
+| Traefik | v3.2.3 (the image and its CRDs) |
 | Postgres | 16-alpine |
 | Registry | 2 |
 | `k8s-openapi` feature (crate) | `v1_32` — nearest offered by k8s-openapi 0.28 (kube 4.2); compatible with k3s 1.31 for the stable Job/Pod/ConfigMap APIs |
@@ -359,8 +372,8 @@ kubectl wait --for=condition=ready pod \
 
 ## Phase 3 — Platform Infrastructure
 
-Apply twice: the first pass registers cert-manager CRDs; the second applies resources
-that depend on them (ClusterIssuer).
+Apply twice: the first pass registers cert-manager's and Traefik's CRDs; the second
+applies resources that depend on them (the ClusterIssuer, the sessions' Certificate).
 
 ```sh
 # dev
@@ -604,6 +617,26 @@ mails Mailpit; `cargo xtask kind-api` also forwards GlitchTip (http://localhost:
 
 ---
 
+## Phase 8 — Workspace Sessions' Infrastructure
+
+Sessions themselves arrive later (`docs/plans/2026-12-15-workspace-sessions.md`); the
+infrastructure they run on is part of the base already. Each session is served at its own
+host, `<assignment>-<code>.ws.<hostname>`, through Traefik.
+
+1. **DNS:** a wildcard record, `*.ws.<hostname>`, to the same address as `<hostname>`
+   (Traefik's load balancer IP, `kubectl get svc traefik-service -n pedagog-system`).
+2. **Certificate:** in `deploy/base/sessions/certificate.yaml`, replace
+   `REPLACE-WITH-HOSTNAME`. cert-manager's `letsencrypt` issuer gets one wildcard
+   certificate (`ws-tls` in `pedagog-sessions`) over DNS-01, so the Cloudflare token
+   (Phase 1) must cover that zone.
+3. **Capacity:** the `pedagog-sessions` quota (`deploy/base/sessions/resource-quota.yaml`)
+   is how many sessions run at once: eight at the default 0.25 CPU and 512 MiB each.
+   Raise it with your nodes.
+4. **Network policies:** the namespace lets only Traefik in, and out only to the api (no
+   DNS); as for test runs, the CNI must enforce NetworkPolicy (k3s does).
+
+---
+
 ## Verification
 
 Run these checks after all phases complete.
@@ -655,6 +688,12 @@ kubectl get clusterissuer letsencrypt
 
 ```sh
 kubectl describe clusterissuer letsencrypt
+```
+
+The sessions' wildcard certificate (Phase 8) should be `READY` too:
+
+```sh
+kubectl get certificate ws-tls -n pedagog-sessions
 ```
 
 ### Postgres

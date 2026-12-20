@@ -1,0 +1,14 @@
+# Bounds sessions apart from builds and grading. The sessions controller admits
+# queued starts against it, so it's the number of sessions at once: eight at the
+# defaults. Raise it with your nodes.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: session-quota
+  namespace: pedagog-sessions
+spec:
+  hard:
+    requests.cpu: "2"
+    requests.memory: 4Gi
+    limits.cpu: "8"
+    limits.memory: 12Gi

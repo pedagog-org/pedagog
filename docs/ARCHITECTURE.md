@@ -879,6 +879,24 @@ Students and instructors authenticate via email: the platform sends a short word
 - One **Kubernetes namespace per course**.
 - Designed to run on multiple Raspberry Pi nodes initially, scaling to full Kubernetes clusters.
 
+### Workspace Sessions' Infrastructure
+
+In place ahead of sessions themselves (`docs/plans/2026-12-15-workspace-sessions.md`):
+
+- **Hosts:** each session has its own host, `<assignment>-<code>.ws.<hostname>`, so the app's cookie and origin never reach student code. On kind they're `*.ws.localhost` on port 18443: `cargo xtask kind-up` maps it to Traefik's websecure NodePort.
+- **Traefik** has two providers:
+  - Ingress, for the api and GlitchTip;
+  - CRDs (IngressRoute, Middleware; Traefik's own, from its release), watching only `pedagog-sessions` and refusing references to other namespaces. Each session's IngressRoute will pass through a ForwardAuth Middleware that asks the api about the host's cookie.
+- **TLS:** one wildcard certificate (`ws-tls`, cert-manager) in `pedagog-sessions`, which session IngressRoutes name. k3s gets it from Let's Encrypt over DNS-01; kind from a CA made in the cluster.
+- **The `pedagog-sessions` namespace:**
+  - a ResourceQuota (eight sessions at the defaults), which the sessions controller admits against;
+  - a LimitRange with the defaults (0.25 CPU and 512 MiB requested, 1 CPU and 1.5 GiB limit);
+  - Pod Security `baseline` enforced, `restricted` warned;
+  - NetworkPolicies: nothing in but Traefik, and nothing out but the api, where the agent's endpoint lives (it's authenticated, unlike jobs' `/internal` routes). No DNS, since it would be a channel out of an exam: the agent gets the api's address in its environment. A session's own egress (`session.network`) gets its own policies when it arrives; allowed hosts need Cilium DNS name rules.
+- **RBAC:** `jobs` (the sessions controller) may manage pods, volumes, Services, IngressRoutes, Jobs and NetworkPolicies there, and read its quota; not Secrets.
+- **Applying:** `cargo xtask kind-deploy` applies the CRDs (cert-manager's, Traefik's) and waits for cert-manager's webhook before the overlay, whose Certificates and Issuers need both.
+- **Tested** by the kind e2e's sessions lane: a pod behind an IngressRoute with ForwardAuth (a stand-in auth service for now) over TLS, and the namespace's isolation and RBAC.
+
 ### Subcomponents
 
 | Name | Role |
