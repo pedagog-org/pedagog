@@ -14,6 +14,7 @@ use pedagog_core::api::{
 use crate::api::Problem;
 use crate::cache::{Kind, invalidate, use_cached};
 use crate::components::dropzone::{Dropzone, Takes};
+use crate::components::icons::Icon;
 use crate::components::results::Results;
 use crate::components::steps::{Progress, progress};
 use crate::components::{Badge, Failed, Loading, When, moments};
@@ -341,13 +342,13 @@ fn capitalized(s: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The rows shown at once (the latest, and the one that counts if older),
-/// and the rest, latest first.
+/// The rows shown at once (the latest, and the one that counts or is the
+/// best you can see, if older), and the rest, latest first.
 fn split_history(rows: Vec<SubmissionRow>) -> (Vec<SubmissionRow>, Vec<SubmissionRow>) {
     let mut shown = Vec::new();
     let mut rest = Vec::new();
     for (i, r) in rows.into_iter().enumerate() {
-        if i == 0 || r.counts {
+        if i == 0 || r.counts || r.best_you_can_see {
             shown.push(r);
         } else {
             rest.push(r);
@@ -373,6 +374,7 @@ fn History(
     let row = move |h: SubmissionRow| view! { <HistoryRow h=h course=course.get_untracked() slug=slug.get_untracked() picked=picked.get_untracked()/> };
     move || match history.get() {
         Some(Ok(rows)) if !rows.is_empty() => {
+            let starred = rows.iter().any(|r| r.best_you_can_see);
             let (shown, rest) = split_history(rows);
             let more = rest.len();
             view! {
@@ -389,6 +391,12 @@ fn History(
                                 <ul style="list-style: none; padding: 0; margin: 0">{rest.into_iter().map(row).collect_view()}</ul>
                             </details>
                         })}
+                        {starred.then(|| view! {
+                            <p class="hidden-note best-note" style="margin: 0">
+                                <Icon name="info"/>
+                                <span>{BEST_NOTE}</span>
+                            </p>
+                        })}
                     </div>
                 </section>
             }
@@ -397,6 +405,10 @@ fn History(
         _ => ().into_any(),
     }
 }
+
+/// Under the list while one is marked best you can see.
+const BEST_NOTE: &str =
+    "Hidden tests count too, so the submission that counts may not be the one marked ★.";
 
 /// Under a submission in your list: what staff did with it, else its files.
 fn submission_note(h: &SubmissionRow) -> String {
@@ -449,6 +461,7 @@ fn HistoryRow(
                 <span class="row g-2">
                     <Badge words=history_badge(h.status, h.shown)/>
                     {h.counts.then(|| view! { <span class="badge b-accent"><span class="gl" aria-hidden="true">"★"</span>"Counts"</span> })}
+                    {h.best_you_can_see.then(|| view! { <span class="badge b-outline best"><span class="gl" aria-hidden="true">"★"</span>"Best you can see"</span> })}
                 </span>
             </A>
             <DownloadLink href=download_url(&course, h.id) label=label/>
@@ -792,6 +805,7 @@ mod tests {
             status: None,
             counts: true,
             activated_by: Some("ta@ufl.edu".into()),
+            best_you_can_see: false,
             retimed_by: Some("prof@ufl.edu".into()),
             shown: None,
             files: 1,
@@ -839,9 +853,9 @@ mod tests {
         assert_eq!((t.status, t.position), (Some(RunState::Grading), None));
     }
 
-    #[test]
-    fn the_history_shows_the_latest_and_the_one_that_counts() {
-        let row = |id, counts| SubmissionRow {
+    /// A graded submission in your list.
+    pub(super) fn row(id: i64, counts: bool) -> SubmissionRow {
+        SubmissionRow {
             id,
             counted_at: String::new(),
             late: None,
@@ -850,6 +864,7 @@ mod tests {
             status: Some(RunState::Graded),
             counts,
             activated_by: None,
+            best_you_can_see: false,
             retimed_by: None,
             shown: None,
             files: 1,
@@ -857,7 +872,11 @@ mod tests {
             created_at: None,
             score: None,
             total: None,
-        };
+        }
+    }
+
+    #[test]
+    fn the_history_shows_the_latest_and_the_one_that_counts() {
         let ids = |rows: &[SubmissionRow]| rows.iter().map(|r| r.id).collect::<Vec<_>>();
         let (shown, rest) = split_history(vec![
             row(4, false),
@@ -872,6 +891,16 @@ mod tests {
         );
         let (shown, rest) = split_history(vec![row(2, true), row(1, false)]);
         assert_eq!((ids(&shown), ids(&rest)), (vec![2], vec![1]));
+        let best = SubmissionRow {
+            best_you_can_see: true,
+            ..row(2, false)
+        };
+        let (shown, rest) = split_history(vec![row(3, false), best, row(1, false)]);
+        assert_eq!(
+            (ids(&shown), ids(&rest)),
+            (vec![3, 2], vec![1]),
+            "the best you can see stays in view"
+        );
         assert_eq!(
             download_url("cop3502-f26", 7),
             "/api/courses/cop3502-f26/submissions/7/download"
@@ -1165,5 +1194,47 @@ mod browser {
         );
         let button = &all(&none, "button.btn-block")[0];
         assert!(button.has_attribute("disabled"));
+    }
+
+    fn history(rows: Vec<SubmissionRow>) -> web_sys::HtmlElement {
+        mount(move || {
+            let (rows, _) = signal_local(Some(Ok(rows)));
+            view! {
+                <leptos_router::components::Router>
+                    <History history=rows course=Signal::derive(|| "c".to_owned())
+                        slug=Signal::derive(|| "ll".to_owned()) picked=Signal::derive(|| None)/>
+                </leptos_router::components::Router>
+            }
+        })
+    }
+
+    #[wasm_bindgen_test]
+    fn the_best_you_can_see_is_starred_until_which_counts_is_named() {
+        use super::tests::row;
+        // Under highest, before it's named: none counts; ★ on the best shown.
+        let before = history(vec![
+            row(3, false),
+            SubmissionRow {
+                best_you_can_see: true,
+                ..row(2, false)
+            },
+        ]);
+        let best = all(&before, ".badge.best");
+        assert_eq!(best.len(), 1);
+        assert_eq!(best[0].text_content().unwrap(), "★Best you can see");
+        assert!(
+            all(&before, ".badge.b-accent").is_empty(),
+            "nothing says Counts"
+        );
+        assert_eq!(
+            text(&before, ".best-note"),
+            "Hidden tests count too, so the submission that counts may not be the one marked ★."
+        );
+
+        // Named (or under latest): Counts on the real one, no ★ and no note.
+        let named = history(vec![row(3, false), row(2, true)]);
+        assert!(all(&named, ".badge.best").is_empty());
+        assert!(all(&named, ".best-note").is_empty());
+        assert_eq!(text(&named, ".badge.b-accent"), "★Counts");
     }
 }
