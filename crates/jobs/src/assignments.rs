@@ -56,6 +56,8 @@ pub struct Plan {
     pub uploaded_by: Option<i64>,
     /// The build whose upload this builds again.
     pub rebuild_of: Option<i64>,
+    /// Intake's warnings about the upload, kept with the build.
+    pub warnings: Vec<String>,
 }
 
 impl Plan {
@@ -123,6 +125,7 @@ pub async fn dispatch(state: &AppState, plan: Plan) -> anyhow::Result<Decision> 
         &crate::ingredients::checksums(&plan.ingredients),
     )
     .await?;
+    db::record_upload_warnings(&mut *tx, build_id, &plan.warnings).await?;
     tx.commit().await?;
     tracing::info!(course = %plan.course, assignment = %plan.slug, build = build_id, image = %image_ref, "build dispatched");
     spawn(state, build_id, plan, Resume::Build);
@@ -612,6 +615,7 @@ mod tests {
             policy: "{}".into(),
             uploaded_by: None,
             rebuild_of: None,
+            warnings: Vec::new(),
         }
     }
 
