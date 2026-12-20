@@ -386,6 +386,7 @@ pub async fn list(
                 .as_ref()
                 .filter(|c| c.submission_id == s.id)
                 .and_then(|c| c.activated_by.clone()),
+            best_you_can_see: false,
             retimed_by: retimed.get(&s.id).cloned(),
             shown: latest.as_ref().and_then(|r| shown(&p, Some(owner.id), r)),
             files: receipt.files.len(),
@@ -396,7 +397,42 @@ pub async fn list(
             counted_at: s.counted_at,
         });
     }
+    if hide && counting.is_none() {
+        mark_best_you_can_see(&state, &p, a.id, owner.id, &mut out).await?;
+    }
     Ok(Json(out).into_response())
+}
+
+/// While which counts isn't said: the one the counting rule would pick on
+/// the scores the student sees (a regrade in flight has none yet).
+async fn mark_best_you_can_see(
+    state: &AppState,
+    p: &crate::policy::Policy,
+    assignment: i64,
+    owner: i64,
+    rows: &mut [SubmissionRow],
+) -> Result<(), ApiError> {
+    use pedagog_core::api::RunState;
+    use pedagog_core::counting::{Graded, best_you_can_see};
+    let mut candidates = db::candidates_for(&state.pool, assignment, owner)
+        .await
+        .map_err(|e| internal("reading what counts", e))?;
+    for c in &mut candidates {
+        let row = rows.iter().find(|r| r.id == c.id);
+        c.graded = match row.map(|r| (r.status, r.shown)) {
+            Some((Some(RunState::Graded), Some(s))) => Graded::Scored {
+                score: s.score,
+                total: s.total,
+            },
+            Some((Some(RunState::Error), _)) => Graded::Failed,
+            _ => Graded::Pending,
+        };
+    }
+    let best = best_you_can_see(&candidates, p.rules_for(Some(owner)).counting());
+    for r in rows {
+        r.best_you_can_see = Some(r.id) == best;
+    }
+    Ok(())
 }
 
 /// A submission `current` may see (theirs, or any in the course for staff),

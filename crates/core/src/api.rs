@@ -341,6 +341,10 @@ pub struct SubmissionRow {
     pub status: Option<RunState>,
     pub counts: bool,
     pub activated_by: Option<String>,
+    /// While which counts isn't said (under `highest`): the one the rule
+    /// would pick on the scores the student can see.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub best_you_can_see: bool,
     /// Staff who last changed its counted time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retimed_by: Option<String>,

@@ -1529,15 +1529,29 @@ mod tests {
         pool: PgPool,
     ) -> sqlx::Result<()> {
         let (a, b) = course(&pool).await?;
+        let best = graded(&pool, a, b, "alice@ufl.edu", None).await?;
+        let latest = graded(&pool, a, b, "alice@ufl.edu", Some(ErrorKind::Load)).await?;
+        let (url, outbox) = serve(pool.clone()).await;
+        let alice = login(&url, &outbox, "alice@ufl.edu").await;
+        let list = || async {
+            serde_json::from_value::<Vec<SubmissionRow>>(
+                json(get(&format!("{url}{BASE}/submissions"), &alice).await).await,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.id, r.counts, r.best_you_can_see))
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            list().await,
+            [(latest, true, false), (best, false, false)],
+            "under latest: no ★ best you can see"
+        );
         sqlx::query("UPDATE assignments SET policy_overrides = $2::jsonb WHERE id = $1")
             .bind(a)
             .bind(r#"{"which_attempt_counts": "highest"}"#)
             .execute(&pool)
             .await?;
-        let best = graded(&pool, a, b, "alice@ufl.edu", None).await?;
-        let latest = graded(&pool, a, b, "alice@ufl.edu", Some(ErrorKind::Load)).await?;
-        let (url, outbox) = serve(pool.clone()).await;
-        let alice = login(&url, &outbox, "alice@ufl.edu").await;
 
         // No validation results: a graded run's say some scores are hidden.
         let mine: MyResults = serde_json::from_value(
@@ -1548,11 +1562,11 @@ mod tests {
             (mine.submission, mine.counts, mine.counts_hidden),
             (latest, false, true)
         );
-        let list: Vec<SubmissionRow> = serde_json::from_value(
-            json(get(&format!("{url}{BASE}/submissions"), &alice).await).await,
-        )
-        .unwrap();
-        assert!(list.iter().all(|r| !r.counts), "no ★ on any of them");
+        assert_eq!(
+            list().await,
+            [(latest, false, false), (best, false, true)],
+            "none counts; ★ the best on the scores alice sees"
+        );
         let page: StudentAssignmentPage =
             serde_json::from_value(json(get(&format!("{url}{BASE}"), &alice).await).await).unwrap();
         assert!(page.highest);
@@ -1583,6 +1597,11 @@ mod tests {
         assert_eq!(
             (mine.submission, mine.counts, mine.counts_hidden),
             (best, true, false)
+        );
+        assert_eq!(
+            list().await,
+            [(latest, false, false), (best, true, false)],
+            "named: Counts on the real one, no ★ best you can see"
         );
         Ok(())
     }
