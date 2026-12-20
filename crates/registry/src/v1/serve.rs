@@ -4,22 +4,25 @@ use super::wire::{self, Head, Operation, Outcome, Request, Response};
 use super::{CONTRACT, Error, Registry};
 
 /// Answers one request: reads it from stdin, writes the answer to stdout and
-/// logs to stderr. Exits 0 whenever an answer was written, errors included;
-/// a panic in the registry exits non-zero.
+/// logs to stderr, on a single-threaded tokio runtime. Exits 0 whenever an
+/// answer was written, errors included; a panic in the registry exits
+/// non-zero.
 #[cfg(not(feature = "listen"))]
 pub fn serve(registry: impl Registry) -> ! {
     once(registry, std::env::args().nth(1))
 }
 
 /// Answers one request: reads it from stdin, writes the answer to stdout and
-/// logs to stderr. Exits 0 whenever an answer was written, errors included;
-/// a panic in the registry exits non-zero.
+/// logs to stderr, on a single-threaded tokio runtime. Exits 0 whenever an
+/// answer was written, errors included; a panic in the registry exits
+/// non-zero.
 ///
 /// With the argument `listen`, answers over HTTP until stopped instead:
 /// `POST /v1/<operation>` takes and answers the same JSON, and `GET /ready`
 /// says it's up. `PEDAGOG_LISTEN` is the address (default `0.0.0.0:8080`),
-/// `PEDAGOG_CALL_DEADLINE` each call's time limit in seconds (default 15).
-/// `verify` is refused, since it reads files shared with the interface.
+/// `PEDAGOG_CALL_DEADLINE` each call's time limit in seconds (default 15);
+/// a call past it is dropped. `verify` is refused, since it reads files
+/// shared with the interface.
 #[cfg(feature = "listen")]
 pub fn serve(registry: impl Registry + Send + Sync + 'static) -> ! {
     let operation = std::env::args().nth(1);
@@ -31,10 +34,16 @@ pub fn serve(registry: impl Registry + Send + Sync + 'static) -> ! {
 
 fn once(registry: impl Registry, operation: Option<String>) -> ! {
     let mut input = String::new();
-    let answer = match std::io::stdin().read_to_string(&mut input) {
-        Ok(_) => respond(&registry, operation.as_deref(), &input),
-        Err(e) => written(Err(Error::Invalid {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    let answer = match (std::io::stdin().read_to_string(&mut input), runtime) {
+        (Ok(_), Ok(runtime)) => runtime.block_on(respond(&registry, operation.as_deref(), &input)),
+        (Err(e), _) => written(Err(Error::Invalid {
             why: format!("couldn't read the request: {e}"),
+        })),
+        (_, Err(e)) => written(Err(Error::Invalid {
+            why: format!("couldn't start a runtime: {e}"),
         })),
     };
     let mut stdout = std::io::stdout().lock();
@@ -53,12 +62,8 @@ fn once(registry: impl Registry, operation: Option<String>) -> ! {
 
 /// The answer to one request; `argv` is the operation the interface was
 /// called for, if any.
-pub(crate) fn respond<R: Registry + ?Sized>(
-    registry: &R,
-    argv: Option<&str>,
-    input: &str,
-) -> String {
-    let answer = answer(registry, argv, input);
+pub(crate) async fn respond<R: Registry>(registry: &R, argv: Option<&str>, input: &str) -> String {
+    let answer = answer(registry, argv, input).await;
     if let Err(error) = &answer {
         eprintln!("registry: {error}");
     }
@@ -81,7 +86,7 @@ pub(crate) fn written(answer: Result<serde_json::Value, Error>) -> String {
     })
 }
 
-fn answer<R: Registry + ?Sized>(
+async fn answer<R: Registry>(
     registry: &R,
     argv: Option<&str>,
     input: &str,
@@ -119,18 +124,18 @@ fn answer<R: Registry + ?Sized>(
     eprintln!("registry: {}", operation.name());
     let value = match operation {
         Operation::Versions { id } => serde_json::to_value(wire::Versions {
-            versions: registry.versions(&id)?,
+            versions: registry.versions(&id).await?,
         }),
         Operation::Lock { wanted, context } => serde_json::to_value(wire::Lock {
-            locked: registry.lock(&wanted, &context)?,
+            locked: registry.lock(&wanted, &context).await?,
         }),
         Operation::Verify {
             file,
             path,
             signature,
-        } => serde_json::to_value(registry.verify(&file, &path, signature.as_deref())?),
+        } => serde_json::to_value(registry.verify(&file, &path, signature.as_deref()).await?),
         Operation::Signals { ids } => serde_json::to_value(wire::Signals {
-            signals: registry.signals(&ids)?,
+            signals: registry.signals(&ids).await?,
         }),
     };
     value.map_err(|e| Error::Invalid {
@@ -145,13 +150,13 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::v1::{Context, File, Locked, Signal, Verified, Version, Wanted};
+    use crate::v1::{Context, File, Locked, Signal, Verified, Version, Wanted, block_on};
 
     /// Answers `versions` and refuses everything else as unavailable.
     struct OneTrick;
 
     impl Registry for OneTrick {
-        fn versions(&self, id: &str) -> Result<Vec<Version>, Error> {
+        async fn versions(&self, id: &str) -> Result<Vec<Version>, Error> {
             if id != "a" {
                 return Err(Error::NotFound { what: id.into() });
             }
@@ -164,21 +169,21 @@ mod tests {
             }])
         }
 
-        fn lock(&self, _: &[Wanted], _: &Context) -> Result<Vec<Locked>, Error> {
+        async fn lock(&self, _: &[Wanted], _: &Context) -> Result<Vec<Locked>, Error> {
             Err(Error::Unavailable {
                 why: "down".into(),
                 retry_after: Some(5),
             })
         }
 
-        fn verify(&self, _: &File, _: &Path, _: Option<&Path>) -> Result<Verified, Error> {
+        async fn verify(&self, _: &File, _: &Path, _: Option<&Path>) -> Result<Verified, Error> {
             Err(Error::Unavailable {
                 why: "down".into(),
                 retry_after: None,
             })
         }
 
-        fn signals(&self, _: &[String]) -> Result<Vec<Signal>, Error> {
+        async fn signals(&self, _: &[String]) -> Result<Vec<Signal>, Error> {
             Err(Error::Unavailable {
                 why: "down".into(),
                 retry_after: None,
@@ -187,7 +192,7 @@ mod tests {
     }
 
     fn respond_json(argv: Option<&str>, input: &str) -> Value {
-        serde_json::from_str(&respond(&OneTrick, argv, input)).unwrap()
+        serde_json::from_str(&block_on(respond(&OneTrick, argv, input))).unwrap()
     }
 
     #[test]

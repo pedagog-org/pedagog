@@ -1,8 +1,10 @@
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde::de::DeserializeOwned;
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
 
 use super::wire::{self, Head, Operation, Outcome, Request, Response};
 use super::{CONTRACT, CallError, Context, File, Locked, Signal, Verified, Version, Wanted};
@@ -31,23 +33,29 @@ impl<R: Runner> Client<R> {
         Client { runner }
     }
 
-    pub fn versions(&self, id: &str) -> Result<Vec<Version>, CallError> {
-        let answer: wire::Versions = self.call(Operation::Versions { id: id.into() }, &[])?;
+    pub async fn versions(&self, id: &str) -> Result<Vec<Version>, CallError> {
+        let answer: wire::Versions = self
+            .call(Operation::Versions { id: id.into() }, &[])
+            .await?;
         Ok(answer.versions)
     }
 
-    pub fn lock(&self, wanted: &[Wanted], context: &Context) -> Result<Vec<Locked>, CallError> {
+    pub async fn lock(
+        &self,
+        wanted: &[Wanted],
+        context: &Context,
+    ) -> Result<Vec<Locked>, CallError> {
         let operation = Operation::Lock {
             wanted: wanted.to_vec(),
             context: context.clone(),
         };
-        let answer: wire::Lock = self.call(operation, &[])?;
+        let answer: wire::Lock = self.call(operation, &[]).await?;
         Ok(answer.locked)
     }
 
     /// Checks the file downloaded to `path` (and its signature, if apart)
     /// against `file`'s provenance. Both are shared with the interface read-only.
-    pub fn verify(
+    pub async fn verify(
         &self,
         file: &File,
         path: &Path,
@@ -63,11 +71,13 @@ impl<R: Runner> Client<R> {
             path,
             signature,
         };
-        self.call(operation, &shared)
+        self.call(operation, &shared).await
     }
 
-    pub fn signals(&self, ids: &[String]) -> Result<Vec<Signal>, CallError> {
-        let answer: wire::Signals = self.call(Operation::Signals { ids: ids.to_vec() }, &[])?;
+    pub async fn signals(&self, ids: &[String]) -> Result<Vec<Signal>, CallError> {
+        let answer: wire::Signals = self
+            .call(Operation::Signals { ids: ids.to_vec() }, &[])
+            .await?;
         Ok(answer.signals)
     }
 
@@ -95,7 +105,7 @@ impl<R: Runner> Client<R> {
         Ok(path)
     }
 
-    fn call<T: DeserializeOwned>(
+    async fn call<T: DeserializeOwned>(
         &self,
         operation: Operation,
         shared: &[Shared],
@@ -115,6 +125,7 @@ impl<R: Runner> Client<R> {
                 stdin: &request,
                 shared,
             })
+            .await
             .map_err(|e| CallError::Run { why: e.to_string() })?;
         let stderr = tail(&output.stderr);
         if !output.success {
@@ -154,7 +165,7 @@ pub trait Runner {
     /// Where the interface sees a local folder shared with it as `role`.
     fn seen_as(&self, role: &str, local: &Path) -> PathBuf;
 
-    fn run(&self, call: &Call<'_>) -> io::Result<Output>;
+    fn run(&self, call: &Call<'_>) -> impl Future<Output = io::Result<Output>> + Send;
 }
 
 /// One call to a registry interface.
@@ -212,13 +223,13 @@ impl Runner for ProcessRunner {
         local.to_owned()
     }
 
-    fn run(&self, call: &Call<'_>) -> io::Result<Output> {
+    async fn run(&self, call: &Call<'_>) -> io::Result<Output> {
         let mut command = Command::new(&self.program);
         command
             .args(&self.args)
             .arg(call.operation)
             .envs(self.env.iter().map(|(k, v)| (k, v)));
-        run(command, call.stdin)
+        run(command, call.stdin).await
     }
 }
 
@@ -269,27 +280,33 @@ impl Runner for ContainerRunner {
         Path::new("/pedagog/verify").join(role)
     }
 
-    fn run(&self, call: &Call<'_>) -> io::Result<Output> {
-        run(self.command(call)?, call.stdin)
+    async fn run(&self, call: &Call<'_>) -> io::Result<Output> {
+        run(self.command(call)?, call.stdin).await
     }
 }
 
-fn run(mut command: Command, stdin: &[u8]) -> io::Result<Output> {
-    let program = command.get_program().to_string_lossy().into_owned();
+/// Dropping the call kills the process.
+async fn run(mut command: Command, stdin: &[u8]) -> io::Result<Output> {
+    let program = command
+        .as_std()
+        .get_program()
+        .to_string_lossy()
+        .into_owned();
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()
         .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
     if let Some(mut input) = child.stdin.take() {
         // An interface that exits without reading is judged by its answer.
-        match input.write_all(stdin) {
+        match input.write_all(stdin).await {
             Err(e) if e.kind() != io::ErrorKind::BrokenPipe => return Err(e),
             _ => {}
         }
     }
-    let output = child.wait_with_output()?;
+    let output = child.wait_with_output().await?;
     Ok(Output {
         success: output.status.success(),
         status: output.status.to_string(),
@@ -316,22 +333,22 @@ fn excerpt(stdout: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::sync::Mutex;
 
     use super::*;
-    use crate::v1::{Download, Error, Target};
+    use crate::v1::{Download, Error, Target, block_on};
 
     /// Answers every call with fixed output and remembers the requests.
     struct Canned {
         output: fn() -> Output,
-        requests: RefCell<Vec<(String, serde_json::Value)>>,
+        requests: Mutex<Vec<(String, serde_json::Value)>>,
     }
 
     impl Canned {
         fn new(output: fn() -> Output) -> Self {
             Canned {
                 output,
-                requests: RefCell::new(Vec::new()),
+                requests: Mutex::new(Vec::new()),
             }
         }
     }
@@ -341,8 +358,8 @@ mod tests {
             Path::new("/seen").join(role)
         }
 
-        fn run(&self, call: &Call<'_>) -> io::Result<Output> {
-            self.requests.borrow_mut().push((
+        async fn run(&self, call: &Call<'_>) -> io::Result<Output> {
+            self.requests.lock().unwrap().push((
                 call.operation.to_owned(),
                 serde_json::from_slice(call.stdin).unwrap(),
             ));
@@ -368,7 +385,7 @@ mod tests {
             stderr: b"thread 'main' panicked at src/main.rs:1:1\n".to_vec(),
         }));
         assert_eq!(
-            client.signals(&[]).unwrap_err(),
+            block_on(client.signals(&[])).unwrap_err(),
             CallError::Crashed {
                 status: "exit status: 101".into(),
                 stderr: "thread 'main' panicked at src/main.rs:1:1".into(),
@@ -379,7 +396,7 @@ mod tests {
     #[test]
     fn garbage_is_named_with_an_excerpt() {
         let client = Client::new(Canned::new(|| answered("hello there")));
-        let CallError::Garbled { why, stderr } = client.signals(&[]).unwrap_err() else {
+        let CallError::Garbled { why, stderr } = block_on(client.signals(&[])).unwrap_err() else {
             panic!("not garbled");
         };
         assert!(why.ends_with(r#"in "hello there""#), "{why}");
@@ -387,7 +404,7 @@ mod tests {
 
         let client = Client::new(Canned::new(|| answered(r#"{"ok":{"signals":[]}}"#)));
         assert!(matches!(
-            client.signals(&[]),
+            block_on(client.signals(&[])),
             Err(CallError::Garbled { why, .. }) if why == "it names no contract"
         ));
 
@@ -395,7 +412,7 @@ mod tests {
             answered(r#"{"contract":1,"ok":{"nope":1}}"#)
         }));
         assert!(matches!(
-            client.signals(&[]),
+            block_on(client.signals(&[])),
             Err(CallError::Garbled { .. })
         ));
     }
@@ -406,7 +423,7 @@ mod tests {
             answered(r#"{"contract":2,"result":{"whatever":"changed"}}"#)
         }));
         assert_eq!(
-            client.signals(&[]).unwrap_err(),
+            block_on(client.signals(&[])).unwrap_err(),
             CallError::Contract { ours: 1, theirs: 2 }
         );
     }
@@ -417,7 +434,7 @@ mod tests {
             answered(r#"{"contract":1,"error":{"kind":"incompatible","why":"needs vscode 1.99"}}"#)
         }));
         assert_eq!(
-            client.versions("a").unwrap_err(),
+            block_on(client.versions("a")).unwrap_err(),
             CallError::Registry(Error::Incompatible {
                 why: "needs vscode 1.99".into()
             })
@@ -438,20 +455,19 @@ mod tests {
             },
             provenance: None,
         };
-        let verified = client
-            .verify(
-                &file,
-                Path::new("/tmp/x/a.vsix"),
-                Some(Path::new("/tmp/y/a.sigzip")),
-            )
-            .unwrap();
+        let verified = client.verify(
+            &file,
+            Path::new("/tmp/x/a.vsix"),
+            Some(Path::new("/tmp/y/a.sigzip")),
+        );
+        let verified = block_on(verified).unwrap();
         assert_eq!(
             verified,
             Verified::Matches {
                 key: Some("k".into())
             }
         );
-        let requests = client.runner.requests.borrow();
+        let requests = client.runner.requests.lock().unwrap();
         let (operation, request) = &requests[0];
         assert_eq!(operation, "verify");
         assert_eq!(request["path"], "/seen/file/a.vsix");
@@ -478,8 +494,12 @@ mod tests {
             seen_as: "/pedagog/verify/file".into(),
         }];
         let command = runner.command(&call(&shared)).unwrap();
-        assert_eq!(command.get_program(), "docker");
-        let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
+        assert_eq!(command.as_std().get_program(), "docker");
+        let args: Vec<_> = command
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy())
+            .collect();
         assert_eq!(
             args,
             [
@@ -508,15 +528,11 @@ mod tests {
     #[test]
     fn a_missing_program_is_a_run_error() {
         let client = Client::process("/nonexistent/registry-program");
-        let error = client
-            .lock(
-                &[],
-                &Context {
-                    targets: vec![Target::Any],
-                    requires: Default::default(),
-                },
-            )
-            .unwrap_err();
+        let context = Context {
+            targets: vec![Target::Any],
+            requires: Default::default(),
+        };
+        let error = block_on(client.lock(&[], &context)).unwrap_err();
         assert!(
             matches!(&error, CallError::Run { why } if why.contains("/nonexistent/registry-program")),
             "{error:?}"

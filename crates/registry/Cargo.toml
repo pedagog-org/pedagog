@@ -6,19 +6,27 @@ publish.workspace = true
 
 # The contract between Pedagog and registry interfaces (Open VSX, PyPI, …).
 # Each interface has its own repo and depends on it, so it stays small: serde
-# only, unless a feature is on.
+# and tokio, unless a feature is on.
 [features]
 # `serve` with the argument `listen` answers over HTTP.
-listen = ["dep:axum", "dep:tokio"]
+listen = [
+    "dep:axum",
+    "tokio/rt-multi-thread",
+    "tokio/net",
+    "tokio/signal",
+    "tokio/macros",
+]
 # `HttpRunner`: calls an interface that listens.
 http = ["dep:reqwest"]
 
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
+# Not the workspace's entries, which turn on features this crate doesn't need.
+tokio = { version = "1", default-features = false, features = ["rt", "time", "process", "io-util"] }
 axum = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true }
-reqwest = { workspace = true, optional = true }
+# Plain HTTP: interfaces listen inside the cluster.
+reqwest = { version = "0.13", default-features = false, optional = true }
 
 # A registry interface for the tests (tests/fake.rs, tests/http.rs).
 [[bin]]

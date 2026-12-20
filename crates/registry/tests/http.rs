@@ -6,6 +6,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use pedagog_registry::v1::{
@@ -13,10 +14,19 @@ use pedagog_registry::v1::{
 };
 use serde_json::Value;
 
+fn block_on<F: Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
 /// The fake, listening on a free port until dropped.
 struct Listening {
     child: Child,
     url: String,
+    log: Receiver<String>,
 }
 
 impl Drop for Listening {
@@ -43,11 +53,17 @@ impl Listening {
                 break address.to_owned();
             }
         };
-        // Keeps the pipe from filling.
-        std::thread::spawn(move || lines.for_each(drop));
+        // Also keeps the pipe from filling.
+        let (sender, log) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in lines.map_while(Result::ok) {
+                let _ = sender.send(line);
+            }
+        });
         Listening {
             child,
             url: format!("http://{address}"),
+            log,
         }
     }
 
@@ -57,15 +73,30 @@ impl Listening {
 
     /// A request as written, and its answer as JSON.
     fn raw(&self, operation: &str, request: &str) -> Value {
-        let output = HttpRunner::new(&self.url)
-            .run(&Call {
-                operation,
-                stdin: request.as_bytes(),
-                shared: &[],
-            })
-            .unwrap();
+        let runner = HttpRunner::new(&self.url);
+        let output = block_on(runner.run(&Call {
+            operation,
+            stdin: request.as_bytes(),
+            shared: &[],
+        }))
+        .unwrap();
         assert!(output.success, "{}", output.status);
         serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    /// Waits for a line of the fake's log.
+    fn logs(&self, wanted: &str) -> bool {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            match self
+                .log
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+            {
+                Ok(line) if line == wanted => return true,
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return false,
+            }
+        }
     }
 }
 
@@ -79,63 +110,79 @@ fn invalid_why(answer: &Value) -> &str {
 fn every_operation_but_verify_round_trips() {
     let fake = Listening::start(&[]);
     let client = fake.client();
+    block_on(async {
+        let versions = client.versions("ok.ext").await.unwrap();
+        assert_eq!(versions.len(), 2);
+        assert_eq!(versions[0].targets, [Target::LinuxArm64, Target::LinuxX64]);
 
-    let versions = client.versions("ok.ext").unwrap();
-    assert_eq!(versions.len(), 2);
-    assert_eq!(versions[0].targets, [Target::LinuxArm64, Target::LinuxX64]);
+        let wanted = [Wanted {
+            id: "ok.ext".into(),
+            version: "1.0.0".into(),
+        }];
+        let context = Context {
+            targets: vec![Target::LinuxX64],
+            requires: [("vscode".into(), "1.127.0".into())].into(),
+        };
+        let locked = client.lock(&wanted, &context).await.unwrap();
+        assert_eq!(locked.len(), 2);
+        assert_eq!(
+            locked[0].files[&Target::LinuxX64].name,
+            "ok.ext-1.0.0@linux-x64.vsix"
+        );
 
-    let locked = client
-        .lock(
-            &[Wanted {
-                id: "ok.ext".into(),
-                version: "1.0.0".into(),
-            }],
-            &Context {
-                targets: vec![Target::LinuxX64],
-                requires: [("vscode".into(), "1.127.0".into())].into(),
-            },
-        )
-        .unwrap();
-    assert_eq!(locked.len(), 2);
-    assert_eq!(
-        locked[0].files[&Target::LinuxX64].name,
-        "ok.ext-1.0.0@linux-x64.vsix"
-    );
+        let signals = client.signals(&["old.ext".into()]).await.unwrap();
+        assert_eq!(signals[0].kind, SignalKind::Deprecated);
 
-    let signals = client.signals(&["old.ext".into()]).unwrap();
-    assert_eq!(signals[0].kind, SignalKind::Deprecated);
-
-    assert_eq!(
-        client.versions("flaky.ext").unwrap_err(),
-        CallError::Registry(Error::Unavailable {
-            why: "rate limited".into(),
-            retry_after: Some(30)
-        })
-    );
+        assert_eq!(
+            client.versions("flaky.ext").await.unwrap_err(),
+            CallError::Registry(Error::Unavailable {
+                why: "rate limited".into(),
+                retry_after: Some(30)
+            })
+        );
+    });
 }
 
 #[test]
 fn ready_once_listening() {
     let fake = Listening::start(&[]);
-    let response = reqwest::blocking::get(format!("{}/ready", fake.url)).unwrap();
-    assert_eq!(response.status(), 200);
-    assert_eq!(response.text().unwrap(), "ready");
+    block_on(async {
+        let response = reqwest::get(format!("{}/ready", fake.url)).await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.text().await.unwrap(), "ready");
+    });
 }
 
 #[test]
-fn a_call_past_its_deadline_is_unavailable() {
+fn a_call_past_its_deadline_is_dropped_and_unavailable() {
     let fake = Listening::start(&[("PEDAGOG_CALL_DEADLINE", "1")]);
     let client = fake.client();
     let started = Instant::now();
     assert_eq!(
-        client.versions("slow.ext").unwrap_err(),
+        block_on(client.versions("slow.ext")).unwrap_err(),
         CallError::Registry(Error::Unavailable {
             why: "the registry didn't answer within 1 s".into(),
             retry_after: None
         })
     );
     assert!(started.elapsed() < Duration::from_secs(10));
-    assert_eq!(client.versions("ok.ext").unwrap().len(), 2, "still answers");
+    assert!(fake.logs("fake-registry: slow.ext was dropped"));
+    assert_eq!(
+        block_on(client.versions("ok.ext")).unwrap().len(),
+        2,
+        "still answers"
+    );
+}
+
+#[test]
+fn a_call_whose_caller_hangs_up_is_dropped() {
+    let fake = Listening::start(&[]);
+    let client = Client::new(HttpRunner::new(&fake.url).timeout(Duration::from_millis(500)));
+    assert!(matches!(
+        block_on(client.versions("slow.ext")),
+        Err(CallError::Run { .. })
+    ));
+    assert!(fake.logs("fake-registry: slow.ext was dropped"));
 }
 
 #[test]
@@ -169,7 +216,7 @@ fn another_contract_is_named() {
 fn a_panic_is_a_crash() {
     let fake = Listening::start(&[]);
     assert_eq!(
-        fake.client().versions("panic.ext").unwrap_err(),
+        block_on(fake.client().versions("panic.ext")).unwrap_err(),
         CallError::Crashed {
             status: "HTTP 500 Internal Server Error".into(),
             stderr: "the registry panicked".into(),

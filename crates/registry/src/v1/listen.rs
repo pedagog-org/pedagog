@@ -1,6 +1,7 @@
 //! `serve` with the argument `listen`: the same requests and answers over
 //! HTTP. Contract errors, refusals and calls past the deadline answer 200 with
-//! the contract's error; a panic answers 500.
+//! the contract's error; a panic answers 500. A call past its deadline, or
+//! whose caller hangs up, is dropped.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +21,7 @@ const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
 const CALL_DEADLINE: &str = "PEDAGOG_CALL_DEADLINE";
 const DEFAULT_CALL_DEADLINE: u64 = 15;
 
-pub(crate) fn listen(registry: impl Registry + Send + Sync + 'static) -> ! {
+pub(crate) fn listen<R: Registry + Send + Sync + 'static>(registry: R) -> ! {
     match run(Arc::new(registry)) {
         Ok(()) => std::process::exit(0),
         Err(why) => {
@@ -30,14 +31,14 @@ pub(crate) fn listen(registry: impl Registry + Send + Sync + 'static) -> ! {
     }
 }
 
-fn run(registry: Arc<dyn Registry + Send + Sync>) -> Result<(), String> {
+fn run<R: Registry + Send + Sync + 'static>(registry: Arc<R>) -> Result<(), String> {
     let address = std::env::var(LISTEN).unwrap_or_else(|_| DEFAULT_LISTEN.into());
     let deadline = deadline(std::env::var(CALL_DEADLINE).ok().as_deref())?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("couldn't start: {e}"))?;
-    let served = runtime.block_on(async {
+    runtime.block_on(async {
         let listener = tokio::net::TcpListener::bind(&address)
             .await
             .map_err(|e| format!("couldn't listen on {address}: {e}"))?;
@@ -49,10 +50,7 @@ fn run(registry: Arc<dyn Registry + Send + Sync>) -> Result<(), String> {
             .with_graceful_shutdown(stopped())
             .await
             .map_err(|e| format!("stopped listening: {e}"))
-    });
-    // A call past its deadline may still be running; don't wait for it.
-    runtime.shutdown_background();
-    served
+    })
 }
 
 fn deadline(value: Option<&str>) -> Result<Duration, String> {
@@ -67,21 +65,29 @@ fn deadline(value: Option<&str>) -> Result<Duration, String> {
     }
 }
 
-#[derive(Clone)]
-struct Served {
-    registry: Arc<dyn Registry + Send + Sync>,
+struct Served<R> {
+    registry: Arc<R>,
     deadline: Duration,
 }
 
-fn router(registry: Arc<dyn Registry + Send + Sync>, deadline: Duration) -> Router {
+impl<R> Clone for Served<R> {
+    fn clone(&self) -> Self {
+        Served {
+            registry: self.registry.clone(),
+            deadline: self.deadline,
+        }
+    }
+}
+
+fn router<R: Registry + Send + Sync + 'static>(registry: Arc<R>, deadline: Duration) -> Router {
     Router::new()
         .route("/ready", get(|| async { "ready" }))
-        .route("/v1/{operation}", post(call))
+        .route("/v1/{operation}", post(call::<R>))
         .with_state(Served { registry, deadline })
 }
 
-async fn call(
-    State(served): State<Served>,
+async fn call<R: Registry + Send + Sync + 'static>(
+    State(served): State<Served<R>>,
     Path(operation): Path<String>,
     body: Bytes,
 ) -> Response {
@@ -93,25 +99,39 @@ async fn call(
     let Ok(input) = String::from_utf8(body.to_vec()) else {
         return refused("the request isn't UTF-8");
     };
-    let registry = served.registry;
-    let task = tokio::task::spawn_blocking(move || respond(&*registry, Some(&operation), &input));
-    match tokio::time::timeout(served.deadline, task).await {
+    let Served { registry, deadline } = served;
+    // Its own task, so a panic is caught as the task's.
+    let mut task = Aborted(tokio::spawn(async move {
+        tokio::time::timeout(deadline, respond(&*registry, Some(&operation), &input)).await
+    }));
+    match (&mut task.0).await {
         Ok(Ok(answer)) => json(answer),
-        Ok(Err(panicked)) => {
-            eprintln!("registry: the call panicked: {panicked}");
-            (StatusCode::INTERNAL_SERVER_ERROR, "the registry panicked").into_response()
-        }
-        Err(_) => {
-            let why = format!(
-                "the registry didn't answer within {} s",
-                served.deadline.as_secs()
-            );
+        Ok(Err(_)) => {
+            let why = format!("the registry didn't answer within {} s", deadline.as_secs());
             eprintln!("registry: {why}");
             json(written(Err(Error::Unavailable {
                 why,
                 retry_after: None,
             })))
         }
+        Err(failed) => {
+            eprintln!("registry: the call failed: {failed}");
+            let why = if failed.is_panic() {
+                "the registry panicked"
+            } else {
+                "the call was cancelled"
+            };
+            (StatusCode::INTERNAL_SERVER_ERROR, why).into_response()
+        }
+    }
+}
+
+/// Aborts the call when the caller hangs up and axum drops the handler.
+struct Aborted<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for Aborted<T> {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

@@ -1,14 +1,13 @@
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::Duration;
 
-use reqwest::blocking::Client as Http;
+use reqwest::Client as Http;
 use reqwest::header::CONTENT_TYPE;
 
 use super::{Call, Client, Output, Runner};
 
-/// Longer than an interface's own default deadline (60 s), so it answers first.
+/// Longer than an interface's own default deadline (15 s), so it answers first.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 
 impl Client<HttpRunner> {
@@ -19,12 +18,12 @@ impl Client<HttpRunner> {
 }
 
 /// Calls an interface that listens (`serve` with the argument `listen`) with
-/// `POST <url>/v1/<operation>`. It blocks: call it off an async runtime, in
-/// `spawn_blocking`. It can't share files, so `verify` is refused.
+/// `POST <url>/v1/<operation>`, over plain HTTP. It can't share files, so
+/// `verify` is refused.
 pub struct HttpRunner {
     url: String,
     timeout: Duration,
-    http: OnceLock<Http>,
+    http: Http,
 }
 
 impl HttpRunner {
@@ -32,26 +31,15 @@ impl HttpRunner {
         HttpRunner {
             url: url.into().trim_end_matches('/').to_owned(),
             timeout: DEFAULT_TIMEOUT,
-            http: OnceLock::new(),
+            http: Http::new(),
         }
     }
 
-    /// How long to wait for an answer (20 s by default, past the interface's 15 s deadline so its answer arrives first).
+    /// How long to wait for an answer (20 s by default, past the interface's
+    /// own 15 s deadline so its answer arrives first).
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
-    }
-
-    // Built on first use: reqwest's blocking client can't be built on an
-    // async runtime, and the runner may be made on one.
-    fn http(&self) -> io::Result<&Http> {
-        if let Some(http) = self.http.get() {
-            return Ok(http);
-        }
-        let http = Http::builder()
-            .build()
-            .map_err(|e| io::Error::other(chain(&e)))?;
-        Ok(self.http.get_or_init(|| http))
     }
 }
 
@@ -60,7 +48,7 @@ impl Runner for HttpRunner {
         local.to_owned()
     }
 
-    fn run(&self, call: &Call<'_>) -> io::Result<Output> {
+    async fn run(&self, call: &Call<'_>) -> io::Result<Output> {
         if !call.shared.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -73,15 +61,16 @@ impl Runner for HttpRunner {
         let url = format!("{}/v1/{}", self.url, call.operation);
         let failed = |e: reqwest::Error| io::Error::other(format!("{url}: {}", chain(&e)));
         let response = self
-            .http()?
+            .http
             .post(&url)
             .header(CONTENT_TYPE, "application/json")
             .body(call.stdin.to_vec())
             .timeout(self.timeout)
             .send()
+            .await
             .map_err(failed)?;
         let status = response.status();
-        let body = response.bytes().map_err(failed)?.to_vec();
+        let body = response.bytes().await.map_err(failed)?.to_vec();
         Ok(answered(status, body))
     }
 }
@@ -117,7 +106,7 @@ fn chain(error: &dyn std::error::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::v1::{CallError, Download, File, Shared};
+    use crate::v1::{CallError, Download, File, Shared, block_on};
 
     #[test]
     fn shared_files_are_refused_before_calling() {
@@ -127,14 +116,13 @@ mod tests {
             local: "/tmp/x".into(),
             seen_as: "/tmp/x".into(),
         }];
-        let error = runner
-            .run(&Call {
-                operation: "verify",
-                stdin: b"{}",
-                shared: &shared,
-            })
-            .err()
-            .unwrap();
+        let error = block_on(runner.run(&Call {
+            operation: "verify",
+            stdin: b"{}",
+            shared: &shared,
+        }))
+        .err()
+        .unwrap();
         assert_eq!(error.kind(), io::ErrorKind::Unsupported);
 
         let file = File {
@@ -146,9 +134,8 @@ mod tests {
             },
             provenance: None,
         };
-        let error = Client::http("http://127.0.0.1:9")
-            .verify(&file, Path::new("/tmp/x/a.vsix"), None)
-            .unwrap_err();
+        let client = Client::http("http://127.0.0.1:9");
+        let error = block_on(client.verify(&file, Path::new("/tmp/x/a.vsix"), None)).unwrap_err();
         assert!(
             matches!(&error, CallError::Run { why } if why.starts_with("verify reads files shared")),
             "{error:?}"
