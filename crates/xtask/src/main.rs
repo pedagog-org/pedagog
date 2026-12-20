@@ -738,6 +738,18 @@ fn restart(namespace: &str, deployment: &str) -> Result<()> {
     ]))
 }
 
+/// The image save that `kind load image-archive` reads. podman needs
+/// `--format docker-archive`; docker writes that format already and has no
+/// `--format`.
+fn save_args<'a>(engine: &str, archive: &'a str, tag: &'a str) -> Vec<&'a str> {
+    let mut args = vec!["save"];
+    if engine == "podman" {
+        args.extend_from_slice(&["--format", "docker-archive"]);
+    }
+    args.extend_from_slice(&["-o", archive, tag]);
+    args
+}
+
 fn load(containerfile: &str, target: Option<&str>, tag: &str, archive: &str) -> Result<()> {
     keep_build_cache();
     let mut build = vec!["build", "-f", containerfile, "-t", tag];
@@ -747,10 +759,8 @@ fn load(containerfile: &str, target: Option<&str>, tag: &str, archive: &str) -> 
     build.push(".");
     shown(&mut here(&engine(), &build))?;
     let archive = Path::new("target").join(archive).display().to_string();
-    shown(&mut here(
-        &engine(),
-        &["save", "--format", "docker-archive", "-o", &archive, tag],
-    ))?;
+    let engine = engine();
+    shown(&mut here(&engine, &save_args(&engine, &archive, tag)))?;
     shown(&mut kind(&[
         "load",
         "image-archive",
@@ -1043,6 +1053,18 @@ fn chromedriver_url(index: &str, build: &str, platform: &str) -> Option<String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_podman_is_told_the_archive_format() {
+        assert_eq!(
+            save_args("podman", "a.tar", "t"),
+            ["save", "--format", "docker-archive", "-o", "a.tar", "t"]
+        );
+        assert_eq!(
+            save_args("docker", "a.tar", "t"),
+            ["save", "-o", "a.tar", "t"]
+        );
+    }
 
     #[test]
     fn the_size_report_says_the_change_and_warns_over_budget() {
