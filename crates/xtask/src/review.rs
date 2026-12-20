@@ -828,7 +828,7 @@ fn where_block(w: &Where) -> String {
     }
     if let Some(h) = w.hammer {
         out.push(format!(
-            "- The PR's hammer: `XDG_CONFIG_HOME=target/kind/reviewer {}`",
+            "- The PR's hammer: `XDG_CONFIG_HOME=target/kind/reviewer HAMMER_RECIPES=recipes {}`",
             Path::new(h)
                 .strip_prefix(root())
                 .unwrap_or(Path::new(h))
@@ -1018,6 +1018,7 @@ mod tests {
     #[test]
     fn the_where_block_says_how_to_reach_everything() {
         let dir = root().join("target/review/7");
+        let hammer = review_target().join("debug/hammer").display().to_string();
         let cluster = ["api: kept".to_owned()];
         let w = Where {
             pr: 7,
@@ -1026,7 +1027,7 @@ mod tests {
             head: "0123456789abcdef",
             dir: &dir,
             web_dev: true,
-            hammer: None,
+            hammer: Some(&hammer),
             assignment: Some("linked-list"),
             cluster: &cluster,
             forwards: false,
@@ -1043,6 +1044,10 @@ mod tests {
         );
         assert!(text.contains("cd target/review/7/crates/web"), "{text}");
         assert!(text.contains("stop it first"), "{text}");
+        assert!(
+            text.contains("HAMMER_RECIPES=recipes target/review/target/debug/hammer`"),
+            "{text}"
+        );
         assert!(text.contains("cargo xtask kind-api"), "{text}");
         assert!(
             text.contains("http://localhost:3000/courses/review/assignments/linked-list"),
