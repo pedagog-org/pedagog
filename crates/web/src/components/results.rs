@@ -5,7 +5,7 @@
 use leptos::prelude::*;
 use pedagog_core::api::{PartShown, StaffTest};
 use pedagog_core::results::{Status, Step, StepResult, Visibility};
-use pedagog_core::view::{HiddenGroup, ShownItem, ShownTest, StudentView, Until};
+use pedagog_core::view::{HiddenGroup, ShownItem, ShownTest, StudentView};
 
 use crate::describe::{Badge as Words, points};
 
@@ -76,17 +76,22 @@ pub fn step_parts(s: &Step) -> (&'static str, &'static str, &'static str, String
     }
 }
 
-/// One timing's hidden tests, a line each named one and one for the rest, the
-/// deadline dated when known: "2 hidden tests · 5 points · results after the
-/// deadline (Fri, Oct 23 · 11:59 PM)".
-pub fn hidden_lines(g: &HiddenGroup, deadline: Option<&str>) -> Vec<String> {
-    g.lines()
-        .into_iter()
-        .map(|line| match (g.until, deadline) {
-            (Until::Deadline, Some(d)) => format!("{line} ({d})"),
-            _ => line,
-        })
-        .collect()
+/// `text` around its words "the deadline", if it says them.
+pub fn split_deadline(text: &str) -> Option<(&str, &str)> {
+    text.split_once("the deadline")
+}
+
+/// `text` with its words "the deadline" carrying the date (when known) as a
+/// tooltip that keyboard focus shows too.
+pub fn with_deadline(text: String, deadline: Option<String>) -> AnyView {
+    match (split_deadline(&text), deadline) {
+        (Some((before, after)), Some(d)) => {
+            let (before, after) = (before.to_owned(), after.to_owned());
+            view! { {before}<span class="tip-term" data-tip=d tabindex="0">"the deadline"</span>{after} }
+                .into_any()
+        }
+        _ => text.into_any(),
+    }
 }
 
 /// Inside a test whose details are hidden: "Details after the deadline.",
@@ -186,11 +191,7 @@ pub fn Results(view: StudentView, deadline: Option<String>) -> impl IntoView {
     } else {
         0.0
     };
-    let hidden: Vec<String> = view
-        .hidden
-        .iter()
-        .flat_map(|g| hidden_lines(g, deadline.as_deref()))
-        .collect();
+    let hidden: Vec<String> = view.hidden.iter().flat_map(HiddenGroup::lines).collect();
     let label = format!("{} of {} points", points(view.score), points(view.total));
     view! {
         <div class="card card-pad stack g-3">
@@ -200,11 +201,11 @@ pub fn Results(view: StudentView, deadline: Option<String>) -> impl IntoView {
         </div>
         <div class="tests">
             <div class="tests-head"><span></span><span>"Test"</span><span>"Result"</span><span style="text-align: right">"Points"</span></div>
-            {view.tests.into_iter().map(|t| view! { <Test test=t/> }).collect_view()}
+            {view.tests.into_iter().map(|t| view! { <Test test=t deadline=deadline.clone().unwrap_or_default()/> }).collect_view()}
             {hidden.into_iter().map(|line| view! {
                 <div class="hidden-note">
                     <Icon name="lock"/>
-                    <span>{line}</span>
+                    <span>{with_deadline(line, deadline.clone())}</span>
                 </div>
             }).collect_view()}
         </div>
@@ -218,6 +219,9 @@ pub fn Test(
     test: ShownTest,
     #[prop(optional)] verdict: Option<Words>,
     #[prop(optional)] note: Option<String>,
+    /// When it is, in words, for "the deadline" in its label.
+    #[prop(optional)]
+    deadline: String,
 ) -> impl IntoView {
     let failed = match &verdict {
         Some(v) => v.class == "b-fail",
@@ -234,6 +238,7 @@ pub fn Test(
     let sanitized = test.error_sanitized;
     let nothing = feedback.is_empty() && stdout.is_none() && error.is_none();
     let withheld = test.withheld.map(|w| w.said());
+    let deadline_tip = (!deadline.is_empty()).then_some(deadline);
     view! {
         <details class="test" open=failed>
             <summary>
@@ -241,7 +246,7 @@ pub fn Test(
                 <span class="stack" style="min-width: 0">
                     <span class="tname">{test.name}</span>
                     {note.map(|n| view! { <span class="small muted">{n}</span> })}
-                    {withheld.map(|w| view! { <span class="small muted withheld">{w}</span> })}
+                    {withheld.map(|w| view! { <span class="small muted withheld">{with_deadline(w.to_owned(), deadline_tip.clone())}</span> })}
                 </span>
                 <Badge words=badge/>
                 <span class="pts">{pts}</span>
@@ -288,7 +293,7 @@ pub fn Test(
                     view! { <div class="part"><div class="part-h">"Error"</div><pre class="code" style="color: var(--fail)">{err}</pre></div> }.into_any()
                 })}
                 {match withheld {
-                    Some(w) => Some(view! { <p class="small faint">{withheld_sentence(w)}</p> }.into_any()),
+                    Some(w) => Some(view! { <p class="small faint">{with_deadline(withheld_sentence(w), deadline_tip.clone())}</p> }.into_any()),
                     None => nothing.then(|| view! { <p class="small faint">"No details for this test."</p> }.into_any()),
                 }}
             </div>
@@ -595,33 +600,15 @@ mod tests {
     }
 
     #[test]
-    fn hidden_lines_date_the_deadline() {
-        let g = |until| HiddenGroup {
-            until,
-            tests: 2,
-            parts: 0,
-            points: 5.0,
-            extra_credit: 0.0,
-            named: vec![pedagog_core::view::NamedHidden {
-                name: "handles empty list".into(),
-                points: 2.0,
-                extra_credit: 0.0,
-            }],
-        };
+    fn the_deadline_is_found_where_a_line_says_it() {
         assert_eq!(
-            hidden_lines(&g(Until::Deadline), Some("Fri, Oct 23 · 11:59 PM")),
-            [
-                "handles empty list · 2 points · results after the deadline (Fri, Oct 23 · 11:59 PM)",
-                "2 hidden tests · 5 points · results after the deadline (Fri, Oct 23 · 11:59 PM)"
-            ]
+            split_deadline("2 hidden tests · 5 points · results after the deadline"),
+            Some(("2 hidden tests · 5 points · results after ", ""))
         );
         assert_eq!(
-            hidden_lines(&g(Until::Deadline), None)[1],
-            "2 hidden tests · 5 points · results after the deadline"
+            split_deadline("Details after the deadline."),
+            Some(("Details after ", "."))
         );
-        assert_eq!(
-            hidden_lines(&g(Until::Release), Some("Fri, Oct 23 · 11:59 PM"))[1],
-            "2 hidden tests · 5 points · results when released"
-        );
+        assert_eq!(split_deadline("details when results are released"), None);
     }
 }

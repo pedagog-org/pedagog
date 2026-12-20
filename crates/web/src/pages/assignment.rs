@@ -16,7 +16,7 @@ use crate::api::Problem;
 use crate::cache::{Kind, invalidate, use_cached};
 use crate::components::dropzone::{Dropzone, Takes};
 use crate::components::icons::Icon;
-use crate::components::results::Results;
+use crate::components::results::{Results, with_deadline};
 use crate::components::steps::{Progress, progress};
 use crate::components::{Badge, Failed, Loading, When, moments};
 use crate::describe::{history_badge, size, window_badge};
@@ -185,6 +185,13 @@ fn StudentAssignment() -> impl IntoView {
                     <History history=history course=course slug=slug picked=picked
                         note=Signal::derive(move || match page.get() {
                             Some(Ok(p)) => p.scores_note,
+                            _ => None,
+                        })
+                        deadline=Signal::derive(move || match page.get() {
+                            Some(Ok(p)) => p.assignment.dates.late_due.or(p.assignment.dates.due)
+                                .as_deref()
+                                .and_then(crate::time::moment)
+                                .map(|m| m.text),
                             _ => None,
                         })/>
                 </div>
@@ -377,6 +384,8 @@ fn History(
     picked: Signal<Option<i64>>,
     /// What the list says about the tests behind its scores.
     note: Signal<Option<ScoresNote>>,
+    /// When the deadline is, in words, for "the deadline" in the note.
+    deadline: Signal<Option<String>>,
 ) -> impl IntoView {
     let row = move |h: SubmissionRow| view! { <HistoryRow h=h course=course.get_untracked() slug=slug.get_untracked() picked=picked.get_untracked()/> };
     move || match history.get() {
@@ -408,7 +417,7 @@ fn History(
                         {note.hidden_lines().into_iter().map(|line| view! {
                             <p class="hidden-note hidden-tests-note" style="margin: 0">
                                 <Icon name="lock"/>
-                                <span>{line}</span>
+                                <span>{with_deadline(line, deadline.get())}</span>
                             </p>
                         }).collect_view()}
                         {starred.then(|| view! {
@@ -1069,6 +1078,55 @@ mod browser {
     }
 
     #[wasm_bindgen_test]
+    fn the_deadline_carries_its_date_as_a_tooltip() {
+        use pedagog_core::view::Withheld;
+        let mut view = graded();
+        view.tests[0].withheld = Some(Withheld::Details {
+            until: Some(Until::Deadline),
+        });
+        let page = mount(move || {
+            view! { <crate::components::results::Results view=view deadline=Some("Fri, Oct 23 · 11:59 PM".to_owned())/> }
+        });
+        let tips = all(&page, ".tip-term");
+        assert_eq!(
+            tips.len(),
+            3,
+            "the hidden line, the label and the sentence inside"
+        );
+        for tip in &tips {
+            assert_eq!(tip.text_content().unwrap_or_default(), "the deadline");
+            assert_eq!(
+                tip.get_attribute("data-tip").as_deref(),
+                Some("Fri, Oct 23 · 11:59 PM")
+            );
+            assert_eq!(
+                tip.get_attribute("tabindex").as_deref(),
+                Some("0"),
+                "keyboard too"
+            );
+        }
+        assert!(!page.inner_html().contains("(Fri"), "not inline");
+        assert_eq!(
+            text(&page, ".hidden-note"),
+            "1 hidden test · 2 points · results after the deadline"
+        );
+
+        let list = noted(
+            vec![super::tests::row(1, true)],
+            Some(ScoresNote {
+                hidden: vec![hidden(Until::Deadline, 1, 0, 2.0, 0.0)],
+                ..ScoresNote::default()
+            }),
+        );
+        assert_eq!(
+            all(&list, ".hidden-tests-note .tip-term")[0]
+                .get_attribute("data-tip")
+                .as_deref(),
+            Some("Fri, Oct 23 · 11:59 PM")
+        );
+    }
+
+    #[wasm_bindgen_test]
     fn hidden_tests_are_a_line_per_timing_with_a_lock() {
         let page = outcome(mine(RunState::Graded, Some(graded())));
         let lines: Vec<String> = all(&page, ".hidden-note")
@@ -1327,7 +1385,8 @@ mod browser {
                 <leptos_router::components::Router>
                     <History history=rows course=Signal::derive(|| "c".to_owned())
                         slug=Signal::derive(|| "ll".to_owned()) picked=Signal::derive(|| None)
-                        note=Signal::derive(move || note.clone())/>
+                        note=Signal::derive(move || note.clone())
+                        deadline=Signal::derive(|| Some("Fri, Oct 23 · 11:59 PM".to_owned()))/>
                 </leptos_router::components::Router>
             }
         })
