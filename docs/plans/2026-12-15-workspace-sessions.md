@@ -41,9 +41,9 @@ Students open a workspace assignment's VS Code in the browser during its window 
   - An attempt is one fresh try: a new workspace for workspaces, one submission for uploads.
   - `new_attempt: fresh | continue` (default fresh).
   - `pausable`: pausing stops the clock.
-  - `attempt_submissions` (default unlimited).
+  - `submissions_per_attempt` (default unlimited).
 - **Counting** ([ticket](https://github.com/pedagog-org/pedagog/issues/127#issuecomment-7727628121)):
-  - `count_attempt_submission` and `count_attempt`, each `latest | highest`, default `latest`.
+  - `which_submission_counts` and `which_attempt_counts`, each `latest | highest`, default `latest`.
   - Highest uses the full score; ties go to the latest; a submission that couldn't be graded counts as 0.
   - Activation lasts until a newer arrival.
   - Under `highest`, a regrade covers every graded submission.
@@ -51,8 +51,8 @@ Students open a workspace assignment's VS Code in the browser during its window 
   - `view_files: visible | after_attempt | after_end | after_publish | hidden`;
   - the current attempt is always visible while it runs.
 - **Where these live:**
-  - Workspace-only settings sit under `policy.workspace`: `time_limit`, `pausable`, `new_attempt`, `attempt_submissions`, `count_attempt_submission`, `warnings`, `view_files` and `resources`.
-  - `attempts` and `count_attempt` sit at the top of `policy`.
+  - Workspace-only settings sit under `policy.workspace`: `time_limit`, `pausable`, `new_attempt`, `submissions_per_attempt`, `which_submission_counts`, `warnings`, `view_files` and `resources`.
+  - `attempts` and `which_attempt_counts` sit at the top of `policy`.
   - Each has a course override (Policies tab, `hammer policy`) and a student's own.
   - Precedence: the student's own, then the course's, then the file's.
 
@@ -188,7 +188,7 @@ Detail: [What protects a session without Safe Exam Browser](https://github.com/p
   - `details` carries from → to, the note and the message.
 - **Policy overrides:**
   - `assignments.date_overrides` becomes `policy_overrides`.
-  - The students' own table (from the rename) holds the full policy JSON (dates, `attempts`, `count_attempt`, `workspace.*`).
+  - The students' own table (from the rename) holds the full policy JSON (dates, `attempts`, `which_attempt_counts`, `workspace.*`).
 - **Events:** session changes notify on the existing `student` and `assignment` channels (from the results plan's 0021), so the pages reuse that path.
 
 ### Core
@@ -303,7 +303,7 @@ Each merges to main once reviewed and green, behind `PEDAGOG_SESSIONS`; each upd
 **Phase A: policy and attempts**
 
 1. **Policy keys** (`feat/policy-workspace`):
-   - **core:** `policy.workspace`, `attempts`, `count_attempt`, the clock functions, the fit check;
+   - **core:** `policy.workspace`, `attempts`, `which_attempt_counts`, the clock functions, the fit check;
    - **api:** course and student overrides for the new keys, and the fit warning;
    - **web:** the Policies tab's new fields;
    - **`hammer`:** `hammer policy set --time-limit 1.5x --attempts 2 …`;
@@ -313,7 +313,7 @@ Each merges to main once reviewed and green, behind `PEDAGOG_SESSIONS`; each upd
    - **jobs:** upload attempts limit submissions;
    - **counting:** latest/highest with ties, couldn't-be-graded and activation; the regrade scope under highest;
    - **glossary:** the counting-submission wording lands here (this PR's glossary already has it);
-   - **tests:** store tests for latest vs highest, ties, a couldn't-be-graded 0, an activation ended by a newer arrival; the kind e2e uploads three times with `count_attempt: highest`.
+   - **tests:** store tests for latest vs highest, ties, a couldn't-be-graded 0, an activation ended by a newer arrival; the kind e2e uploads three times with `which_attempt_counts: highest`.
 
 **Phase B: builds**
 
