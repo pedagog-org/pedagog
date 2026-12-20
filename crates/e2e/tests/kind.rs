@@ -2,7 +2,7 @@
 //! from Mailpit into a fresh course; upload → Kaniko build → validation →
 //! verdict; egress; submissions → admission → grading; roles; policies;
 //! regrades and their notices; visibility before and after release;
-//! activation.
+//! activation; the highest of three uploads counting, and the attempts limit.
 //!
 //! `cargo xtask e2e [FILTER…]` runs it (it needs `kind-up`, both images loaded
 //! and `kind-deploy`); without `PEDAGOG_E2E` set it skips itself, so
@@ -29,8 +29,8 @@ const UPLOAD_EXAMPLE: &str = "recipes/examples/linked-list-python-upload";
 const UPLOAD_ID: &str = "linked-list-python-upload";
 const NESTED_EXAMPLE: &str = "recipes/examples/subspaces-python";
 const NESTED_ID: &str = "subspaces-python";
-const STUDENTS: [&str; 7] = [
-    "good", "buggy", "zipped", "broken", "late", "browser", "nested",
+const STUDENTS: [&str; 8] = [
+    "good", "buggy", "zipped", "broken", "late", "browser", "nested", "highest",
 ];
 
 struct Env {
@@ -927,6 +927,65 @@ fn own_policy(e: &Env) -> Result<String> {
         format!("without: {after}")
     })?;
     Ok("a student's own due date let them submit on time after the course's passed; cleared, they're refused".into())
+}
+
+/// With their own `count_attempt: highest` and three attempts, a student's
+/// best of three uploads counts, not their latest; a fourth is refused.
+fn highest_of_three(e: &Env) -> Result<String> {
+    let who = student("highest");
+    let policy = |args: &[&str]| {
+        let mut all = vec!["policy"];
+        all.extend_from_slice(args);
+        all.extend_from_slice(&["-c", &e.course]);
+        e.prof.says(&all)
+    };
+    let (_, set) = policy(&[
+        "set",
+        UPLOAD_ID,
+        "--for",
+        &who.email,
+        "--attempts",
+        "3",
+        "--count-attempt",
+        "highest",
+        "--note",
+        "e2e",
+    ])?;
+    require(set.contains(&who.email), || format!("set: {set}"))?;
+    let buggy = e.file("buggy-sub").display().to_string();
+    let mut ids = Vec::new();
+    for files in [&buggy, &solution(e), &buggy] {
+        let (_, out) = e.submit(&who, UPLOAD_ID, &[files, "--wait"])?;
+        ids.push(
+            first_number_after(&out, "submission ")
+                .ok_or_else(|| out.clone())?
+                .to_owned(),
+        );
+    }
+    let (_, fourth) = e.submit(&who, UPLOAD_ID, &[&solution(e)])?;
+    let (_, list) = e.prof.says(&[
+        "results",
+        "list",
+        UPLOAD_ID,
+        "--search",
+        "e2e-highest",
+        "-c",
+        &e.course,
+    ])?;
+    policy(&["clear", UPLOAD_ID, "--for", &who.email])?;
+    let best = &ids[1];
+    require(
+        list.contains(&format!("#{best} ")) && !list.contains(&format!("#{} ", ids[2])),
+        || format!("the best of {ids:?} should count: {list}"),
+    )?;
+    let fourth = flat(&fourth);
+    require(
+        fourth.contains("403") && fourth.contains("you've used all 3 of your attempts"),
+        || format!("a fourth: {fourth}"),
+    )?;
+    Ok(format!(
+        "of {ids:?}, the best (#{best}) counts, not the latest; a fourth is refused"
+    ))
 }
 
 fn regrade_and_notice(e: &Env) -> Result<String> {
@@ -2286,6 +2345,12 @@ const CHECKS: &[Spec] = &[
         "own_policy",
         own_policy,
         &["late_closed_and_on_behalf"],
+        UPLOAD,
+    ),
+    spec(
+        "highest_of_three",
+        highest_of_three,
+        &["submissions_are_graded"],
         UPLOAD,
     ),
     spec(
