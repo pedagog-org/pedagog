@@ -1545,20 +1545,20 @@ mod tests {
                        "limits": [
                            {"key": "attempts", "value": "2", "from": "file", "file": "2"},
                            {"key": "time_limit", "value": "90m", "from": "course", "file": "60m"},
-                           {"key": "count_attempt_submission", "value": "latest", "from": "default", "file": "latest"}],
+                           {"key": "which_submission_counts", "value": "latest", "from": "default", "file": "latest"}],
                        "resources": "cpu 2",
                        "fit": [{"email": "a@x", "name": "", "limit": "2 hours", "window": "1 hour"}]});
         assert_eq!(
             policy(&d),
             [
-                "open:                     -",
-                "due:                      D  (file)",
-                "late due:                 -",
-                "status:                   open",
-                "attempts:                 2  (file)",
-                "time limit:               90m  (course; file 60m)",
-                "count attempt submission: latest  (default)",
-                "resources:                cpu 2  (file)",
+                "open:                    -",
+                "due:                     D  (file)",
+                "late due:                -",
+                "status:                  open",
+                "attempts:                2  (file)",
+                "time limit:              90m  (course; file 60m)",
+                "which submission counts: latest  (default)",
+                "resources:               cpu 2  (file)",
                 "! 1 student can't finish within their window:",
                 "  a@x: a 2 hours limit in a 1 hour window"
             ]

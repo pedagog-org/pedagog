@@ -14,12 +14,12 @@ use crate::components::icons::Icon;
 pub fn label(key: &str) -> &'static str {
     match key {
         "attempts" => "Attempts",
-        "count_attempt" => "Which attempt counts",
+        "which_attempt_counts" => "Which attempt counts",
         "time_limit" => "Time limit",
         "pausable" => "Pausing",
         "new_attempt" => "A new attempt starts from",
-        "attempt_submissions" => "Submissions per attempt",
-        "count_attempt_submission" => "Which submission counts",
+        "submissions_per_attempt" => "Submissions per attempt",
+        "which_submission_counts" => "Which submission counts",
         "warnings" => "Warnings before the end",
         "view_files" => "Students see their earlier files",
         _ => "",
@@ -29,7 +29,7 @@ pub fn label(key: &str) -> &'static str {
 /// The values a limit takes from a fixed set, and how each reads.
 fn words(key: &str) -> &'static [(&'static str, &'static str)] {
     match key {
-        "count_attempt" | "count_attempt_submission" => {
+        "which_attempt_counts" | "which_submission_counts" => {
             &[("latest", "The latest"), ("highest", "The highest-scoring")]
         }
         "pausable" => &[("true", "Allowed"), ("false", "Not allowed")],
@@ -57,7 +57,7 @@ fn length(v: &str) -> String {
 /// A limit's value as people read it.
 pub fn said(key: &str, value: &str) -> String {
     match (key, value) {
-        ("attempts" | "attempt_submissions", "unlimited") => "Unlimited".to_owned(),
+        ("attempts" | "submissions_per_attempt", "unlimited") => "Unlimited".to_owned(),
         ("time_limit", "none") => "No time limit".to_owned(),
         ("time_limit", v) if v.ends_with('x') => {
             format!("{}× the assignment’s", v.trim_end_matches('x'))
@@ -97,8 +97,8 @@ pub fn own_limits(limits: &BTreeMap<String, String>) -> Vec<String> {
 pub fn mode(key: &str, pick: Option<&str>) -> &'static str {
     let Some(v) = pick else { return "below" };
     match key {
-        "attempts" | "attempt_submissions" if v == "unlimited" => "unlimited",
-        "attempts" | "attempt_submissions" => "number",
+        "attempts" | "submissions_per_attempt" if v == "unlimited" => "unlimited",
+        "attempts" | "submissions_per_attempt" => "number",
         "time_limit" if v == "none" => "none",
         "time_limit" if v.ends_with('x') => "times",
         "time_limit" => "length",
@@ -117,7 +117,7 @@ pub fn pick_for(key: &str, chosen: &str, below: &str) -> Option<String> {
     let numeric = below.parse::<u32>().is_ok();
     Some(match (key, chosen) {
         (_, "below") => return None,
-        ("attempts" | "attempt_submissions", "number") => {
+        ("attempts" | "submissions_per_attempt", "number") => {
             if numeric {
                 below.to_owned()
             } else {
@@ -137,11 +137,11 @@ pub fn pick_for(key: &str, chosen: &str, below: &str) -> Option<String> {
 pub fn icon(key: &str) -> &'static str {
     match key {
         "attempts" => "refresh",
-        "count_attempt" | "count_attempt_submission" => "star",
+        "which_attempt_counts" | "which_submission_counts" => "star",
         "time_limit" => "clock",
         "pausable" => "pause",
         "new_attempt" => "files",
-        "attempt_submissions" => "upload",
+        "submissions_per_attempt" => "upload",
         "warnings" => "bell",
         "view_files" => "eye",
         _ => "",
@@ -151,7 +151,7 @@ pub fn icon(key: &str) -> &'static str {
 /// A limit's choices besides what's below, and how each reads.
 fn choices(key: &str, times: bool) -> Vec<(&'static str, String)> {
     match key {
-        "attempts" | "attempt_submissions" => vec![
+        "attempts" | "submissions_per_attempt" => vec![
             ("unlimited", "Unlimited".into()),
             ("number", "A number".into()),
         ],
@@ -263,7 +263,10 @@ mod tests {
             said("warnings", "15m,5m,1m"),
             "15 minutes, 5 minutes, 1 minute"
         );
-        assert_eq!(said("count_attempt", "highest"), "The highest-scoring");
+        assert_eq!(
+            said("which_attempt_counts", "highest"),
+            "The highest-scoring"
+        );
         assert_eq!(said("view_files", "after_end"), "After the assignment ends");
         assert_eq!(said("pausable", "false"), "Not allowed");
     }
@@ -296,7 +299,7 @@ mod tests {
         assert_eq!(mode("time_limit", Some("90m")), "length");
         assert_eq!(mode("time_limit", Some("none")), "none");
         assert_eq!(mode("warnings", Some("5m")), "set");
-        assert_eq!(mode("count_attempt", Some("highest")), "highest");
+        assert_eq!(mode("which_attempt_counts", Some("highest")), "highest");
     }
 
     #[test]
@@ -328,7 +331,7 @@ mod tests {
             Some("15m,5m,1m")
         );
         assert_eq!(
-            pick_for("count_attempt", "highest", "latest").as_deref(),
+            pick_for("which_attempt_counts", "highest", "latest").as_deref(),
             Some("highest")
         );
     }

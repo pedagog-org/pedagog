@@ -490,7 +490,7 @@ pub struct LimitArgs {
     pub attempts: Option<String>,
     /// Which attempt counts.
     #[arg(long, value_name = "latest|highest")]
-    pub count_attempt: Option<String>,
+    pub which_attempt_counts: Option<String>,
     /// Workspace: how long an attempt lasts (90m, 1h30m; `none` for no
     /// limit); with --for, also a multiplier of the course's (1.5x).
     #[arg(long, value_name = "LENGTH|FACTORx|none")]
@@ -503,10 +503,10 @@ pub struct LimitArgs {
     pub new_attempt: Option<String>,
     /// Workspace: how many submissions an attempt takes.
     #[arg(long, value_name = "N|unlimited")]
-    pub attempt_submissions: Option<String>,
+    pub submissions_per_attempt: Option<String>,
     /// Workspace: which submission of an attempt counts.
     #[arg(long, value_name = "latest|highest")]
-    pub count_attempt_submission: Option<String>,
+    pub which_submission_counts: Option<String>,
     /// Workspace: when warnings come before the end (15m,5m,1m; `none`).
     #[arg(long, value_name = "LENGTHS")]
     pub warnings: Option<String>,
@@ -523,12 +523,12 @@ impl LimitArgs {
     pub fn given(&self) -> Vec<(&'static str, &str)> {
         [
             ("attempts", &self.attempts),
-            ("count_attempt", &self.count_attempt),
+            ("which_attempt_counts", &self.which_attempt_counts),
             ("time_limit", &self.time_limit),
             ("pausable", &self.pausable),
             ("new_attempt", &self.new_attempt),
-            ("attempt_submissions", &self.attempt_submissions),
-            ("count_attempt_submission", &self.count_attempt_submission),
+            ("submissions_per_attempt", &self.submissions_per_attempt),
+            ("which_submission_counts", &self.which_submission_counts),
             ("warnings", &self.warnings),
             ("view_files", &self.view_files),
         ]
@@ -544,7 +544,7 @@ pub struct LimitFlags {
     #[arg(long)]
     pub attempts: bool,
     #[arg(long)]
-    pub count_attempt: bool,
+    pub which_attempt_counts: bool,
     #[arg(long)]
     pub time_limit: bool,
     #[arg(long)]
@@ -552,9 +552,9 @@ pub struct LimitFlags {
     #[arg(long)]
     pub new_attempt: bool,
     #[arg(long)]
-    pub attempt_submissions: bool,
+    pub submissions_per_attempt: bool,
     #[arg(long)]
-    pub count_attempt_submission: bool,
+    pub which_submission_counts: bool,
     #[arg(long)]
     pub warnings: bool,
     #[arg(long)]
@@ -566,12 +566,12 @@ impl LimitFlags {
     pub fn named(&self) -> Vec<&'static str> {
         [
             ("attempts", self.attempts),
-            ("count_attempt", self.count_attempt),
+            ("which_attempt_counts", self.which_attempt_counts),
             ("time_limit", self.time_limit),
             ("pausable", self.pausable),
             ("new_attempt", self.new_attempt),
-            ("attempt_submissions", self.attempt_submissions),
-            ("count_attempt_submission", self.count_attempt_submission),
+            ("submissions_per_attempt", self.submissions_per_attempt),
+            ("which_submission_counts", self.which_submission_counts),
             ("warnings", self.warnings),
             ("view_files", self.view_files),
         ]
@@ -625,8 +625,8 @@ pub enum PolicyCmd {
         course: Option<String>,
         /// A student's email: drop their own policy.
         #[arg(long = "for", value_name = "EMAIL", conflicts_with_all = [
-            "open", "due", "late_due", "attempts", "count_attempt", "time_limit", "pausable",
-            "new_attempt", "attempt_submissions", "count_attempt_submission", "warnings",
+            "open", "due", "late_due", "attempts", "which_attempt_counts", "time_limit", "pausable",
+            "new_attempt", "submissions_per_attempt", "which_submission_counts", "warnings",
             "view_files",
         ])]
         for_: Option<String>,

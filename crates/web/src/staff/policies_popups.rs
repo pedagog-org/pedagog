@@ -1135,12 +1135,12 @@ mod browser {
         PolicyShown {
             limits: vec![
                 s("attempts", "2", "file"),
-                s("count_attempt", "latest", "default"),
+                s("which_attempt_counts", "latest", "default"),
                 s("time_limit", "75m", "file"),
                 s("pausable", "false", "default"),
                 s("new_attempt", "fresh", "default"),
-                s("attempt_submissions", "unlimited", "default"),
-                s("count_attempt_submission", "latest", "default"),
+                s("submissions_per_attempt", "unlimited", "default"),
+                s("which_submission_counts", "latest", "default"),
                 s("warnings", "15m,5m,1m", "default"),
                 s("view_files", "visible", "default"),
             ],

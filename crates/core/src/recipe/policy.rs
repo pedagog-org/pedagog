@@ -23,9 +23,13 @@ pub struct AssignmentPolicy {
     /// How many attempts a student gets (default unlimited).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempts: Option<Limit>,
-    /// Which attempt counts (default latest).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub count_attempt: Option<Counting>,
+    /// Which attempt counts (default latest). Its old name reads too.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "count_attempt"
+    )]
+    pub which_attempt_counts: Option<Counting>,
     /// Workspace assignments only (refused on others at upload).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspacePolicy>,
@@ -63,12 +67,12 @@ impl AssignmentPolicy {
         let w = self.workspace.as_ref();
         match key {
             "attempts" => self.attempts.map(|v| v.to_string()),
-            "count_attempt" => self.count_attempt.map(|v| v.to_string()),
+            "which_attempt_counts" => self.which_attempt_counts.map(|v| v.to_string()),
             "time_limit" => w?.time_limit.map(|v| v.to_string()),
             "pausable" => w?.pausable.map(|v| v.to_string()),
             "new_attempt" => w?.new_attempt.map(|v| v.to_string()),
-            "attempt_submissions" => w?.attempt_submissions.map(|v| v.to_string()),
-            "count_attempt_submission" => w?.count_attempt_submission.map(|v| v.to_string()),
+            "submissions_per_attempt" => w?.submissions_per_attempt.map(|v| v.to_string()),
+            "which_submission_counts" => w?.which_submission_counts.map(|v| v.to_string()),
             "warnings" => w?.warnings.as_ref().map(ToString::to_string),
             "view_files" => w?.view_files.map(|v| v.to_string()),
             _ => None,
@@ -90,11 +94,19 @@ pub struct WorkspacePolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_attempt: Option<NewAttempt>,
     /// How many submissions an attempt takes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attempt_submissions: Option<Limit>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "attempt_submissions"
+    )]
+    pub submissions_per_attempt: Option<Limit>,
     /// Which submission of an attempt counts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub count_attempt_submission: Option<Counting>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "count_attempt_submission"
+    )]
+    pub which_submission_counts: Option<Counting>,
     /// When warnings come before the end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warnings: Option<Warnings>,
@@ -109,12 +121,12 @@ pub struct WorkspacePolicy {
 /// `hammer` name them. Those from `time_limit` on are the workspace group's.
 pub const KEYS: [&str; 9] = [
     "attempts",
-    "count_attempt",
+    "which_attempt_counts",
     "time_limit",
     "pausable",
     "new_attempt",
-    "attempt_submissions",
-    "count_attempt_submission",
+    "submissions_per_attempt",
+    "which_submission_counts",
     "warnings",
     "view_files",
 ];
@@ -181,8 +193,13 @@ pub struct PolicyEdits {
     pub dates: DateEdits,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempts: Option<Limit>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub count_attempt: Option<Counting>,
+    /// Stored edits may have its old name.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "count_attempt"
+    )]
+    pub which_attempt_counts: Option<Counting>,
     #[serde(default, skip_serializing_if = "WorkspaceEdits::is_empty")]
     pub workspace: WorkspaceEdits,
 }
@@ -198,10 +215,19 @@ pub struct WorkspaceEdits {
     pub pausable: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_attempt: Option<NewAttempt>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attempt_submissions: Option<Limit>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub count_attempt_submission: Option<Counting>,
+    /// Stored edits may have these two's old names.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "attempt_submissions"
+    )]
+    pub submissions_per_attempt: Option<Limit>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "count_attempt_submission"
+    )]
+    pub which_submission_counts: Option<Counting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warnings: Option<Warnings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -229,12 +255,12 @@ impl PolicyEdits {
         let w = &self.workspace;
         match key {
             "attempts" => self.attempts.map(|v| v.to_string()),
-            "count_attempt" => self.count_attempt.map(|v| v.to_string()),
+            "which_attempt_counts" => self.which_attempt_counts.map(|v| v.to_string()),
             "time_limit" => w.time_limit.map(|v| v.to_string()),
             "pausable" => w.pausable.map(|v| v.to_string()),
             "new_attempt" => w.new_attempt.map(|v| v.to_string()),
-            "attempt_submissions" => w.attempt_submissions.map(|v| v.to_string()),
-            "count_attempt_submission" => w.count_attempt_submission.map(|v| v.to_string()),
+            "submissions_per_attempt" => w.submissions_per_attempt.map(|v| v.to_string()),
+            "which_submission_counts" => w.which_submission_counts.map(|v| v.to_string()),
             "warnings" => w.warnings.as_ref().map(ToString::to_string),
             "view_files" => w.view_files.map(|v| v.to_string()),
             _ => None,
@@ -247,7 +273,7 @@ impl PolicyEdits {
         let w = &mut self.workspace;
         match key {
             "attempts" => self.attempts = Some(parsed(key, text)?),
-            "count_attempt" => self.count_attempt = Some(parsed(key, text)?),
+            "which_attempt_counts" => self.which_attempt_counts = Some(parsed(key, text)?),
             "time_limit" => w.time_limit = Some(parsed(key, text)?),
             "pausable" => {
                 w.pausable = Some(match text.trim() {
@@ -257,8 +283,8 @@ impl PolicyEdits {
                 })
             }
             "new_attempt" => w.new_attempt = Some(parsed(key, text)?),
-            "attempt_submissions" => w.attempt_submissions = Some(parsed(key, text)?),
-            "count_attempt_submission" => w.count_attempt_submission = Some(parsed(key, text)?),
+            "submissions_per_attempt" => w.submissions_per_attempt = Some(parsed(key, text)?),
+            "which_submission_counts" => w.which_submission_counts = Some(parsed(key, text)?),
             "warnings" => w.warnings = Some(parsed(key, text)?),
             "view_files" => w.view_files = Some(parsed(key, text)?),
             _ => return Err(format!("{key:?} isn't a policy setting")),
@@ -271,12 +297,12 @@ impl PolicyEdits {
         let w = &mut self.workspace;
         match key {
             "attempts" => self.attempts = None,
-            "count_attempt" => self.count_attempt = None,
+            "which_attempt_counts" => self.which_attempt_counts = None,
             "time_limit" => w.time_limit = None,
             "pausable" => w.pausable = None,
             "new_attempt" => w.new_attempt = None,
-            "attempt_submissions" => w.attempt_submissions = None,
-            "count_attempt_submission" => w.count_attempt_submission = None,
+            "submissions_per_attempt" => w.submissions_per_attempt = None,
+            "which_submission_counts" => w.which_submission_counts = None,
             "warnings" => w.warnings = None,
             "view_files" => w.view_files = None,
             _ => return false,
@@ -300,13 +326,13 @@ impl PolicyEdits {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rules {
     pub attempts: Limit,
-    pub count_attempt: Counting,
+    pub which_attempt_counts: Counting,
     /// `None`: untimed.
     pub time_limit: Option<Length>,
     pub pausable: bool,
     pub new_attempt: NewAttempt,
-    pub attempt_submissions: Limit,
-    pub count_attempt_submission: Counting,
+    pub submissions_per_attempt: Limit,
+    pub which_submission_counts: Counting,
     pub warnings: Warnings,
     pub view_files: ViewFiles,
 }
@@ -315,12 +341,12 @@ impl Default for Rules {
     fn default() -> Self {
         Rules {
             attempts: Limit::Unlimited,
-            count_attempt: Counting::Latest,
+            which_attempt_counts: Counting::Latest,
             time_limit: None,
             pausable: false,
             new_attempt: NewAttempt::Fresh,
-            attempt_submissions: Limit::Unlimited,
-            count_attempt_submission: Counting::Latest,
+            submissions_per_attempt: Limit::Unlimited,
+            which_submission_counts: Counting::Latest,
             warnings: Warnings::default(),
             view_files: ViewFiles::Visible,
         }
@@ -344,11 +370,11 @@ impl Rules {
                 .or(course.attempts)
                 .or(file.attempts)
                 .unwrap_or(d.attempts),
-            count_attempt: own
-                .and_then(|o| o.count_attempt)
-                .or(course.count_attempt)
-                .or(file.count_attempt)
-                .unwrap_or(d.count_attempt),
+            which_attempt_counts: own
+                .and_then(|o| o.which_attempt_counts)
+                .or(course.which_attempt_counts)
+                .or(file.which_attempt_counts)
+                .unwrap_or(d.which_attempt_counts),
             time_limit: match ow.and_then(|w| w.time_limit) {
                 Some(e) => e.over(course_limit),
                 None => course_limit,
@@ -363,16 +389,16 @@ impl Rules {
                 .or(cw.new_attempt)
                 .or(fw.new_attempt)
                 .unwrap_or(d.new_attempt),
-            attempt_submissions: ow
-                .and_then(|w| w.attempt_submissions)
-                .or(cw.attempt_submissions)
-                .or(fw.attempt_submissions)
-                .unwrap_or(d.attempt_submissions),
-            count_attempt_submission: ow
-                .and_then(|w| w.count_attempt_submission)
-                .or(cw.count_attempt_submission)
-                .or(fw.count_attempt_submission)
-                .unwrap_or(d.count_attempt_submission),
+            submissions_per_attempt: ow
+                .and_then(|w| w.submissions_per_attempt)
+                .or(cw.submissions_per_attempt)
+                .or(fw.submissions_per_attempt)
+                .unwrap_or(d.submissions_per_attempt),
+            which_submission_counts: ow
+                .and_then(|w| w.which_submission_counts)
+                .or(cw.which_submission_counts)
+                .or(fw.which_submission_counts)
+                .unwrap_or(d.which_submission_counts),
             warnings: ow
                 .and_then(|w| w.warnings.clone())
                 .or_else(|| cw.warnings.clone())
@@ -390,14 +416,14 @@ impl Rules {
     pub fn key(&self, key: &str) -> String {
         match key {
             "attempts" => self.attempts.to_string(),
-            "count_attempt" => self.count_attempt.to_string(),
+            "which_attempt_counts" => self.which_attempt_counts.to_string(),
             "time_limit" => self
                 .time_limit
                 .map_or_else(|| "none".to_owned(), |l| l.to_string()),
             "pausable" => self.pausable.to_string(),
             "new_attempt" => self.new_attempt.to_string(),
-            "attempt_submissions" => self.attempt_submissions.to_string(),
-            "count_attempt_submission" => self.count_attempt_submission.to_string(),
+            "submissions_per_attempt" => self.submissions_per_attempt.to_string(),
+            "which_submission_counts" => self.which_submission_counts.to_string(),
             "warnings" => self.warnings.to_string(),
             "view_files" => self.view_files.to_string(),
             _ => String::new(),
@@ -1074,13 +1100,13 @@ mod tests {
         );
     }
 
-    const LIMITS: &str = "attempts: 3\ncount_attempt: highest\nworkspace:\n  time_limit: 75m\n  pausable: false\n  new_attempt: continue\n  attempt_submissions: unlimited\n  count_attempt_submission: highest\n  warnings: [15m, 5m, 1m]\n  view_files: hidden\n  resources: { cpu: 2, memory: 2Gi }\n";
+    const LIMITS: &str = "attempts: 3\nwhich_attempt_counts: highest\nworkspace:\n  time_limit: 75m\n  pausable: false\n  new_attempt: continue\n  submissions_per_attempt: unlimited\n  which_submission_counts: highest\n  warnings: [15m, 5m, 1m]\n  view_files: hidden\n  resources: { cpu: 2, memory: 2Gi }\n";
 
     #[test]
     fn the_limits_and_the_workspace_group_parse() {
         let p = policy(LIMITS).unwrap();
         assert_eq!(p.attempts, Some(Limit::Max(3)));
-        assert_eq!(p.count_attempt, Some(Counting::Highest));
+        assert_eq!(p.which_attempt_counts, Some(Counting::Highest));
         let w = p.workspace.clone().unwrap();
         assert_eq!(w.time_limit, Some(Length::minutes(75)));
         assert_eq!(w.view_files, Some(ViewFiles::Hidden));
@@ -1093,6 +1119,40 @@ mod tests {
             serde_json::to_string(&policy("dates: { open: always }\n").unwrap()).unwrap(),
             r#"{"dates":{"open":"always"}}"#,
             "unset keys aren't stored"
+        );
+    }
+
+    #[test]
+    fn stored_policies_with_the_old_key_names_still_read() {
+        let file: AssignmentPolicy = serde_json::from_str(
+            r#"{"count_attempt": "highest", "workspace": {"attempt_submissions": 2, "count_attempt_submission": "highest"}}"#,
+        )
+        .unwrap();
+        assert_eq!(file.which_attempt_counts, Some(Counting::Highest));
+        let w = file.workspace.clone().unwrap();
+        assert_eq!(w.submissions_per_attempt, Some(Limit::Max(2)));
+        assert_eq!(w.which_submission_counts, Some(Counting::Highest));
+        assert_eq!(
+            serde_json::to_string(&file).unwrap(),
+            r#"{"dates":{},"which_attempt_counts":"highest","workspace":{"submissions_per_attempt":2,"which_submission_counts":"highest"}}"#,
+            "written with the new names"
+        );
+        let edits: PolicyEdits = serde_json::from_str(
+            r#"{"count_attempt": "latest", "workspace": {"attempt_submissions": "unlimited", "count_attempt_submission": "latest"}}"#,
+        )
+        .unwrap();
+        assert_eq!(edits.key("which_attempt_counts").as_deref(), Some("latest"));
+        assert_eq!(
+            edits.key("submissions_per_attempt").as_deref(),
+            Some("unlimited")
+        );
+        assert_eq!(
+            edits.key("which_submission_counts").as_deref(),
+            Some("latest")
+        );
+        assert_eq!(
+            serde_json::to_string(&edits).unwrap(),
+            r#"{"dates":{},"which_attempt_counts":"latest","workspace":{"submissions_per_attempt":"unlimited","which_submission_counts":"latest"}}"#
         );
     }
 
@@ -1115,7 +1175,7 @@ mod tests {
         assert_eq!(refused.len(), 1);
         assert!(refused[0].starts_with("policy.workspace:"), "{refused:?}");
         assert!(refused[0].contains("platform is upload"), "{refused:?}");
-        let general = policy("attempts: 2\ncount_attempt: highest\n").unwrap();
+        let general = policy("attempts: 2\nwhich_attempt_counts: highest\n").unwrap();
         assert!(
             general.problems(&PlatformKind::Upload).is_empty(),
             "attempts are for every assignment"
@@ -1141,7 +1201,7 @@ mod tests {
         let r = Rules::of(&file, &course, None);
         assert_eq!(r.attempts, Limit::Max(2), "the course's over the file's");
         assert_eq!(r.time_limit, Some(Length::minutes(60)));
-        assert_eq!(r.count_attempt, Counting::Highest, "the file's");
+        assert_eq!(r.which_attempt_counts, Counting::Highest, "the file's");
         assert_eq!(r.view_files, ViewFiles::Hidden);
         let mine = Rules::of(&file, &course, Some(&own));
         assert_eq!(mine.attempts, Limit::Max(4), "their own over the course's");

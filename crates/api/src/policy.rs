@@ -694,7 +694,7 @@ pub(crate) mod tests {
         let set = json(
             put_json(
                 &policy,
-                serde_json::json!({"time_limit": "90m", "attempts": "unlimited", "count_attempt": "highest", "pausable": true}),
+                serde_json::json!({"time_limit": "90m", "attempts": "unlimited", "which_attempt_counts": "highest", "pausable": true}),
                 &prof,
             )
             .await,
@@ -783,7 +783,7 @@ pub(crate) mod tests {
         );
         assert_eq!(limit(&cleared, "attempts")["from"], "file");
         assert_eq!(
-            limit(&cleared, "count_attempt")["from"],
+            limit(&cleared, "which_attempt_counts")["from"],
             "course",
             "only those named"
         );
@@ -809,7 +809,7 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(
             keys,
-            ["attempts", "count_attempt"],
+            ["attempts", "which_attempt_counts"],
             "attempts are for every assignment"
         );
         let r = put_json(&policy, serde_json::json!({"time_limit": "90m"}), &prof).await;
