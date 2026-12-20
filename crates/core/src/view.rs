@@ -203,18 +203,47 @@ pub fn points(n: f64) -> String {
 /// A student's score: "10 / 10", or while some points are hidden, "8 / 8 now
 /// · 10 points total".
 pub fn score_said(score: f64, total: f64, points_total: Option<f64>) -> String {
+    format!(
+        "{}{}",
+        score_now(score, total, points_total.is_some()),
+        total_said(points_total)
+    )
+}
+
+/// A score that changed, as [`score_said`] says each side, the real total
+/// once at the end: "1 / 2 now -> 2 / 2 now · 10 points total", or
+/// "9 / 10 -> 10 / 10".
+pub fn score_change_said(was: (f64, f64, Option<f64>), now: (f64, f64, Option<f64>)) -> String {
+    format!(
+        "{} -> {}{}",
+        score_now(was.0, was.1, was.2.is_some()),
+        score_now(now.0, now.1, now.2.is_some()),
+        total_said(now.2)
+    )
+}
+
+/// "8 / 8", with " now" while some points are hidden.
+fn score_now(score: f64, total: f64, hidden: bool) -> String {
+    format!(
+        "{} / {}{}",
+        points(score),
+        points(total),
+        if hidden { " now" } else { "" }
+    )
+}
+
+/// " · 10 points total" while some points are hidden.
+fn total_said(points_total: Option<f64>) -> String {
     match points_total {
         Some(all) => {
             let one = (all - 1.0).abs() < f64::EPSILON;
             format!(
-                "{} / {} now · {} point{} total",
-                points(score),
-                points(total),
+                " · {} point{} total",
                 points(all),
                 if one { "" } else { "s" }
             )
         }
-        None => format!("{} / {}", points(score), points(total)),
+        None => String::new(),
     }
 }
 
@@ -1130,6 +1159,21 @@ mod tests {
         assert_eq!(said(true, true), "0 / 14", "released: nothing hidden");
         assert_eq!(score_said(1.0, 1.0, Some(1.0)), "1 / 1 now · 1 point total");
         assert_eq!(score_said(8.5, 10.0, None), "8.5 / 10");
+        assert_eq!(
+            score_change_said((1.0, 2.0, Some(10.0)), (2.0, 2.0, Some(10.0))),
+            "1 / 2 now -> 2 / 2 now · 10 points total",
+            "before release"
+        );
+        assert_eq!(
+            score_change_said((9.0, 10.0, None), (10.0, 10.0, None)),
+            "9 / 10 -> 10 / 10",
+            "nothing hidden"
+        );
+        assert_eq!(
+            score_change_said((1.0, 2.0, Some(10.0)), (9.0, 10.0, None)),
+            "1 / 2 now -> 9 / 10",
+            "shown since"
+        );
 
         // Hidden extra credit isn't part of the total.
         let mut extra = held_back();
