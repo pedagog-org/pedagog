@@ -11,6 +11,7 @@ use super::policies_fit::{
     Layers, edits, extensions, own_note, own_warning, wide_note, wide_warnings,
 };
 use super::policies_limits::LimitRow;
+use crate::components::dropzone::{Dropzone, Takes};
 use crate::components::icons::Icon;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -786,9 +787,7 @@ fn import(
     done: impl Fn() + Copy + Send + Sync + 'static,
 ) -> (String, AnyView, AnyView) {
     let file = RwSignal::new_local(None::<web_sys::File>);
-    let over = RwSignal::new(false);
     let preview = RwSignal::new(None::<PolicyImport>);
-    let input = NodeRef::<leptos::html::Input>::new();
     let path = format!("{base}/policy/students/import");
     let send = move |dry: bool| {
         let Some(f) = file.get_untracked() else {
@@ -818,29 +817,21 @@ fn import(
     let body = view! {
         {move || match file.get() {
             None => view! {
-                <div class=move || if over.get() { "drop is-over" } else { "drop" }
-                    on:dragover=move |e: web_sys::DragEvent| { e.prevent_default(); over.set(true); }
-                    on:dragleave=move |_| over.set(false)
-                    on:drop=move |e: web_sys::DragEvent| {
-                        e.prevent_default();
-                        over.set(false);
-                        take(e.data_transfer().and_then(|d| d.files()).and_then(|l| l.get(0)));
-                    }>
-                    <span class="dz-ic" aria-hidden="true"><Icon name="upload"/></span>
-                    <span class="strong">"Drop the CSV file here"</span>
-                    <span class="small muted">"a .csv file"</span>
-                    <button class="btn btn-sm" type="button" on:click=move |_| { if let Some(i) = input.get() { i.click(); } }>"Choose file"</button>
-                </div>
+                <Dropzone title="Drop the CSV file here" hint="a .csv file" takes=Takes::OneFile accept=".csv,text/csv"
+                    compact=true on_files=Callback::new(move |p: Vec<crate::upload::Picked>| take(p.first().map(|p| (*p.file).clone())))/>
             }.into_any(),
             Some(f) => view! {
-                <ul class="filelist"><li>
-                    <span class="fn">{f.name()}</span>
-                    <button class="btn-link small" type="button" on:click=move |_| take(None)>"Choose another"</button>
-                </li></ul>
+                <ul class="filelist">
+                    <li>
+                        <span class="fn">{f.name()}</span>
+                        <span class="row g-2 nw">
+                            <span class="xs faint">{crate::describe::size(f.size() as u64)}</span>
+                            <button class="btn-link small" type="button" on:click=move |_| take(None)>"Choose another"</button>
+                        </span>
+                    </li>
+                </ul>
             }.into_any(),
         }}
-        <input type="file" accept=".csv,text/csv" class="sr-only" tabindex="-1" aria-hidden="true" node_ref=input
-            on:change=move |_| take(input.get_untracked().and_then(|i| i.files()).and_then(|l| l.get(0)))/>
         <details class="fmt" open>
             <summary class="small">"The file’s format"</summary>
             <div class="stack g-2 small">
@@ -1551,5 +1542,106 @@ mod browser {
         pick(&page, "No deadline");
         settle(10).await;
         assert!(warned(&page).is_empty(), "no close, nothing to fit");
+    }
+
+    fn choose(page: &web_sys::HtmlElement, name: &str, body: &str) {
+        let file =
+            web_sys::File::new_with_str_sequence(&js_sys::Array::of1(&body.into()), name).unwrap();
+        let picked = web_sys::DataTransfer::new().unwrap();
+        picked.items().add_with_file(&file).unwrap();
+        let input: web_sys::HtmlInputElement =
+            all(page, "input[type=file]")[0].clone().unchecked_into();
+        input.set_files(Some(&picked.files().unwrap()));
+        input
+            .dispatch_event(&web_sys::Event::new("change").unwrap())
+            .unwrap();
+    }
+
+    fn buttons(page: &web_sys::HtmlElement) -> Vec<String> {
+        all(page, "button")
+            .iter()
+            .filter(|b| !b.closest(".is-hidden").unwrap().is_some())
+            .map(|b| b.text_content().unwrap_or_default())
+            .collect()
+    }
+
+    fn click(page: &web_sys::HtmlElement, words: &str) {
+        all(page, "button")
+            .into_iter()
+            .find(|b| b.text_content().as_deref() == Some(words))
+            .unwrap_or_else(|| panic!("no {words} button"))
+            .unchecked_into::<web_sys::HtmlElement>()
+            .click();
+    }
+
+    #[wasm_bindgen_test]
+    async fn choosing_a_csv_shows_it_and_its_preview() {
+        let dry = "POST /api/courses/c/assignments/a/policy/students/import?dry_run=true";
+        let api = crate::testing::FakeApi::new(&[(
+            dry,
+            200,
+            r#"{"set": 2, "replaced": 1, "skipped": [{"line": 4, "why": "no email"}], "fit": []}"#,
+        )]);
+        let page = mount(|| {
+            view! {
+                <PolicyPopup which=Which::Import base="/courses/c/assignments/a".into() policy=None
+                    close=|| () done=|| ()/>
+            }
+        });
+        settle(10).await;
+        assert_eq!(
+            crate::testing::text(&page, ".drop .strong"),
+            "Drop the CSV file here"
+        );
+        assert_eq!(
+            all(&page, ".drop input[type=file]")[0]
+                .get_attribute("accept")
+                .as_deref(),
+            Some(".csv,text/csv")
+        );
+        assert_eq!(buttons(&page), ["Choose file", "Cancel", "Preview"]);
+        assert!(
+            all(&page, "details.fmt[open]").len() == 1,
+            "the format shows"
+        );
+
+        choose(&page, "dates.csv", "email,due\nl.nguyen@ufl.edu,none\n");
+        settle(10).await;
+        assert!(
+            all(&page, ".drop").is_empty(),
+            "the zone gives way to the file"
+        );
+        assert_eq!(crate::testing::text(&page, ".filelist .fn"), "dates.csv");
+        assert!(
+            crate::testing::text(&page, ".filelist").contains(" B"),
+            "its size"
+        );
+        assert_eq!(buttons(&page), ["Choose another", "Cancel", "Preview"]);
+        assert!(api.calls("/courses/c").is_empty(), "nothing sent yet");
+
+        click(&page, "Preview");
+        settle(30).await;
+        assert_eq!(api.calls("/courses/c"), [dry]);
+        let lines: Vec<String> = all(&page, "[role=status] li")
+            .iter()
+            .map(|l| l.text_content().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "2 students would get their own policy; 1 student would have theirs replaced",
+                "Line 4 skipped: no email",
+            ]
+        );
+        assert_eq!(buttons(&page), ["Choose another", "Cancel", "Import"]);
+
+        click(&page, "Choose another");
+        settle(10).await;
+        assert_eq!(all(&page, ".drop").len(), 1, "back to the zone");
+        assert!(
+            all(&page, "[role=status]").is_empty(),
+            "the preview goes too"
+        );
+        assert_eq!(buttons(&page), ["Choose file", "Cancel", "Preview"]);
     }
 }
