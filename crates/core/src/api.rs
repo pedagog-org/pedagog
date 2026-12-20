@@ -487,6 +487,10 @@ pub struct BuildPage {
     pub course: String,
     pub assignment: String,
     pub image_ref: String,
+    /// A workspace's session image: no tests or solution. `None` for uploads
+    /// and older builds.
+    #[serde(default)]
+    pub session_image_ref: Option<String>,
     /// A failure in a line.
     pub error: Option<String>,
     pub validation_problems: Vec<String>,

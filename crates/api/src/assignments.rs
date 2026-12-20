@@ -372,6 +372,7 @@ pub async fn build(
         course: a.course_id.clone(),
         assignment: a.slug.clone(),
         image_ref: b.image_ref.clone(),
+        session_image_ref: b.session_image_ref.clone(),
         error: b.error.clone(),
         validation_problems: b.validation_problems.clone(),
         validation_warnings: results.as_ref().map(Results::warnings).unwrap_or_default(),
@@ -599,7 +600,9 @@ mod tests {
                 upload_id: up.id,
                 image_hash: "h",
                 image_ref: "reg/pedagog/assignments/cop3502-f26/linked-list:h",
-                session_image_ref: None,
+                session_image_ref: Some(
+                    "reg/pedagog/assignments/cop3502-f26/linked-list:h-session",
+                ),
                 settings: &settings,
                 policy: "{}",
                 uploaded_by: None,
@@ -673,6 +676,10 @@ mod tests {
                 detail["assignment"].as_str()
             ),
             (Some("kaniko: exit 1"), Some(true), Some("linked-list"))
+        );
+        assert_eq!(
+            detail["session_image_ref"].as_str(),
+            Some("reg/pedagog/assignments/cop3502-f26/linked-list:h-session")
         );
         assert_eq!(
             get(&format!("{url}/courses/cop3502-f26/assignments/nope"), &ta)
