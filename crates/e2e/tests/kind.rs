@@ -954,8 +954,14 @@ fn highest_of_three(e: &Env) -> Result<String> {
     require(set.contains(&who.email), || format!("set: {set}"))?;
     let buggy = e.file("buggy-sub").display().to_string();
     let mut ids = Vec::new();
+    let mut left = Vec::new();
     for files in [&buggy, &solution(e), &buggy] {
         let (_, out) = e.submit(&who, UPLOAD_ID, &[files, "--wait"])?;
+        left.extend(
+            out.lines()
+                .filter(|l| l.contains("attempts left"))
+                .map(|l| l.trim().to_owned()),
+        );
         ids.push(
             first_number_after(&out, "submission ")
                 .ok_or_else(|| out.clone())?
@@ -977,6 +983,14 @@ fn highest_of_three(e: &Env) -> Result<String> {
     require(
         list.contains(&format!("#{best} ")) && !list.contains(&format!("#{} ", ids[2])),
         || format!("the best of {ids:?} should count: {list}"),
+    )?;
+    require(
+        left == [
+            "2 of 3 attempts left",
+            "1 of 3 attempts left",
+            "no attempts left",
+        ],
+        || format!("attempts left after each: {left:?}"),
     )?;
     let fourth = flat(&fourth);
     require(
