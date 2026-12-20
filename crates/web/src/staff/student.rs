@@ -974,6 +974,7 @@ mod browser {
                 strip_wrapper: true,
             }),
             highest: false,
+            attempts: None,
         }
     }
 
@@ -1087,6 +1088,45 @@ mod browser {
             rows[1].get_attribute("data-tip").unwrap(),
             "Nothing lost in this stage"
         );
+    }
+
+    #[wasm_bindgen_test]
+    async fn submitting_for_them_past_their_attempts_asks_to_go_over() {
+        let popup = mount(|| {
+            let page = StaffStudentPage {
+                attempts: Some(pedagog_core::api::Attempts { used: 3, limit: 3 }),
+                ..student()
+            };
+            view! {
+                <StudentPopups which=Pop::SubmitFor page=page subs=vec![] base="/courses/c/assignments/ll".into() course="c".into()
+                    due=None late_due=None close=|| () done=|| ()/>
+            }
+        });
+        settle(10).await;
+        assert!(text(&popup, ".over-limit").contains("This would be attempt 4 of their 3."));
+        assert!(text(&popup, ".over-limit").contains("Go over their limit"));
+        let over = &all(&popup, ".over-limit input[type=checkbox]")[0];
+        assert!(!over.unchecked_ref::<web_sys::HtmlInputElement>().checked());
+
+        // Not one of their attempts: nothing to go over.
+        all(&popup, ".dialog-b input[type=checkbox]")[0]
+            .unchecked_ref::<web_sys::HtmlElement>()
+            .click();
+        settle(10).await;
+        assert!(all(&popup, ".over-limit").is_empty());
+
+        let room = mount(|| {
+            let page = StaffStudentPage {
+                attempts: Some(pedagog_core::api::Attempts { used: 1, limit: 3 }),
+                ..student()
+            };
+            view! {
+                <StudentPopups which=Pop::SubmitFor page=page subs=vec![] base="/courses/c/assignments/ll".into() course="c".into()
+                    due=None late_due=None close=|| () done=|| ()/>
+            }
+        });
+        settle(10).await;
+        assert!(all(&room, ".over-limit").is_empty(), "attempts left");
     }
 
     #[wasm_bindgen_test]
