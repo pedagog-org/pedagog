@@ -1226,7 +1226,7 @@ pub fn results_mine(v: &serde_json::Value) -> Vec<String> {
     lines.extend(table(&rows));
     let hidden: Vec<pedagog_core::view::HiddenGroup> =
         serde_json::from_value(r["hidden"].clone()).unwrap_or_default();
-    lines.extend(hidden.iter().map(|g| g.said()));
+    lines.extend(hidden.iter().flat_map(|g| g.lines()));
     for t in &tests {
         let mut detail = Vec::new();
         for item in t["feedback"].as_array().into_iter().flatten() {
@@ -1777,7 +1777,8 @@ mod tests {
 
         let mine = json!({"submission": 133, "counts": true, "late": "2 hours", "status": "graded",
             "results": {"score": 2.0, "total": 2.0, "hidden_until": ["release"], "hidden_never": true,
-              "hidden": [{"until": "release", "tests": 2, "parts": 1, "points": 6.0, "extra_credit": 2.0},
+              "hidden": [{"until": "release", "tests": 2, "parts": 1, "points": 6.0, "extra_credit": 2.0,
+                          "named": [{"name": "handles empty list", "points": 2.0}]},
                          {"until": "never", "tests": 1, "parts": 0, "points": 3.0, "extra_credit": 0.0}],
               "tests": [{"name": "push", "status": "pass", "score": 2.0, "max": 2.0,
                          "feedback": [{"name": "push", "score": 2.0, "max": 3.0, "steps": [
@@ -1789,6 +1790,7 @@ mod tests {
             [
                 "#133 (counts), late by 2 hours: 2/2 on the tests shown",
                 "push  pass  2/2",
+                "handles empty list · 2 points · results when released",
                 "2 hidden tests and 1 hidden part · 6 points, plus up to 2 extra credit · results when released",
                 "1 hidden test · 3 points · results not shown",
                 "--- push ---",
