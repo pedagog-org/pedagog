@@ -495,6 +495,12 @@ pub async fn show(
         tests,
         rules: crate::student::rules(&state, &a).await?,
         highest: p.highest_for(mine),
+        attempts: p.attempts_for(
+            member.user.id,
+            db::attempts_used(&state.pool, a.id, member.user.id)
+                .await
+                .map_err(|e| internal("reading their attempts", e))?,
+        ),
     };
     Ok(Json(page).into_response())
 }

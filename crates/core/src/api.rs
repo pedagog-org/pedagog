@@ -889,6 +889,10 @@ pub struct StaffStudentPage {
     /// not their latest.
     #[serde(default)]
     pub highest: bool,
+    /// Their attempts, when limited on an upload assignment: what sending one
+    /// for them would make of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempts: Option<Attempts>,
 }
 
 /// A course member (`GET /api/courses/{c}/members`, staff).
