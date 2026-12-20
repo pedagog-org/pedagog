@@ -1834,6 +1834,94 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// How long the counting reads take for a large class: 300 students × 20
+    /// submissions, runs graded, errored, queued, grading and regraded. Run
+    /// with `cargo test -p pedagog-store --all-features -- --ignored
+    /// --nocapture counting_reads_for_a_large_class`.
+    #[sqlx::test]
+    #[ignore = "a measurement, not a check"]
+    async fn counting_reads_for_a_large_class(pool: PgPool) -> sqlx::Result<()> {
+        use crate::db::assignments::outdated_count;
+        use std::time::{Duration, Instant};
+
+        let build = current_build(&pool, "ll", "img-a").await?;
+        let a = course_policy(&pool, build, r#"{"count_attempt": "highest"}"#).await?;
+        sqlx::query(
+            "INSERT INTO users (email, given_name, family_name)
+             SELECT 's' || n || '@ufl.edu', 'S', 'N' || n FROM generate_series(1, 300) n",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO submissions (assignment_id, user_id, build_id, source, tree_hash,
+                                      object_key, size_bytes, counted_at)
+             SELECT $1, u.id, $2, 'upload', 't', 'k', 1, now() - (k || ' minutes')::interval
+               FROM users u, generate_series(1, 20) k WHERE u.email LIKE 's%@ufl.edu'",
+        )
+        .bind(a)
+        .bind(build)
+        .execute(&pool)
+        .await?;
+        // Mixed states by id: graded, couldn't be graded, queued, grading.
+        sqlx::query(
+            "INSERT INTO grading_runs (submission_id, build_id, reason, status, score, total)
+             SELECT s.id, $2, 'submission',
+                    CASE WHEN s.id % 10 < 7 THEN 'graded' WHEN s.id % 10 < 9 THEN 'error'
+                         WHEN s.id % 20 = 9 THEN 'queued' ELSE 'grading' END,
+                    CASE WHEN s.id % 10 < 7 THEN (s.id * 7) % 11 END,
+                    CASE WHEN s.id % 10 < 7 THEN 10 END
+               FROM submissions s WHERE s.assignment_id = $1",
+        )
+        .bind(a)
+        .bind(build)
+        .execute(&pool)
+        .await?;
+        // A fifth graded again: a second, newer run.
+        sqlx::query(
+            "INSERT INTO grading_runs (submission_id, build_id, reason, status, score, total)
+             SELECT s.id, $2, 'submission', 'graded', (s.id * 3) % 11, 10
+               FROM submissions s WHERE s.assignment_id = $1 AND s.id % 5 = 0",
+        )
+        .bind(a)
+        .bind(build)
+        .execute(&pool)
+        .await?;
+        sqlx::query("ANALYZE").execute(&pool).await?;
+        let one = crate::db::accounts::user_by_email(&pool, "s150@ufl.edu")
+            .await?
+            .unwrap();
+
+        async fn median<F: std::future::Future<Output = sqlx::Result<usize>>>(
+            mut f: impl FnMut() -> F,
+        ) -> sqlx::Result<(Duration, usize)> {
+            let mut times = Vec::new();
+            let mut n = 0;
+            for _ in 0..7 {
+                let t = Instant::now();
+                n = f().await?;
+                times.push(t.elapsed());
+            }
+            times.sort();
+            Ok((times[3], n))
+        }
+        let all = median(|| async { Ok(counting(&pool, a).await?.len()) }).await?;
+        let mine =
+            median(|| async { Ok(usize::from(counting_for(&pool, a, one.id).await?.is_some())) })
+                .await?;
+        current_build(&pool, "ll", "img-b").await?;
+        let outdated =
+            median(|| async { Ok(usize::try_from(outdated_count(&pool, a).await?).unwrap()) })
+                .await?;
+        println!("counting (the class, {} students): {:?}", all.1, all.0);
+        println!("counting_for (one student): {:?}", mine.0);
+        println!(
+            "outdated_count (regrade scope, {} runs): {:?}",
+            outdated.1, outdated.0
+        );
+        assert_eq!(all.1, 300);
+        Ok(())
+    }
+
     #[sqlx::test]
     async fn under_highest_with_nothing_graded_yet_the_latest_counts(
         pool: PgPool,
