@@ -2029,6 +2029,20 @@ fn web_members(e: &Env) -> Result<String> {
 
 /// An instructor gives the late student a later due date on the Policies tab;
 /// after the course's deadline, that student's submission is on time.
+/// Opens a Policies popup's line by its name, showing its choices.
+async fn row(c: &fantoccini::Client, name: &str) -> Result<()> {
+    c.wait()
+        .at_most(Duration::from_secs(10))
+        .for_element(fantoccini::Locator::XPath(&format!(
+            "//*[@role='dialog']//button[contains(@class, 'lrow')][.//span[@class='lrow-name'][contains(., '{name}')]]"
+        )))
+        .await
+        .map_err(|x| format!("waiting for the {name} line: {x}"))?
+        .click()
+        .await
+        .map_err(cmd)
+}
+
 fn web_policies(e: &Env) -> Result<String> {
     let late = student("late");
     let sol = solution(e);
@@ -2038,7 +2052,8 @@ fn web_policies(e: &Env) -> Result<String> {
         all.extend_from_slice(&["-c", &e.course]);
         e.prof.says(&all)
     };
-    policy(&["set", UPLOAD_ID, "--due", &at(-2), "--late-due", &at(-1)])?;
+    let (set, out) = policy(&["set", UPLOAD_ID, "--due", &at(-2), "--late-due", &at(-1)])?;
+    require(set, || format!("setting the course's dates: {out}"))?;
     let (course, prof, email) = (
         e.course.clone(),
         Persona::new("prof", &e.prof.email),
@@ -2082,13 +2097,17 @@ fn web_policies(e: &Env) -> Result<String> {
             .await
             .map_err(cmd)?;
         element(&c, Duration::from_secs(10), ".dialog .picked").await?;
-        c.execute(
-            "const s = document.querySelectorAll('.dialog select')[1]; s.value = 'at';
-             s.dispatchEvent(new Event('change', { bubbles: true })); return null;",
-            vec![],
-        )
-        .await
-        .map_err(cmd)?;
+        row(&c, "Due").await?;
+        c.wait()
+            .at_most(Duration::from_secs(10))
+            .for_element(fantoccini::Locator::XPath(
+                "//*[@role='radiogroup'][@aria-label='Due']//label[contains(., 'A time')]/input",
+            ))
+            .await
+            .map_err(|x| format!("waiting for Due's choices: {x}"))?
+            .click()
+            .await
+            .map_err(cmd)?;
         element(&c, Duration::from_secs(10), "input[aria-label='Due: time']").await?;
         c.execute(
             "const d = new Date(Date.now() + 86400000), p = n => String(n).padStart(2, '0');
@@ -2099,6 +2118,7 @@ fn web_policies(e: &Env) -> Result<String> {
         )
         .await
         .map_err(cmd)?;
+        row(&c, "Late until").await?;
         element(
             &c,
             Duration::from_secs(10),
