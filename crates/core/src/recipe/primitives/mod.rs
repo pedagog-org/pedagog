@@ -5,14 +5,18 @@ pub mod ingredient;
 pub mod param;
 pub mod release;
 pub mod step;
+pub mod target;
 pub mod version;
 
 pub use command::Command;
 pub use hook::{ArgHook, ParamHook};
 pub use id::{AssignmentId, Id, OsId, PkgName, PlatformId, ToolchainId};
-pub use ingredient::{GithubSource, Ingredient, IngredientSource, Pin};
+pub use ingredient::{
+    Files, GithubSource, Ingredient, IngredientFile, IngredientSource, MissingTarget, Pin,
+};
 pub use param::{ParamDef, ParamType, ParamVal};
 pub use step::Step;
+pub use target::Target;
 pub use version::{MaybeVersioned, Version, Versioned};
 
 /// Versioned toolchain reference, e.g. `gcc:13`. Alias to keep call sites terse

@@ -214,7 +214,7 @@ fn check(
             format!("jobs' recipes failed to load ({} errors)", errs.len()),
         )
     })?;
-    let spec = resolve(&assignment, &store)
+    let spec = resolve(&assignment, &store, crate::config::BUILD_TARGET)
         .map_err(|e| unprocessable(e.to_string()))?
         .with_files(files.clone());
     let containerfile = Containerfile::render(

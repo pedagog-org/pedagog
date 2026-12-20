@@ -107,6 +107,8 @@ Detail: [Submitting from a workspace](https://github.com/pedagog-org/pedagog/iss
 - **Students are told what goes where** through Explorer marks, the preview, the receipt, and the rules in plain words. **All of this stays inside the workspace:** the app never shows an exam's content.
 
 ### Extensions
+Superseded by [packages and registries](2026-12-19-packages-and-registries.md): extensions are now packages from a registry, cached or fetched, with an `assignment.lock`. What follows is the earlier decision, kept for the record.
+
 Detail: [VS Code extensions as toolchain add-ons](https://github.com/pedagog-org/pedagog/issues/121#issuecomment-7727376042).
 
 - **Declaring them:** toolchains list `vscode:<id>` addons with versions known to work. Assignments select them (`+vscode:id@version`) or add others in `environment.addons`.
@@ -317,7 +319,7 @@ Each merges to main once reviewed and green, behind `PEDAGOG_SESSIONS`; each upd
 
 **Phase B: builds**
 
-3. **Extensions as addons** (`feat/vscode-addons`):
+3. **Extensions** now follow [packages and registries](2026-12-19-packages-and-registries.md) (its steps 1–6 replace this one). The earlier version of this step: **Extensions as addons** (`feat/vscode-addons`):
    - **core:** namespaced addons and `collect`;
    - **jobs:** VSIX ingredients from Open VSX (platform builds, the sha256 lock);
    - **recipes:** the workspace platform switches from `extensions.install/allow` to `collect`;

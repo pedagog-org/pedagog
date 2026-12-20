@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
+use pedagog_core::recipe::primitives::ingredient::vend_path;
 use pedagog_core::recipe::primitives::release::{Release, release_api_url, select_asset};
-use pedagog_core::recipe::primitives::{Ingredient, IngredientSource};
+use pedagog_core::recipe::primitives::{Ingredient, IngredientFile, IngredientSource, Target};
 use pedagog_core::recipe::render::Needed;
 use pedagog_core::recipe::store::RecipeStore;
 use pedagog_k8s::build::IngredientFetch;
@@ -19,6 +20,7 @@ use pedagog_store::db::assignments as db;
 use pedagog_store::objects::{INGREDIENTS_PREFIX, ingredient_key};
 use sha2::{Digest, Sha256};
 
+use crate::config::BUILD_TARGET;
 use crate::state::AppState;
 
 /// How often the pins are synced again (missing downloads retried, unpinned
@@ -26,28 +28,31 @@ use crate::state::AppState;
 const SYNC_EVERY: Duration = Duration::from_secs(600);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// Every pinned ingredient in the recipes, by sha256 (the first recipe naming it
-/// says where to download it from), with what to call it in messages.
-pub fn pinned(store: &RecipeStore) -> BTreeMap<String, (String, &Ingredient)> {
-    let mut out = BTreeMap::new();
+/// Every file the recipes pin for `target` (a file for another target is never
+/// built with here), by sha256 (the first recipe naming it says where to
+/// download it from), with what to call it in messages.
+pub fn pinned(store: &RecipeStore, target: Target) -> BTreeMap<String, (String, &IngredientFile)> {
+    let mut recipes: Vec<(String, &[Ingredient])> = Vec::new();
     for os in store.list_oses() {
         if let Some(def) = store.os(os) {
-            for i in &def.ingredients {
-                out.entry(i.sha256.clone())
-                    .or_insert((format!("os/{os}/{}", i.output), i));
-            }
+            recipes.push((format!("os/{os}"), &def.ingredients));
         }
     }
     for p in store.list_platforms() {
-        for i in &p.ingredients {
-            out.entry(i.sha256.clone())
-                .or_insert((format!("platform/{}/{}", p.platform, i.output), i));
-        }
+        recipes.push((format!("platform/{}", p.platform), &p.ingredients));
     }
     for t in store.list_toolchains() {
-        for i in &t.ingredients {
-            out.entry(i.sha256.clone())
-                .or_insert((format!("toolchain/{}/{}/{}", t.id, t.version, i.output), i));
+        recipes.push((format!("toolchain/{}/{}", t.id, t.version), &t.ingredients));
+    }
+    let mut out = BTreeMap::new();
+    for (recipe, ingredients) in recipes {
+        for i in ingredients {
+            for (t, file) in i.all_files() {
+                if t.is_none_or(|t| t == target) {
+                    out.entry(file.sha256.clone())
+                        .or_insert((format!("{recipe}/{}", vend_path(t, &i.output)), file));
+                }
+            }
         }
     }
     out
@@ -67,7 +72,7 @@ pub fn unpinned(
 }
 
 /// Where to download an ingredient from (a GitHub release resolves to its asset).
-async fn source_url(client: &reqwest::Client, i: &Ingredient) -> anyhow::Result<String> {
+async fn source_url(client: &reqwest::Client, i: &IngredientFile) -> anyhow::Result<String> {
     match &i.source {
         IngredientSource::Url(url) => Ok(url.to_string()),
         IngredientSource::Github(gh) => {
@@ -103,7 +108,7 @@ async fn source_url(client: &reqwest::Client, i: &Ingredient) -> anyhow::Result<
 async fn transfer(
     state: &AppState,
     client: &reqwest::Client,
-    i: &Ingredient,
+    i: &IngredientFile,
 ) -> anyhow::Result<()> {
     let url = source_url(client, i).await?;
     let mut response = client
@@ -158,7 +163,7 @@ fn client() -> anyhow::Result<reqwest::Client> {
 async fn store_one(
     state: &AppState,
     client: &reqwest::Client,
-    i: &Ingredient,
+    i: &IngredientFile,
 ) -> anyhow::Result<bool> {
     if state.objects.exists(&ingredient_key(&i.sha256)).await? {
         return Ok(false);
@@ -177,7 +182,7 @@ pub struct Synced {
 /// One pass: download what's pinned and missing, delete what's unpinned.
 pub async fn sync(state: &AppState) -> anyhow::Result<Synced> {
     let store = crate::dispatch::load_store(&state.config.recipes_dir)?;
-    let pinned = pinned(&store);
+    let pinned = pinned(&store, BUILD_TARGET);
     let client = client()?;
     let mut done = Synced::default();
     for (label, i) in pinned.values() {
@@ -238,7 +243,7 @@ pub async fn ensure(state: &AppState, needed: &[Needed]) -> anyhow::Result<()> {
         return Ok(());
     }
     let store = crate::dispatch::load_store(&state.config.recipes_dir)?;
-    let pinned = pinned(&store);
+    let pinned = pinned(&store, BUILD_TARGET);
     let client = client()?;
     for n in missing {
         let Some((_, i)) = pinned.get(&n.sha256) else {
@@ -292,12 +297,12 @@ mod tests {
     #[test]
     fn every_pinned_ingredient_is_found_once_by_checksum() {
         let store = crate::dispatch::load_store(Path::new(RECIPES)).unwrap();
-        let pinned = pinned(&store);
+        let pinned = pinned(&store, BUILD_TARGET);
         let labels: Vec<&str> = pinned.values().map(|(l, _)| l.as_str()).collect();
         assert!(
             labels
                 .iter()
-                .any(|l| l.starts_with("platform/workspace/code-server.deb")),
+                .any(|l| l.starts_with("platform/workspace/") && l.ends_with("/code-server.deb")),
             "{labels:?}"
         );
         assert!(

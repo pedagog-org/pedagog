@@ -73,3 +73,33 @@ _Avoid_: Last snapshot, auto-submission
 **Checkpoint**:
 The latest safety copy of a running workspace, kept only until its attempt ends, so a lost workspace can be refilled.
 _Avoid_: Autosave, snapshot
+
+### Packages
+
+**Package**:
+Something an assignment installs from a registry, such as a VS Code extension or a Python library, at one exact version.
+_Avoid_: Addon (that's a toolchain's), dependency (for the ones asked for)
+
+**Registry**:
+Where packages come from, such as Open VSX or PyPI. An instance uses only the registries an admin has turned on.
+_Avoid_: Source, marketplace, index
+
+**Cached**:
+Said of a package version the recipes keep, so builds install it from the instance itself.
+_Avoid_: Vendored, first-party, mirrored
+
+**Fetched**:
+Said of a package version the recipes don't keep: downloaded from its registry when needed, and never kept.
+_Avoid_: Uncached, external
+
+**Lock**:
+The record of every package an assignment installs, including those its packages need, each at one exact version with its checksums. It's kept next to the assignment file.
+_Avoid_: Pin list, snapshot
+
+**Yank**:
+A rule in the recipes that refuses some versions of a package or toolchain, or all of them, with a reason.
+_Avoid_: Block, ban, deprecate
+
+**Clearance**:
+A recorded review saying a flagged change to a package (such as a new licence) is acceptable, as of a date.
+_Avoid_: Allow, waiver, exception

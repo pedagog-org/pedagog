@@ -68,10 +68,14 @@ pub async fn dispatch(
 
     // 2. plan + dispatch changed, not-already-in-flight recipes
     let store = load_store(&state.config.recipes_dir)?;
+    let vend = state.config.recipes_dir.join("lib/vend");
+    let vend =
+        std::fs::read_to_string(&vend).map_err(|e| anyhow!("reading {}: {e}", vend.display()))?;
     let planned = plan_builds(
         &state.pool,
         &store,
         &state.config.registry,
+        &vend,
         pass,
         only,
         &in_flight,
@@ -123,6 +127,7 @@ async fn plan_builds(
     pool: &PgPool,
     store: &RecipeStore,
     registry: &str,
+    vend: &str,
     pass: Pass,
     only: Option<&str>,
     in_flight: &HashSet<String>,
@@ -133,7 +138,8 @@ async fn plan_builds(
         if only.is_some_and(|o| o != id) || in_flight.contains(&id) {
             continue;
         }
-        let spec = resolve_base(os_id, store).map_err(|e| anyhow!(e))?;
+        let spec =
+            resolve_base(os_id, store, crate::config::BUILD_TARGET).map_err(|e| anyhow!(e))?;
         let ImageSpec::Base { image, .. } = &spec else {
             continue;
         };
@@ -145,7 +151,7 @@ async fn plan_builds(
             },
         )
         .to_string();
-        let hash = blake3::hash(containerfile.as_bytes()).to_hex().to_string();
+        let hash = build_hash(&containerfile, vend);
         if !needs_build(
             pass,
             db::builds::last_hash(pool, &id).await?.as_deref(),
@@ -162,6 +168,16 @@ async fn plan_builds(
         });
     }
     Ok(out)
+}
+
+/// What a base image is built from: its Containerfile, and the `vend` script its
+/// os layer installs (a new one must reach the images).
+fn build_hash(containerfile: &str, vend: &str) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(containerfile.as_bytes());
+    h.update(b"\0");
+    h.update(vend.as_bytes());
+    h.finalize().to_hex().to_string()
 }
 
 fn needs_build(pass: Pass, recorded: Option<&str>, current: &str) -> bool {
@@ -247,6 +263,13 @@ mod tests {
         assert!(needs_build(Pass::All, Some("h"), "h")); // rebuild all → build regardless
     }
 
+    #[test]
+    fn a_new_vend_script_rebuilds_the_base() {
+        assert_eq!(build_hash("FROM x", "a"), build_hash("FROM x", "a"));
+        assert_ne!(build_hash("FROM x", "a"), build_hash("FROM x", "b"));
+        assert_ne!(build_hash("FROM x", "a"), build_hash("FROM y", "a"));
+    }
+
     const RECIPES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../recipes");
 
     #[sqlx::test(migrations = "../store/migrations")]
@@ -255,7 +278,7 @@ mod tests {
         let none = HashSet::new();
 
         // empty DB → ubuntu-22 is planned
-        let planned = plan_builds(&pool, &store, "reg", Pass::Changed, None, &none).await?;
+        let planned = plan_builds(&pool, &store, "reg", "vend", Pass::Changed, None, &none).await?;
         let ubuntu = planned
             .iter()
             .find(|p| p.os_id == "ubuntu-22")
@@ -265,7 +288,7 @@ mod tests {
         // record its hash → no longer planned
         db::builds::record_build(&pool, "ubuntu-22", &hash, &dest).await?;
         assert!(
-            plan_builds(&pool, &store, "reg", Pass::Changed, None, &none)
+            plan_builds(&pool, &store, "reg", "vend", Pass::Changed, None, &none)
                 .await?
                 .iter()
                 .all(|p| p.os_id != "ubuntu-22")
@@ -273,7 +296,7 @@ mod tests {
 
         // rebuilding all → planned again despite matching hash
         assert!(
-            plan_builds(&pool, &store, "reg", Pass::All, None, &none)
+            plan_builds(&pool, &store, "reg", "vend", Pass::All, None, &none)
                 .await?
                 .iter()
                 .any(|p| p.os_id == "ubuntu-22")
@@ -282,7 +305,7 @@ mod tests {
         // in-flight → skipped even when rebuilding all
         let inflight = HashSet::from(["ubuntu-22".to_string()]);
         assert!(
-            plan_builds(&pool, &store, "reg", Pass::All, None, &inflight)
+            plan_builds(&pool, &store, "reg", "vend", Pass::All, None, &inflight)
                 .await?
                 .iter()
                 .all(|p| p.os_id != "ubuntu-22")

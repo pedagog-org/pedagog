@@ -438,31 +438,53 @@ An assignment selects addons per toolchain, as `gcc:13+gdb:12` or `{id, version,
 ### Ingredient Vendoring
 
 Platform and toolchain recipes may declare `ingredients:` — files their steps install,
-each a GitHub release asset or a plain URL, and each pinned by its SHA-256 (required):
+each a GitHub release asset or a plain URL, and each pinned by its SHA-256 (required).
+An ingredient is one file for every **target** (`sha256` and a source beside `output`),
+or one file per target under `files:` (`linux-arm64`, `linux-x64`):
 
 ```yaml
-# platforms/ubuntu-22/workspace.yaml
+# toolchains/ubuntu-22/pedagog-pytest/3.yaml: the same file everywhere
+ingredients:
+  - output: pedagog-pytest-bundle.tar.gz
+    sha256: 4251d4e1…
+    github: { repo: pedagog-org/python-pytest, asset: "pedagog-pytest-*-bundle.tar.gz", tag: … }
+
+# platforms/ubuntu-22/workspace.yaml: one per target
 ingredients:
   - output: code-server.deb
-    sha256: 19831ffc…
-    github:
-      repo: pedagog-org/code-server
-      asset: "code-server_*_arm64.deb"
-      tag: v4.127.0-pedagog.1
+    files:
+      linux-arm64:
+        sha256: 19831ffc…
+        github: { repo: pedagog-org/code-server, asset: "code-server_*_arm64.deb", tag: v4.127.0-pedagog.1 }
+      linux-x64:
+        sha256: 92a1b4a3…
+        github: { repo: pedagog-org/code-server, asset: "code-server_*_amd64.deb", tag: v4.127.0-pedagog.1 }
 ```
+
+- **A build's target** is its machine's processor. `jobs` builds for its own (it's built
+  per processor), and its Kaniko pods carry a `kubernetes.io/arch` nodeSelector so they
+  run on nodes like it; `hammer plan` plans for the machine it runs on. A recipe with no
+  file for the target fails the upload, naming it ("platform/workspace: code-server.deb
+  has no file for linux-x64 (it has linux-arm64)"). `hammer upload`'s local check warns
+  about each target a recipe the assignment uses can't build on. Grading and session pods
+  aren't pinned yet: every cluster so far has one processor.
 
 - **In the cluster** they live in Garage once per content (`ingredients/sha256/<hex>`),
   shared by every recipe and assignment that pins the same file. `jobs` downloads what its
-  recipes pin (checking each sha256) at startup and every ten minutes, and a build that
+  recipes pin for its target (checking each sha256; other targets' files aren't kept) at
+  startup and every ten minutes, and a build that
   needs one not yet stored fetches it then; after that, builds never reach the internet
   for them. A file no recipe pins any more is deleted by the next pass, unless a build in
   flight declared it (each build records its ingredients). Missing ones are errors
   (GlitchTip), and builds needing them fail with "ingredient X isn't available yet".
 - **A build fetches only what it declares**: its `fetch-ingredients` initContainer
   (`jobs-init`) downloads each through a presigned URL, checks its sha256, and puts it
-  where `vend` looks (`/pedagog/ingredients/<type>/<id>/<file>`). `vend` itself comes in
-  the build's ConfigMap, beside the Containerfile.
-- **Locally**, `hammer vend` downloads them into `$HAMMER_RECIPES/ingredients/<type>/<id>/`
+  where `vend` looks (`/pedagog/ingredients/<type>/<id>/<file>`, or
+  `<type>/<id>/<target>/<file>` for one of a file per target). `vend` itself comes in the
+  build's ConfigMap, beside the Containerfile; a new `vend` rebuilds the OS base images
+  (their build hash covers it), since the os layer installs it.
+- **Locally**, `hammer vend` downloads every target's file into
+  `$HAMMER_RECIPES/ingredients/<type>/<id>/` (per-target ones in `<target>/` below it)
   for podman builds (`cargo xtask build`). The `ingredients/` directory is gitignored
   (except for `.keep`); only `lib/` and recipe YAMLs are tracked.
 
@@ -482,6 +504,8 @@ fi
 
 - `PEDAGOG_TYPE` — `os`, `platform`, or `toolchain`
 - `PEDAGOG_ID` — e.g. `ubuntu-22`, `workspace`, `gcc/12`
+- `PEDAGOG_TARGET` — e.g. `linux-x64`, only in a layer pinning a file per target: `vend`
+  looks in that target's folder first
 
 A layer whose recipe declares ingredients also renders their pins after those two
 (`ENV PEDAGOG_INGREDIENTS="pedagog-pytest-bundle.tar.gz=sha256:fef3…"`). A new pinned file changes the Containerfile, so the image's hash

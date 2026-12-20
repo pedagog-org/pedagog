@@ -10,7 +10,8 @@ use crate::recipe::os::PkgArg;
 use crate::recipe::platform::{PlatformKind, PlatformSpec, check_submission_dir};
 use crate::recipe::primitives::ingredient::pins;
 use crate::recipe::primitives::{
-    ArgHook, Command, OsId, ParamVal, PkgName, Step, ToolchainId, ToolchainRef,
+    ArgHook, Command, Ingredient, OsId, ParamVal, Pin, PkgName, Step, Target, ToolchainId,
+    ToolchainRef,
 };
 use crate::recipe::render::{
     AssignmentFiles, BuildPlan, ImageSpec, Layer, LayerSource, ResolvedStep, Runtime,
@@ -29,8 +30,13 @@ const STUDENT_USER: &str = "student";
 type Params = HashMap<String, ParamVal>;
 
 /// Resolve a reusable OS base image (no assignment context).
-pub fn resolve_base(os_id: &OsId, store: &RecipeStore) -> Result<ImageSpec, ResolveError> {
-    let os = os_artifact(os_id, store)?;
+/// For a build on `target` (which file each ingredient pins).
+pub fn resolve_base(
+    os_id: &OsId,
+    store: &RecipeStore,
+    target: Target,
+) -> Result<ImageSpec, ResolveError> {
+    let os = os_artifact(os_id, store, target)?;
     Ok(ImageSpec::Base {
         upstream: os.upstream.to_owned(),
         image: os.image.to_owned(),
@@ -39,14 +45,22 @@ pub fn resolve_base(os_id: &OsId, store: &RecipeStore) -> Result<ImageSpec, Reso
 }
 
 /// Resolve a full assignment image: every build phase plus runtime.
+/// For a build on `target` (which file each ingredient pins).
 pub fn resolve(
     assignment: &AssignmentYaml,
     store: &RecipeStore,
+    target: Target,
 ) -> Result<ImageSpec, ResolveError> {
     let env = &assignment.environment;
-    let os = os_artifact(&env.os, store)?;
-    let platform = platform_artifact(&env.platform, &os, store)?;
-    let toolchain = toolchain_layers(&env.toolchains, assignment.testing.as_ref(), &os, store)?;
+    let os = os_artifact(&env.os, store, target)?;
+    let platform = platform_artifact(&env.platform, &os, store, target)?;
+    let toolchain = toolchain_layers(
+        &env.toolchains,
+        assignment.testing.as_ref(),
+        &os,
+        store,
+        target,
+    )?;
     let assignment_layer = Layer {
         source: LayerSource::Assignment(assignment.id.clone()),
         steps: resolve_steps(&env.steps, os.pkg_install, &Params::new())?,
@@ -85,12 +99,17 @@ struct OsArtifact<'a> {
     cleanup: Layer,
 }
 
-fn os_artifact<'a>(os_id: &OsId, store: &'a RecipeStore) -> Result<OsArtifact<'a>, ResolveError> {
+fn os_artifact<'a>(
+    os_id: &OsId,
+    store: &'a RecipeStore,
+    target: Target,
+) -> Result<OsArtifact<'a>, ResolveError> {
     let os = store
         .os(os_id)
         .ok_or_else(|| ResolveError::OsNotFound(os_id.clone()))?;
     let pkg_install = &os.hooks.pkg.install;
     let empty = Params::new();
+    let ingredients = || target_pins(&os.ingredients, target, &LayerSource::Os(os.id.clone()));
     Ok(OsArtifact {
         id: &os.id,
         upstream: &os.upstream,
@@ -99,12 +118,12 @@ fn os_artifact<'a>(os_id: &OsId, store: &'a RecipeStore) -> Result<OsArtifact<'a
         init: Layer {
             source: LayerSource::Os(os.id.clone()),
             steps: resolve_steps(&os.hooks.build.init, pkg_install, &empty)?,
-            ingredients: pins(&os.ingredients),
+            ingredients: ingredients()?,
         },
         cleanup: Layer {
             source: LayerSource::OsCleanup(os.id.clone()),
             steps: resolve_steps(&os.hooks.build.cleanup, pkg_install, &empty)?,
-            ingredients: pins(&os.ingredients),
+            ingredients: ingredients()?,
         },
     })
 }
@@ -119,6 +138,7 @@ fn platform_artifact(
     spec: &PlatformSpec,
     os: &OsArtifact,
     store: &RecipeStore,
+    target: Target,
 ) -> Result<PlatformArtifact, ResolveError> {
     let platform =
         store
@@ -139,11 +159,12 @@ fn platform_artifact(
         .iter()
         .map(|p| parse_port(p))
         .collect::<Result<Vec<_>, _>>()?;
+    let source = LayerSource::Platform(spec.kind.clone());
     Ok(PlatformArtifact {
         layer: Layer {
-            source: LayerSource::Platform(spec.kind.clone()),
+            ingredients: target_pins(&platform.ingredients, target, &source)?,
+            source,
             steps: resolve_steps(&platform.hooks.build.steps, os.pkg_install, &params)?,
-            ingredients: pins(&platform.ingredients),
         },
         entrypoint,
         ports,
@@ -155,22 +176,39 @@ fn toolchain_layers(
     testing: Option<&Testing>,
     os: &OsArtifact,
     store: &RecipeStore,
+    target: Target,
 ) -> Result<Vec<Layer>, ResolveError> {
     let picked = pick_toolchains(selections, testing, os.id, store)?;
     check_versions(&picked)?;
     picked
         .into_iter()
         .map(|p| {
+            let source = LayerSource::Toolchain {
+                tc: p.tc,
+                origins: p.origins,
+            };
             Ok(Layer {
                 steps: resolve_steps(&p.recipe.steps, os.pkg_install, &p.recipe.params)?,
-                ingredients: pins(&p.recipe.ingredients),
-                source: LayerSource::Toolchain {
-                    tc: p.tc,
-                    origins: p.origins,
-                },
+                ingredients: target_pins(&p.recipe.ingredients, target, &source)?,
+                source,
             })
         })
         .collect()
+}
+
+/// A layer's pins for `target`; a recipe without its file says which.
+fn target_pins(
+    ingredients: &[Ingredient],
+    target: Target,
+    source: &LayerSource,
+) -> Result<Vec<Pin>, ResolveError> {
+    pins(ingredients, target).map_err(|missing| {
+        let (kind, id) = crate::recipe::render::containerfile::layer_env(source);
+        ResolveError::MissingTarget {
+            recipe: format!("{kind}/{id}"),
+            missing,
+        }
+    })
 }
 
 struct Picked<'a> {
@@ -501,7 +539,7 @@ mod tests {
                 "id: t\nname: T\nenvironment:\n  os: os-a\n  platform:\n    kind: workspace{params}\n"
             );
             let a: AssignmentYaml = serde_yaml::from_str(&yaml).unwrap();
-            resolve(&a, &store).map(|_| ())
+            resolve(&a, &store, Target::LinuxArm64).map(|_| ())
         };
         assert!(resolve_with("").is_ok(), "default `.`");
         assert!(resolve_with("src").is_ok());
@@ -561,7 +599,7 @@ mod tests {
             "id: t\nname: T\nenvironment:\n  os: {os}\n  platform:\n    kind: workspace\n  toolchains: {toolchains}\n"
         );
         let a: AssignmentYaml = serde_yaml::from_str(&yaml).unwrap();
-        match resolve(&a, store)? {
+        match resolve(&a, store, Target::LinuxArm64)? {
             ImageSpec::Full { plan, .. } => Ok(plan.toolchain),
             ImageSpec::Base { .. } => panic!("expected Full"),
         }
@@ -765,12 +803,37 @@ mod tests {
         crate::recipe::store::fixture_store(&files).unwrap()
     }
 
+    #[test]
+    fn a_platform_without_the_builds_target_says_which() {
+        let platform = format!(
+            "{FIX_PLATFORM}ingredients:\n  - output: cs.deb\n    files:\n      linux-arm64:\n        sha256: {}\n        url: https://example.com/cs.deb\n",
+            "ab".repeat(32)
+        );
+        let store = crate::recipe::store::fixture_store(&[
+            ("os/a.yaml", FIX_OS),
+            ("platforms/workspace.yaml", platform.as_str()),
+        ])
+        .unwrap();
+        let a: AssignmentYaml = serde_yaml::from_str(
+            "id: t\nname: T\nenvironment:\n  os: os-a\n  platform:\n    kind: workspace\n",
+        )
+        .unwrap();
+        assert!(resolve(&a, &store, Target::LinuxArm64).is_ok());
+        let Err(err) = resolve(&a, &store, Target::LinuxX64) else {
+            panic!("resolved without a file for linux-x64")
+        };
+        assert_eq!(
+            err.to_string(),
+            "platform/workspace: cs.deb has no file for linux-x64 (it has linux-arm64)"
+        );
+    }
+
     fn resolve_with_testing(toolchains: &str, framework: &str) -> Result<Vec<Layer>, ResolveError> {
         let yaml = format!(
             "id: t\nname: T\nenvironment:\n  os: os-a\n  platform:\n    kind: workspace\n  toolchains: {toolchains}\ntesting:\n  framework: {framework}\n"
         );
         let a: AssignmentYaml = serde_yaml::from_str(&yaml).unwrap();
-        match resolve(&a, &framework_store())? {
+        match resolve(&a, &framework_store(), Target::LinuxArm64)? {
             ImageSpec::Full { plan, .. } => Ok(plan.toolchain),
             ImageSpec::Base { .. } => panic!("expected Full"),
         }
@@ -864,6 +927,7 @@ mod tests {
         let spec = resolve(
             &assignment("  network:\n    mode: deny\n    allow:\n      - cidr: 10.0.0.0/8\n"),
             &store,
+            Target::LinuxArm64,
         )
         .unwrap();
         match spec {
@@ -884,8 +948,14 @@ mod tests {
             if path.extension().is_some_and(|e| e == "yaml") {
                 let os: crate::recipe::os::OsDef =
                     serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-                resolve_base(&os.id, &store)
-                    .unwrap_or_else(|e| panic!("os {:?} failed to resolve: {e}", os.id.as_str()));
+                for target in Target::ALL {
+                    resolve_base(&os.id, &store, target).unwrap_or_else(|e| {
+                        panic!(
+                            "os {:?} failed to resolve for {target}: {e}",
+                            os.id.as_str()
+                        )
+                    });
+                }
             }
         }
 
@@ -916,8 +986,11 @@ mod tests {
                 };
                 let problems = files.problems(&a);
                 assert!(problems.is_empty(), "{}: {problems:?}", file.display());
-                resolve(&a, &store)
-                    .unwrap_or_else(|e| panic!("{} failed to resolve: {e}", file.display()));
+                for target in Target::ALL {
+                    resolve(&a, &store, target).unwrap_or_else(|e| {
+                        panic!("{} failed to resolve for {target}: {e}", file.display())
+                    });
+                }
             }
         }
     }
