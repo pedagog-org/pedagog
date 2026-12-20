@@ -4,13 +4,13 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 
-# The contract between Pedagog and registry programs (Open VSX, PyPI, …).
-# Registry programs in `recipes` depend on it, so it stays small.
+# The contract between Pedagog and registry interfaces (Open VSX, PyPI, …).
+# Each interface has its own repo and depends on it, so it stays small.
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
 
-# A registry program for the tests (tests/fake.rs).
+# A registry interface for the tests (tests/fake.rs).
 [[bin]]
 name = "fake-registry"
 path = "src/bin/fake-registry.rs"

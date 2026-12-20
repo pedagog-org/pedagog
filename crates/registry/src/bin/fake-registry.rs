@@ -1,4 +1,4 @@
-//! A registry program for the tests. `FAKE_REGISTRY` makes it misbehave:
+//! A registry interface for the tests. `FAKE_REGISTRY` makes it misbehave:
 //! `crash`, `garbage` or `contract-2`.
 
 use std::collections::BTreeMap;

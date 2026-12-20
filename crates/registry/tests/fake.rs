@@ -1,5 +1,5 @@
 //! Every operation through `serve` and the process runner, against the fake
-//! registry program (src/bin/fake-registry.rs).
+//! registry interface (src/bin/fake-registry.rs).
 
 use std::path::PathBuf;
 
@@ -169,7 +169,7 @@ fn a_crash_is_a_clear_error() {
     assert!(
         error
             .to_string()
-            .starts_with("the registry program crashed (")
+            .starts_with("the registry interface crashed (")
     );
 }
 
