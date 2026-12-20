@@ -29,7 +29,7 @@ The one submission of a student's that counts for an assignment: chosen by the a
 _Avoid_: Active submission, chosen submission
 
 **Activation**:
-Staff making one of a student's submissions the counting submission even though it isn't their latest. It lasts until a newer submission arrives or staff go back to the latest.
+Staff making one of a student's submissions the counting submission even though the counting rules wouldn't pick it. It lasts until a newer submission arrives or staff go back to what the rules pick.
 _Avoid_: Pinning, selecting, choosing a submission
 
 **Counted time**:

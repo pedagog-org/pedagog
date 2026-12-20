@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id FROM submissions WHERE assignment_id = $1 AND user_id = $2\n                  ORDER BY counted_at DESC, id DESC LIMIT 1",
+  "query": "UPDATE assignments SET policy_overrides = $2::text::jsonb\n              WHERE id = (SELECT assignment_id FROM assignment_builds WHERE id = $1)\n             RETURNING id",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "submissions",
+            "table": "assignments",
             "name": "id"
           }
         }
@@ -18,12 +18,12 @@
     "parameters": {
       "Left": [
         "Int8",
-        "Int8"
+        "Text"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "36e05d8eb46a8a49e34fe8424442f1691cc229fe1ad80baa2fd07dfb83952e3f"
+  "hash": "cc436ed3aa2de8988eb4223a564be92eb656aa38214490c54c78beafd74179b3"
 }

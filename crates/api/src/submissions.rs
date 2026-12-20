@@ -67,6 +67,11 @@ pub struct SubmitQuery {
     at: Option<String>,
     /// With `for`: rules to skip (`required`, `size`; comma-separated).
     skip: Option<String>,
+    /// With `for`: `false` sends one that doesn't use one of their attempts.
+    attempt: Option<bool>,
+    /// With `for`: send one that uses an attempt though they have none left.
+    #[serde(default)]
+    over_limit: bool,
 }
 
 /// Who a submission is for and how it counts, as jobs records it.
@@ -76,6 +81,34 @@ struct Plan {
     staff: bool,
     /// RFC 3339; `None` counts it now.
     at: Option<String>,
+}
+
+/// Staff sending one that counts toward `owner`'s attempts when they have
+/// none left: refused, saying how to go over or not count it.
+async fn over_their_limit(state: &AppState, a: &Assignment, owner: &User) -> Result<(), ApiError> {
+    let used = db::attempts_used(&state.pool, a.id, owner.id)
+        .await
+        .map_err(|e| internal("reading their attempts", e))?;
+    let attempts = crate::policy::policy_of(state, a)
+        .await?
+        .attempts_for(owner.id, used);
+    match attempts.filter(|n| n.left() == 0) {
+        Some(n) => Err(refused(
+            StatusCode::CONFLICT,
+            over_limit_message(&owner.email, &a.name, n),
+        )),
+        None => Ok(()),
+    }
+}
+
+fn over_limit_message(email: &str, name: &str, n: pedagog_core::api::Attempts) -> String {
+    format!(
+        "{email} has no attempts left at {name}: this would be attempt {} of their {}. \
+         Send it over their limit (over_limit=true), or as not one of their attempts \
+         (attempt=false)",
+        n.used + 1,
+        n.limit
+    )
 }
 
 async fn plan(
@@ -96,6 +129,18 @@ async fn plan(
             return Err(refused(
                 StatusCode::BAD_REQUEST,
                 "a submission time goes with submitting for a student",
+            ));
+        }
+        if q.attempt.is_some() {
+            return Err(refused(
+                StatusCode::BAD_REQUEST,
+                "whether it uses an attempt goes with submitting for a student",
+            ));
+        }
+        if q.over_limit {
+            return Err(refused(
+                StatusCode::BAD_REQUEST,
+                "going over a student's attempts goes with submitting for a student",
             ));
         }
         if !is_staff(access)
@@ -165,6 +210,9 @@ async fn plan(
             Some(t.to_owned())
         }
     };
+    if q.attempt != Some(false) && !q.over_limit {
+        over_their_limit(state, a, &owner).await?;
+    }
     Ok(Plan {
         owner,
         by: Some(current.user.id),
@@ -207,6 +255,9 @@ pub async fn submit(
         if let Some(skip) = q.skip.as_deref().filter(|s| !s.trim().is_empty()) {
             params.push(format!("skip={}", encode(skip)));
         }
+        if q.attempt == Some(false) {
+            params.push("attempt=false".to_owned());
+        }
     }
     let url = format!(
         "{}/internal/courses/{}/assignments/{}/submissions?{}",
@@ -241,7 +292,16 @@ pub async fn submit(
         .as_deref()
         .and_then(parse_time)
         .unwrap_or_else(OffsetDateTime::now_utc);
-    let dates = dates_of(&state, &a, Some(plan.owner.id)).await?;
+    let p = crate::policy::policy_of(&state, &a).await?;
+    let dates = p.dates_for(Some(plan.owner.id));
+    let attempts = if plan.staff {
+        None
+    } else {
+        let used = db::attempts_used(&state.pool, a.id, plan.owner.id)
+            .await
+            .map_err(|e| internal("reading their attempts", e))?;
+        p.attempts_for(plan.owner.id, used)
+    };
     let out = SubmitReply {
         submitted,
         for_: plan.owner.email.clone(),
@@ -254,6 +314,7 @@ pub async fn submit(
             dates.late_by(counted).map(spoken)
         },
         due: dates.due.map(String::from),
+        attempts,
     };
     tracing::info!(
         by = current.user.id, %course, assignment = %slug, owner = plan.owner.id,
@@ -294,9 +355,11 @@ pub async fn list(
     };
     let p = crate::policy::policy_of(&state, &a).await?;
     let dates = p.dates();
+    let hide = !staff && !p.which_counts_shown(Some(owner.id));
     let counting = db::counting_for(&state.pool, a.id, owner.id)
         .await
-        .map_err(|e| internal("reading what counts", e))?;
+        .map_err(|e| internal("reading what counts", e))?
+        .filter(|c| !hide || c.activated_by.is_some());
     let subs = db::submissions_for_user(&state.pool, a.id, owner.id)
         .await
         .map_err(|e| internal("reading the submissions", e))?;
@@ -636,6 +699,78 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../store/migrations")]
+    async fn staff_going_over_a_students_attempts_say_so(pool: PgPool) -> sqlx::Result<()> {
+        let (a, b) = course(&pool, CLOSED).await?;
+        sqlx::query("UPDATE assignments SET policy_overrides = $2::jsonb WHERE id = $1")
+            .bind(a)
+            .bind(r#"{"attempts": 1}"#)
+            .execute(&pool)
+            .await?;
+        let alice = accounts::user_by_email(&pool, "alice@ufl.edu")
+            .await?
+            .unwrap();
+        let (url, outbox, jobs) = serve_full(pool.clone()).await;
+        let ta = login(&url, &outbox, "ta@ufl.edu").await;
+        assert_eq!(
+            send(&url, &ta, "?for=alice@ufl.edu").await.status(),
+            201,
+            "an attempt left"
+        );
+        record_submission(
+            &pool,
+            &NewSubmission {
+                assignment_id: a,
+                user_id: alice.id,
+                submitted_by: None,
+                staff: false,
+                counted_at: None,
+                build_id: b,
+                source: pedagog_store::SubmissionSource::Upload,
+                tree_hash: "t",
+                object_key: "k",
+                size_bytes: 1,
+                receipt: "{}",
+                activate: false,
+                attempt: true,
+            },
+        )
+        .await?
+        .expect("taken");
+        let seen = jobs.lock().unwrap().len();
+
+        let r = send(&url, &ta, "?for=alice@ufl.edu").await;
+        assert_eq!(r.status(), 409);
+        let error = json(r).await["error"].as_str().unwrap().to_owned();
+        assert!(
+            error.contains("this would be attempt 2 of their 1")
+                && error.contains("over_limit=true")
+                && error.contains("attempt=false"),
+            "{error}"
+        );
+        assert_eq!(jobs.lock().unwrap().len(), seen, "nothing sent to jobs");
+
+        assert_eq!(
+            send(&url, &ta, "?for=alice@ufl.edu&over_limit=true")
+                .await
+                .status(),
+            201
+        );
+        assert_eq!(
+            send(&url, &ta, "?for=alice@ufl.edu&attempt=false")
+                .await
+                .status(),
+            201,
+            "not one of their attempts: unaffected"
+        );
+        let alice_token = login(&url, &outbox, "alice@ufl.edu").await;
+        assert_eq!(
+            send(&url, &alice_token, "?over_limit=true").await.status(),
+            400
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
     async fn staff_submit_on_behalf_at_a_chosen_time(pool: PgPool) -> sqlx::Result<()> {
         let (a, b) = course(&pool, CLOSED).await?;
         let alice = accounts::user_by_email(&pool, "alice@ufl.edu")
@@ -665,9 +800,11 @@ mod tests {
                 size_bytes: 1,
                 receipt: "{}",
                 activate: false,
+                attempt: true,
             },
         )
-        .await?;
+        .await?
+        .expect("taken");
         let r = json(send(&url, &ta, "?for=alice@ufl.edu&at=last").await).await;
         assert_eq!(
             (
@@ -709,10 +846,21 @@ mod tests {
             "{}",
             last(&jobs)
         );
+        send(&url, &ta, "?for=alice@ufl.edu&attempt=false").await;
+        assert!(
+            last(&jobs).ends_with("&activate=true&attempt=false"),
+            "{}",
+            last(&jobs)
+        );
         let alice_token = login(&url, &outbox, "alice@ufl.edu").await;
         assert_eq!(
             send(&url, &alice_token, "?for=bob@ufl.edu").await.status(),
             403
+        );
+        assert_eq!(
+            send(&url, &alice_token, "?attempt=false").await.status(),
+            400,
+            "only staff sending for a student say it"
         );
         assert_eq!(
             send(&url, &alice_token, "?skip=required").await.status(),
@@ -746,9 +894,11 @@ mod tests {
                 size_bytes: 1,
                 receipt: r#"{"files": ["a.py"]}"#,
                 activate: false,
+                attempt: true,
             },
         )
-        .await?;
+        .await?
+        .expect("taken");
         let (url, outbox, _) = serve_full(pool.clone()).await;
         let alice_token = login(&url, &outbox, "alice@ufl.edu").await;
         let mine = json(

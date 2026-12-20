@@ -503,9 +503,11 @@ mod tests {
                     size_bytes: 1,
                     receipt: "{}",
                     activate: false,
+                    attempt: true,
                 },
             )
-            .await?;
+            .await?
+            .expect("taken");
             ids.push(acc.submission_id);
         }
         let (alice, prof) = tokio::join!(

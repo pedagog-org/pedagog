@@ -178,6 +178,7 @@ mod tests {
             status: String::new(),
             accepting: true,
             mine,
+            attempts: None,
         }
     }
 

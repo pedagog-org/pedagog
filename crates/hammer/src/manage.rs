@@ -763,6 +763,9 @@ pub fn activated(id: i64, clear: bool, reply: &serde_json::Value, tell: &str) ->
     let owner = reply["for"].as_str().unwrap_or("the student");
     if clear {
         return vec![match reply["cleared"].as_bool() {
+            Some(true) if reply["highest"] == true => {
+                format!("{owner}'s highest-scoring submission counts again")
+            }
             Some(true) => format!("{owner}'s latest submission counts again"),
             _ => format!("nothing was activated for {owner}"),
         }];
@@ -824,7 +827,7 @@ pub fn history(v: &serde_json::Value) -> Vec<String> {
                     Some(via) => format!("{sub} counts (activated by {who}, {via})"),
                     None => format!("{who} made {sub} count"),
                 },
-                Some("deactivated") => format!("{who} went back to the latest"),
+                Some("deactivated") => format!("{who} cleared the activation"),
                 Some("activation_ended") => {
                     format!("{sub} arrived, so #{} stopped counting", d["ended"])
                 }
@@ -1662,6 +1665,22 @@ mod tests {
                 "#4790 now counts for linh@ufl.edu (until they submit again)",
                 "its results were outdated, so it's being regraded on the current build (students won't be told)"
             ]
+        );
+        let cleared = |highest| {
+            activated(
+                4790,
+                true,
+                &json!({"for": "linh@ufl.edu", "cleared": true, "highest": highest}),
+                "never",
+            )
+        };
+        assert_eq!(
+            cleared(false),
+            ["linh@ufl.edu's latest submission counts again"]
+        );
+        assert_eq!(
+            cleared(true),
+            ["linh@ufl.edu's highest-scoring submission counts again"]
         );
         let h = json!([
             {"at": "2026-10-22T15:10:00Z", "actor": null, "kind": "activation_ended", "submission": 9, "details": {"ended": 7}},
