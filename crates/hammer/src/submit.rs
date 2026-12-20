@@ -15,7 +15,7 @@ const SKIPPED_DIRS: [&str; 3] = [".git", ".hg", ".svn"];
 const SUBMIT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// jobs' reply to an accepted submission: ids and the receipt.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Submitted {
     pub submission_id: i64,
     pub run_id: i64,
@@ -37,6 +37,9 @@ pub struct Submitted {
     pub staff: bool,
     pub late: Option<String>,
     pub due: Option<String>,
+    /// The owner's attempts left after this one, when they're limited.
+    #[serde(default)]
+    pub attempts: Option<pedagog_core::api::Attempts>,
 }
 
 /// The files to send, by the name jobs sees: paths relative to a directory
@@ -288,6 +291,12 @@ pub fn describe(s: &Submitted) -> Vec<String> {
             .unwrap_or_default();
         lines.push(format!("late by {late}{due}"));
     }
+    if let Some(a) = s.attempts {
+        lines.push(match a.left() {
+            0 => "no attempts left".to_owned(),
+            _ => a.said(),
+        });
+    }
     if let Some(archive) = &s.unpacked {
         lines.push(format!("unpacked {archive}"));
     }
@@ -404,6 +413,7 @@ mod tests {
             staff: false,
             late: Some("2 hours 14 minutes".into()),
             due: Some("2026-09-08T23:59:00-04:00".into()),
+            attempts: Some(pedagog_core::api::Attempts { used: 2, limit: 3 }),
         };
         let text = describe(&s).join("\n");
         assert!(
@@ -421,5 +431,22 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("dropped 1 OS file(s)"), "{text}");
+        assert!(text.contains("1 of 3 attempts left"), "{text}");
+
+        let left = |attempts| {
+            describe(&Submitted {
+                attempts,
+                ..s.clone()
+            })
+            .into_iter()
+            .filter(|l| l.contains("attempts left"))
+            .collect::<Vec<_>>()
+        };
+        use pedagog_core::api::Attempts;
+        assert_eq!(
+            left(Some(Attempts { used: 3, limit: 3 })),
+            ["no attempts left"]
+        );
+        assert!(left(None).is_empty(), "unlimited: nothing");
     }
 }
