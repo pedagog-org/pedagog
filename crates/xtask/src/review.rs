@@ -1,15 +1,16 @@
 //! `cargo xtask review <PR>`: the kind cluster on a pull request's build, with
 //! review accounts and a course, and where to find them.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use pedagog_e2e::{API_PORT, Forward, MAILPIT_PORT, Persona, Result, answers, kubectl, ok, root};
 
 use crate::{
-    Task, build_hammer, build_image, keep_build_cache, kind, kind_deploy, load_image, restart, run,
-    shown, wait_os_builds,
+    Task, build_hammer, build_image, engine, keep_build_cache, kind, kind_deploy, load_image,
+    restart, run, shown, wait_os_builds,
 };
 
 const COURSE: &str = "review";
@@ -167,20 +168,62 @@ pub(crate) fn review(pr: u32, fresh: bool, assignment: Option<&str>) -> Result<(
             "there's no kind cluster: `cargo xtask review {pr} --fresh`"
         ));
     }
-    let (api, jobs) = (fresh || routes.api, fresh || routes.jobs);
-    if jobs {
+    let listing = ok(Command::new("git")
+        .args(["ls-tree", "-r", "HEAD"])
+        .current_dir(&dir))?;
+    let node = node_images()?;
+    let api_key = key(&dir, &inputs(&listing, &API_INPUTS))?;
+    let api = act(
+        &dev(&node, API.repo),
+        &api_key,
+        tagged(&node, API.repo, &api_key),
+        routes.api,
+    );
+    let jobs_key = key(&dir, &inputs(&listing, &JOBS_INPUTS))?;
+    // jobs-init comes from the same build: what one needs, both get.
+    let jobs = [&JOBS, &JOBS_INIT]
+        .map(|i| {
+            act(
+                &dev(&node, i.repo),
+                &jobs_key,
+                tagged(&node, i.repo, &jobs_key),
+                routes.jobs,
+            )
+        })
+        .into_iter()
+        .max()
+        .unwrap_or(Act::Build);
+    if jobs == Act::Build {
         submodule(&dir)?;
     }
-    steps.time("images", || images(&dir, api, jobs))?;
+    steps.time("images", || {
+        images(&dir, api == Act::Build, jobs == Act::Build)?;
+        for (images, act, key) in [
+            (&[&API][..], api, &api_key),
+            (&[&JOBS, &JOBS_INIT][..], jobs, &jobs_key),
+        ] {
+            for i in images {
+                match act {
+                    Act::Keep => {}
+                    Act::Retag if tagged(&node, i.repo, key) => {
+                        ctr(&["tag", "--force", &review_tag(i.repo, key), &i.dev()])?
+                    }
+                    Act::Retag => {}
+                    Act::Build => mark(&node, i, key)?,
+                }
+            }
+        }
+        Ok(())
+    })?;
     if fresh || routes.deploy {
         steps.time("kind-deploy", || kind_deploy(&dir))?;
     }
     let reset = !fresh && steps.time("database", || database(&dir, routes.new_migration))?;
     // A new cluster's pods start on the images just loaded.
-    if !fresh && (jobs || reset) {
+    if !fresh && (jobs != Act::Keep || reset) {
         steps.time("restart jobs", || restart("pedagog-builds", "pedagog-jobs"))?;
     }
-    if !fresh && (api || reset) {
+    if !fresh && (api != Act::Keep || reset) {
         steps.time("restart api", || restart("pedagog-system", "pedagog-api"))?;
     }
     let hammer = if routes.hammer {
@@ -190,8 +233,8 @@ pub(crate) fn review(pr: u32, fresh: bool, assignment: Option<&str>) -> Result<(
     };
     let uploaded = steps.time("accounts", || accounts(fresh || reset, assignment))?;
     let mut cluster = vec![
-        format!("api: {}", if api { "built from the PR" } else { "kept" }),
-        format!("jobs: {}", if jobs { "built from the PR" } else { "kept" }),
+        format!("api {}", said(api, &dev(&node, API.repo))),
+        format!("jobs {}", said(jobs, &dev(&node, JOBS.repo))),
     ];
     if reset {
         cluster.push("database: reset (the OS images rebuild in the background)".into());
@@ -213,6 +256,177 @@ pub(crate) fn review(pr: u32, fresh: bool, assignment: Option<&str>) -> Result<(
         })
     );
     steps.done(started.elapsed());
+    Ok(())
+}
+
+/// What an image's build reads besides the workspace's manifests and
+/// [`BUILD_INPUTS`]: whole crates, and other paths.
+struct Inputs {
+    crates: &'static [&'static str],
+    paths: &'static [&'static str],
+}
+
+const API_INPUTS: Inputs = Inputs {
+    crates: &["api", "core", "store", "telemetry", "web"],
+    paths: &[],
+};
+const JOBS_INPUTS: Inputs = Inputs {
+    crates: &["jobs", "core", "store", "k8s", "telemetry"],
+    paths: &["recipes"],
+};
+
+/// The lines of `git ls-tree -r HEAD` (mode, type, object, path) that an
+/// image's build reads.
+fn inputs(listing: &str, i: &Inputs) -> String {
+    listing
+        .lines()
+        .filter(|l| {
+            let Some((_, path)) = l.split_once('\t') else {
+                return false;
+            };
+            let manifest = path.starts_with("crates/")
+                && path.ends_with("/Cargo.toml")
+                && path.matches('/').count() == 2;
+            manifest
+                || BUILD_INPUTS
+                    .iter()
+                    .chain(i.paths)
+                    .any(|p| path == *p || path.starts_with(&format!("{p}/")))
+                || i.crates
+                    .iter()
+                    .any(|c| path.starts_with(&format!("crates/{c}/")))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A short key for an image's inputs: git's hash of their listing.
+fn key(dir: &Path, inputs: &str) -> Result<String> {
+    let mut child = Command::new("git")
+        .args(["hash-object", "--stdin"])
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    child
+        .stdin
+        .take()
+        .ok_or("no stdin")?
+        .write_all(inputs.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let hash = String::from_utf8_lossy(&out.stdout);
+    Ok(hash.trim().chars().take(12).collect())
+}
+
+const NODE: &str = "pedagog-control-plane";
+
+/// The kind node's images, as (tag, image id).
+fn node_images() -> Result<Vec<(String, String)>> {
+    parse_node_images(&ok(
+        Command::new(engine()).args(["exec", NODE, "crictl", "images", "-o", "json"])
+    )?)
+}
+
+fn parse_node_images(json: &str) -> Result<Vec<(String, String)>> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("crictl: {e}"))?;
+    Ok(v["images"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|i| {
+            let id = i["id"].as_str().unwrap_or_default().to_owned();
+            i["repoTags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(move |t| Some((t.as_str()?.to_owned(), id.clone())))
+        })
+        .collect())
+}
+
+/// `ctr images ARGS` on the node.
+fn ctr(args: &[&str]) -> Result<()> {
+    ok(Command::new(engine())
+        .args(["exec", NODE, "ctr", "-n", "k8s.io", "images"])
+        .args(args))
+    .map(drop)
+}
+
+fn review_tag(repo: &str, key: &str) -> String {
+    format!("{repo}:review-{key}")
+}
+
+/// What the node's `<repo>:dev` is, as far as reviews know.
+#[derive(Debug, PartialEq, Eq)]
+enum Dev {
+    Missing,
+    /// Not loaded by a review (`kind-load`, say).
+    Untracked,
+    /// Loaded by a review: the key of its inputs.
+    Built(String),
+}
+
+fn dev(node: &[(String, String)], repo: &str) -> Dev {
+    let dev = format!("{repo}:dev");
+    let Some((_, id)) = node.iter().find(|(t, _)| *t == dev) else {
+        return Dev::Missing;
+    };
+    let prefix = format!("{repo}:review-");
+    node.iter()
+        .find_map(|(t, i)| (i == id).then(|| t.strip_prefix(&prefix)).flatten())
+        .map_or(Dev::Untracked, |k| Dev::Built(k.to_owned()))
+}
+
+/// Whether the node has an image tagged with `key`.
+fn tagged(node: &[(String, String)], repo: &str, key: &str) -> bool {
+    let tag = review_tag(repo, key);
+    node.iter().any(|(t, _)| *t == tag)
+}
+
+/// What a review does about an image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Act {
+    Keep,
+    /// The node has it from an earlier review: point `:dev` back at it.
+    Retag,
+    Build,
+}
+
+/// `want` is the key of the image's inputs at the PR's head; `changed`, whether
+/// the PR touches them, decides for an image no review loaded.
+fn act(dev: &Dev, want: &str, tagged: bool, changed: bool) -> Act {
+    match dev {
+        Dev::Built(k) if k == want => Act::Keep,
+        _ if tagged => Act::Retag,
+        Dev::Untracked if !changed => Act::Keep,
+        _ => Act::Build,
+    }
+}
+
+fn said(act: Act, dev: &Dev) -> &'static str {
+    match (act, dev) {
+        (Act::Build, _) => "built from the PR",
+        (Act::Retag, _) => "from an earlier build of the same files",
+        (Act::Keep, Dev::Built(_)) => "kept (already the PR's)",
+        (Act::Keep, _) => "kept (the PR doesn't change it)",
+    }
+}
+
+/// Tag a just-loaded image with its inputs' key, dropping other reviews' tags
+/// for it (the node keeps one review build per image).
+fn mark(node: &[(String, String)], image: &Image, key: &str) -> Result<()> {
+    let tag = review_tag(image.repo, key);
+    ctr(&["tag", "--force", &image.dev(), &tag])?;
+    let prefix = format!("{}:review-", image.repo);
+    for (old, _) in node
+        .iter()
+        .filter(|(t, _)| t.starts_with(&prefix) && *t != tag)
+    {
+        // Gone already is fine.
+        let _ = ctr(&["rm", old]);
+    }
     Ok(())
 }
 
@@ -297,26 +511,33 @@ fn submodule(dir: &Path) -> Result<()> {
 struct Image {
     containerfile: &'static str,
     target: Option<&'static str>,
-    tag: &'static str,
+    /// Deployed as `<repo>:dev`.
+    repo: &'static str,
     archive: &'static str,
+}
+
+impl Image {
+    fn dev(&self) -> String {
+        format!("{}:dev", self.repo)
+    }
 }
 
 const API: Image = Image {
     containerfile: "crates/api/Containerfile",
     target: None,
-    tag: "localhost/pedagog/api:dev",
+    repo: "localhost/pedagog/api",
     archive: "api-image.tar",
 };
 const JOBS: Image = Image {
     containerfile: "crates/jobs/Containerfile",
     target: None,
-    tag: "localhost/pedagog/jobs:dev",
+    repo: "localhost/pedagog/jobs",
     archive: "jobs-image.tar",
 };
 const JOBS_INIT: Image = Image {
     containerfile: "crates/jobs/Containerfile",
     target: Some("init"),
-    tag: "localhost/pedagog/jobs-init:dev",
+    repo: "localhost/pedagog/jobs-init",
     archive: "jobs-init-image.tar",
 };
 
@@ -358,7 +579,7 @@ fn images(dir: &Path, api: bool, jobs: bool) -> Result<()> {
         load.push(&API);
     }
     for image in load {
-        load_image(image.tag, image.archive)?;
+        load_image(&image.dev(), image.archive)?;
     }
     Ok(())
 }
@@ -367,7 +588,7 @@ fn images(dir: &Path, api: bool, jobs: bool) -> Result<()> {
 fn build_logged(dir: &Path, image: &Image, log: &Path) -> Result<()> {
     let file = std::fs::File::create(log).map_err(|e| e.to_string())?;
     let err = file.try_clone().map_err(|e| e.to_string())?;
-    let status = build_image(dir, image.containerfile, image.target, image.tag)
+    let status = build_image(dir, image.containerfile, image.target, &image.dev())
         .stdout(file)
         .stderr(err)
         .status()
@@ -380,7 +601,7 @@ fn build_logged(dir: &Path, image: &Image, log: &Path) -> Result<()> {
     let tail: Vec<&str> = tail.into_iter().rev().collect();
     Err(format!(
         "building {} failed ({status}); the end of {}:\n{}",
-        image.tag,
+        image.dev(),
         log.display(),
         tail.join("\n")
     ))
@@ -685,6 +906,61 @@ mod tests {
         .unwrap();
         let r = routes(&pr.changes);
         assert!(r.api && r.jobs, "a truncated list rebuilds both");
+    }
+
+    #[test]
+    fn image_inputs_are_their_crates_and_the_workspace_files() {
+        let listing = [
+            "100644 blob a1\tCargo.lock",
+            "100644 blob a2\tcrates/api/src/main.rs",
+            "100644 blob a3\tcrates/jobs/src/main.rs",
+            "100644 blob a4\tcrates/jobs/Cargo.toml",
+            "100644 blob a5\tcrates/hammer/src/main.rs",
+            "100644 blob a6\tdocs/ARCHITECTURE.md",
+            "160000 commit a7\trecipes",
+            "100644 blob a8\t.sqlx/query-1.json",
+            "100644 blob a9\tcrates/web/src/lib.rs",
+            "100644 blob b1\tcrates/jobs/tests/fixtures/Cargo.toml",
+        ]
+        .join("\n");
+        let objects = |i: &Inputs| -> Vec<String> {
+            inputs(&listing, i)
+                .lines()
+                .map(|l| l.split_whitespace().nth(2).unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(objects(&API_INPUTS), ["a1", "a2", "a4", "a8", "a9"]);
+        assert_eq!(objects(&JOBS_INPUTS), ["a1", "a3", "a4", "a7", "a8", "b1"]);
+    }
+
+    #[test]
+    fn the_node_says_which_build_dev_is() {
+        let node = parse_node_images(
+            r#"{"images":[
+                {"id":"sha256:1","repoTags":["localhost/pedagog/api:dev","localhost/pedagog/api:review-k1"]},
+                {"id":"sha256:2","repoTags":["localhost/pedagog/api:review-k0"]},
+                {"id":"sha256:3","repoTags":["localhost/pedagog/jobs:dev"]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(dev(&node, "localhost/pedagog/api"), Dev::Built("k1".into()));
+        assert_eq!(dev(&node, "localhost/pedagog/jobs"), Dev::Untracked);
+        assert_eq!(dev(&node, "localhost/pedagog/jobs-init"), Dev::Missing);
+        assert!(tagged(&node, "localhost/pedagog/api", "k0"));
+        assert!(!tagged(&node, "localhost/pedagog/api", "k2"));
+    }
+
+    #[test]
+    fn images_build_only_when_the_node_lacks_them() {
+        let built = |k: &str| Dev::Built(k.into());
+        assert_eq!(act(&built("k1"), "k1", true, true), Act::Keep);
+        assert_eq!(act(&built("k0"), "k1", true, false), Act::Retag);
+        // Another review's build: this PR's own files need building.
+        assert_eq!(act(&built("k0"), "k1", false, false), Act::Build);
+        // kind-load's build: trusted to match the PR's base.
+        assert_eq!(act(&Dev::Untracked, "k1", false, false), Act::Keep);
+        assert_eq!(act(&Dev::Untracked, "k1", false, true), Act::Build);
+        assert_eq!(act(&Dev::Missing, "k1", false, false), Act::Build);
+        assert_eq!(act(&Dev::Missing, "k1", true, false), Act::Retag);
     }
 
     #[test]
