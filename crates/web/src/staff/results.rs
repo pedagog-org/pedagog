@@ -875,6 +875,61 @@ mod browser {
             .unwrap();
     }
 
+    /// With one student, the selected row is the list's last: its background
+    /// stays inside the rounded corners, and its own bottom border tucks under
+    /// the list's instead of doubling it.
+    #[wasm_bindgen_test]
+    async fn the_last_row_stays_inside_the_lists_corners() {
+        let document = web_sys::window()
+            .and_then(|w| w.document())
+            .expect("a document");
+        let frame = document.create_element("iframe").expect("an iframe");
+        frame
+            .set_attribute("style", "width: 600px; height: 300px; border: 0")
+            .expect("a style");
+        frame
+            .set_attribute(
+                "srcdoc",
+                &format!(
+                    "<style>body {{ margin: 0 }} {}</style><div class=\"tri-list\"><section class=\"grp\"><div class=\"ghead\">Graded</div><button class=\"titem on\">one</button></section></div>",
+                    include_str!("../../style/pedagog.css")
+                ),
+            )
+            .expect("the page");
+        document
+            .body()
+            .expect("a body")
+            .append_child(&frame)
+            .expect("appended");
+        settle(300).await;
+        let inner: web_sys::Document = js_sys::Reflect::get(&frame, &"contentDocument".into())
+            .expect("its document")
+            .unchecked_into();
+        let find = |sel: &str| inner.query_selector(sel).ok().flatten().expect("rendered");
+        let list = find(".tri-list");
+        let style = inner
+            .default_view()
+            .expect("a window")
+            .get_computed_style(&list)
+            .ok()
+            .flatten()
+            .expect("a style");
+        assert_eq!(
+            style.get_property_value("overflow").ok().as_deref(),
+            Some("hidden"),
+            "the corners clip the rows"
+        );
+        let bottom = |e: &web_sys::Element| {
+            let e: &web_sys::HtmlElement = e.unchecked_ref();
+            e.offset_top() + e.offset_height()
+        };
+        assert_eq!(
+            bottom(&find(".titem")),
+            bottom(&list),
+            "the last row's border sits under the list's"
+        );
+    }
+
     #[wasm_bindgen_test]
     async fn rows_are_grouped_by_what_needs_a_look() {
         let (page, _) = table();
