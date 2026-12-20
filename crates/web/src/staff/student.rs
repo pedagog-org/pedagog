@@ -667,14 +667,28 @@ fn OwnPolicy(base: String, email: String) -> impl IntoView {
         Kind::Revalidate,
         |path| async move { crate::api::get::<Vec<pedagog_core::api::StudentPolicyView>>(&path).await },
     );
+    // Names their runtime params, if they have any.
+    let policy = use_cached(
+        {
+            let base = base.clone();
+            move || format!("{base}/policy")
+        },
+        Kind::Revalidate,
+        |path| async move { crate::api::get::<pedagog_core::api::PolicyShown>(&path).await },
+    );
     move || {
+        let params = policy
+            .get()
+            .and_then(Result::ok)
+            .map(|p| p.params)
+            .unwrap_or_default();
         list.get()
             .and_then(Result::ok)
             .and_then(|l| l.into_iter().find(|d| d.email == email))
             .map(|d| {
                 view! {
                     <dt><Icon name="clock" small=true/>"Own policy"</dt>
-                    <dd>{super::policies::own_line(&d, super::policies::said)}" "
+                    <dd>{super::policies::own_line(&d, super::policies::said, &params)}" "
                         <A href=format!("{base}/policies") attr:class="small">"Policies tab"</A>
                     </dd>
                 }

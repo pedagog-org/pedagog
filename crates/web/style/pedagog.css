@@ -678,6 +678,8 @@ pre.out { max-height: 360px; overflow: auto; }
 .lrow-edit { padding: 10px 12px 12px 42px; background: var(--surface-2); border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
 .lrow-pick { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13.5px; cursor: pointer; }
 .lrow-val { width: 100px; height: 30px; }
+.lrow-sub { font-size: 12px; font-weight: 600; color: var(--text-2); margin-top: 6px; }
+.lrow-sub:first-child { margin-top: 0; }
 .edit-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--info); flex: none; }
 .own-list { list-style: none; margin: 0; padding: 0; }
 .own-row { display: flex; gap: 12px; align-items: center; padding: 12px 20px; border-top: 1px solid var(--border); }

@@ -11,6 +11,7 @@ use super::policies_fit::{
     Layers, edits, extensions, own_note, own_warning, wide_note, wide_warnings,
 };
 use super::policies_limits::LimitRow;
+use super::policies_params::{self as params, ParamRow};
 use crate::components::dropzone::{Dropzone, Takes};
 use crate::components::icons::Icon;
 
@@ -112,7 +113,7 @@ fn PickRow(
     /// The special words it offers and their labels (`none` → "Never").
     specials: &'static [(&'static str, &'static str)],
     /// The line whose choices are open; one at a time.
-    open: RwSignal<Option<&'static str>>,
+    open: RwSignal<Option<String>>,
 ) -> impl IntoView {
     let below = StoredValue::new(below);
     let below_said =
@@ -128,7 +129,7 @@ fn PickRow(
         Pick::Special(w) => say(&w),
     };
     let edited = move || pick.with(|p| !matches!(p, Pick::Below));
-    let is_open = move || open.get() == Some(label);
+    let is_open = move || open.with(|o| o.as_deref() == Some(label));
     let choose = move |k: &str| {
         pick.set(match k {
             "at" => Pick::At(match pick.get_untracked() {
@@ -161,7 +162,7 @@ fn PickRow(
     };
     view! {
         <button type="button" class="lrow" aria-expanded=move || is_open().to_string()
-            on:click=move |_| open.update(|o| *o = if *o == Some(label) { None } else { Some(label) })>
+            on:click=move |_| open.update(|o| *o = if o.as_deref() == Some(label) { None } else { Some(label.to_owned()) })>
             <span class="lrow-ic"><Icon name=icon/></span>
             <span class="lrow-name">
                 {move || edited().then(|| view! { <span class="edit-dot" aria-hidden="true"></span> })}
@@ -497,6 +498,12 @@ fn limits(
         })
         .collect();
     let picks = StoredValue::new(picks);
+    let lines = params::picks(
+        d,
+        |p| (p.from == "course").then(|| p.value.clone()),
+        |p| p.file.clone(),
+    );
+    let flat = StoredValue::new(lines.concat());
     let path = format!("{base}/policy");
     let save = move |_| {
         let mut set = serde_json::Map::new();
@@ -508,10 +515,25 @@ fn limits(
                     Some(v) => {
                         set.insert((*k).to_owned(), v.into());
                     }
-                    None => reset.push(*k),
+                    None => reset.push((*k).to_owned()),
                 }
             }
         });
+        let mut changed = serde_json::Map::new();
+        flat.with_value(|ps| {
+            for p in ps {
+                match p.pick.get_untracked() {
+                    now if now == p.start => {}
+                    Some(v) => {
+                        changed.insert(p.param.name.clone(), v.into());
+                    }
+                    None => reset.push(format!("params.{}", p.param.name)),
+                }
+            }
+        });
+        if !changed.is_empty() {
+            set.insert("params".to_owned(), changed.into());
+        }
         if set.is_empty() && reset.is_empty() {
             return close();
         }
@@ -578,7 +600,10 @@ fn limits(
         {workspace.then(|| view! {
             <div class="stack g-2">
                 <h3 class="lrows-h">"Workspace"</h3>
-                <div class="lrows">{picks.with_value(|ps| ps.iter().filter(|p| workspace_key(p.0)).map(row).collect_view())}</div>
+                <div class="lrows">
+                    {picks.with_value(|ps| ps.iter().filter(|p| workspace_key(p.0)).map(row).collect_view())}
+                    {lines.into_iter().map(|line| view! { <ParamRow line=line whose="The file’s" open=open/> }).collect_view()}
+                </div>
             </div>
         })}
         {wide_note(warnings)}
@@ -670,6 +695,13 @@ fn student(
         .filter(|(k, _)| !own.iter().any(|o| o.0 == k))
         .collect();
     let (own, kept) = (StoredValue::new(own), StoredValue::new(kept));
+    // Their own runtime params; those the assignment no longer has are dropped.
+    let had_params = editing
+        .as_ref()
+        .map(|e| e.params.clone())
+        .unwrap_or_default();
+    let param_lines = params::picks(d, |p| had_params.get(&p.name).cloned(), |p| p.value.clone());
+    let own_params = StoredValue::new(param_lines.concat());
     let open_limit = RwSignal::new(None);
     let adding = editing.is_none();
     let base = base.to_owned();
@@ -696,6 +728,18 @@ fn student(
                 }
             }
         });
+        let mine: serde_json::Map<String, serde_json::Value> = own_params.with_value(|ps| {
+            ps.iter()
+                .filter_map(|p| {
+                    p.pick
+                        .get_untracked()
+                        .map(|v| (p.param.name.clone(), v.into()))
+                })
+                .collect()
+        });
+        if !mine.is_empty() {
+            body["params"] = mine.into();
+        }
         let path = format!(
             "{base}/policy/students/{}",
             String::from(js_sys::encode_uri_component(&who))
@@ -718,6 +762,7 @@ fn student(
             .iter()
             .any(|p| !p.with(|p| matches!(p, Pick::Below)))
             || own.with_value(|own| own.iter().any(|(_, p, _)| p.with(Option::is_some)))
+            || own_params.with_value(|ps| ps.iter().any(|p| p.pick.with(Option::is_some)))
             || kept.with_value(|kept| !kept.is_empty())
     };
     let layers = StoredValue::new(Layers::of(d));
@@ -755,6 +800,9 @@ fn student(
             {own.with_value(|own| own.iter().map(|(k, pick, below)| view! {
                 <LimitRow key=k pick=*pick below=below.clone() whose="The assignment’s" open=open_limit times=true/>
             }).collect_view())}
+            {param_lines.into_iter().map(|line| view! {
+                <ParamRow line=line whose="The assignment’s" open=open_limit/>
+            }).collect_view()}
         </div>
         <label class="stack g-1 small">"Note (staff see it)"
             <input class="input" placeholder="e.g. DRC accommodation" prop:value=move || note.get() on:input=move |e| note.set(event_target_value(&e))/>
@@ -1312,6 +1360,162 @@ mod browser {
             all(&page, ".edit-dot").len(),
             1,
             "attempts follows the file"
+        );
+    }
+
+    /// [`workspace`] with the workspace platform's runtime params: file
+    /// transfer (off by default) and the terminal (the file turns it off).
+    fn with_params() -> PolicyShown {
+        let p = |name: &str, label: &str, group: Option<&str>, from: &str| {
+            pedagog_core::api::ParamSetting {
+                name: name.into(),
+                label: label.into(),
+                group: group.map(Into::into),
+                info: (name == "terminal").then(|| "whether students get a shell".into()),
+                kind: pedagog_core::recipe::runtime::RuntimeKind::Bool,
+                value: "false".into(),
+                from: from.into(),
+                file: "false".into(),
+            }
+        };
+        PolicyShown {
+            params: vec![
+                p("file_uploads", "Uploads", Some("File transfer"), "default"),
+                p(
+                    "file_downloads",
+                    "Downloads",
+                    Some("File transfer"),
+                    "default",
+                ),
+                p("terminal", "Terminal", None, "file"),
+            ],
+            ..workspace()
+        }
+    }
+
+    fn texts(page: &web_sys::HtmlElement, selector: &str) -> Vec<String> {
+        all(page, selector)
+            .iter()
+            .map(|e| e.text_content().unwrap_or_default())
+            .collect()
+    }
+
+    #[wasm_bindgen_test]
+    async fn runtime_params_list_generically_a_group_to_a_line() {
+        let page = mount(|| {
+            view! {
+                <Router>
+                    <PolicyPopup which=Which::Limits base="/courses/c/assignments/a".into() policy=Some(with_params())
+                        close=|| () done=|| ()/>
+                </Router>
+            }
+        });
+        settle(10).await;
+        let shown = labels(&page);
+        assert_eq!(shown.len(), 11, "{shown:?}");
+        assert_eq!(shown[9..], ["File transfer", "Terminal"]);
+        let transfer = line(&page, "File transfer");
+        assert!(
+            transfer
+                .text_content()
+                .unwrap_or_default()
+                .contains("Uploads off, Downloads off"),
+            "each of the group's values"
+        );
+        transfer.click();
+        settle(10).await;
+        assert_eq!(
+            texts(&page, ".lrow-edit .lrow-sub"),
+            ["Uploads", "Downloads"]
+        );
+        let (words, picked) = choices(&page);
+        assert_eq!(
+            words,
+            [
+                "The file’s (off)",
+                "On",
+                "Off",
+                "The file’s (off)",
+                "On",
+                "Off"
+            ]
+        );
+        assert_eq!(picked.as_deref(), Some("The file’s (off)"));
+        assert!(all(&page, ".edit-dot").is_empty(), "nothing edited yet");
+
+        pick(&page, "On");
+        settle(10).await;
+        assert_eq!(all(&page, ".edit-dot").len(), 1, "the line is edited");
+        assert!(
+            transfer
+                .text_content()
+                .unwrap_or_default()
+                .starts_with("File transfer (edited)Uploads on, Downloads off"),
+            "{:?}",
+            transfer.text_content()
+        );
+        assert_eq!(
+            texts(&page, ".lrow-was s"),
+            ["Uploads off, Downloads off"],
+            "the file’s values, struck through"
+        );
+
+        line(&page, "Terminal").click();
+        settle(10).await;
+        assert_eq!(
+            transfer.get_attribute("aria-expanded").as_deref(),
+            Some("false"),
+            "one line open at a time"
+        );
+        assert!(
+            all(&page, ".lrow-edit .lrow-sub").is_empty(),
+            "a param of its own"
+        );
+        assert_eq!(
+            texts(&page, ".lrow-edit .xs.faint"),
+            ["whether students get a shell"],
+            "its info"
+        );
+        assert_eq!(choices(&page).0, ["The file’s (off)", "On", "Off"]);
+    }
+
+    #[wasm_bindgen_test]
+    async fn a_student_gets_their_own_runtime_params() {
+        let own = StudentPolicyView {
+            email: "l@x".into(),
+            name: "Linh".into(),
+            params: [("terminal".to_owned(), "true".to_owned())].into(),
+            ..Default::default()
+        };
+        let page = mount(move || {
+            view! {
+                <Router>
+                    <PolicyPopup which=Which::Student(Some(Box::new(own))) base="/courses/c/assignments/a".into()
+                        policy=Some(with_params()) close=|| () done=|| ()/>
+                </Router>
+            }
+        });
+        settle(10).await;
+        let terminal = line(&page, "Terminal");
+        assert_eq!(all(&page, ".edit-dot").len(), 1, "their own terminal");
+        assert!(
+            terminal
+                .text_content()
+                .unwrap_or_default()
+                .contains("On· Off"),
+            "{:?}",
+            terminal.text_content()
+        );
+        terminal.click();
+        settle(10).await;
+        let (words, picked) = choices(&page);
+        assert_eq!(words, ["The assignment’s (off)", "On", "Off"]);
+        assert_eq!(picked.as_deref(), Some("On"));
+        pick(&page, "The assignment’s");
+        settle(10).await;
+        assert!(
+            all(&page, ".edit-dot").is_empty(),
+            "back to the assignment’s"
         );
     }
 
