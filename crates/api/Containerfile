@@ -20,9 +20,12 @@ RUN case "${TARGETARCH:-$(uname -m)}" in amd64|x86_64) arch=x86_64 ;; arm64|aarc
 WORKDIR /src
 COPY . .
 ENV SQLX_OFFLINE=true
-# The web UI is served gzipped where browsers take it (ServeDir's precompressed files).
+# trunk keeps the wasm-bindgen and wasm-opt it downloads in its cache, mounted
+# so they're fetched once. The web UI is served gzipped where browsers take it
+# (ServeDir's precompressed files).
 RUN --mount=type=cache,id=pedagog-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=pedagog-api-target,target=/src/target \
+    --mount=type=cache,id=pedagog-trunk,target=/root/.cache/trunk \
     { grep -qx "channel = \"${RUST_VERSION}\"" rust-toolchain.toml \
       || { echo "rust-toolchain.toml doesn't pin Rust ${RUST_VERSION}: update RUST_VERSION" >&2; exit 1; }; } \
     && cargo build --release --locked -p pedagog-api \
