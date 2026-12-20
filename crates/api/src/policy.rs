@@ -10,7 +10,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use pedagog_core::api::{FitWarning, PolicyShown, Released, Setting, Unreleased};
+use pedagog_core::api::{Attempts, FitWarning, PolicyShown, Released, Setting, Unreleased};
 use pedagog_core::clock::Clock;
 use pedagog_core::recipe::platform::PlatformKind;
 use pedagog_core::recipe::policy::{
@@ -61,6 +61,15 @@ impl Policy {
     pub fn rules_for(&self, user: Option<i64>) -> Rules {
         let own = user.and_then(|u| self.students.get(&u));
         Rules::of(&self.file, &self.course, own)
+    }
+
+    /// `user`'s attempts at an upload assignment, `used` of their limit
+    /// (`None`: unlimited, or a workspace assignment).
+    pub fn attempts_for(&self, user: i64, used: usize) -> Option<Attempts> {
+        if self.workspace {
+            return None;
+        }
+        Attempts::of(self.rules_for(Some(user)).attempts, used)
     }
 
     /// Whether `user` picks by score (`count_attempt: highest`).

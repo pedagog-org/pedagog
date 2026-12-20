@@ -139,10 +139,55 @@ pub struct StudentAssignment {
     pub window: Window,
     /// The window in words: "open", "open, late", "it opens at …".
     pub status: String,
-    /// Whether a submission now would be taken (open, with a usable build).
+    /// Whether a submission now would be taken (open, with a usable build,
+    /// and an attempt left).
     pub accepting: bool,
     /// `None` until they submit.
     pub mine: Option<Mine>,
+    /// An upload assignment's attempts, when they're limited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempts: Option<Attempts>,
+}
+
+/// A student's attempts at an upload assignment with a limit: each
+/// submission is one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attempts {
+    pub used: u32,
+    pub limit: u32,
+}
+
+impl Attempts {
+    /// `used` of `limit`; `None` when attempts are unlimited.
+    pub fn of(limit: crate::recipe::limits::Limit, used: usize) -> Option<Attempts> {
+        match limit {
+            crate::recipe::limits::Limit::Unlimited => None,
+            crate::recipe::limits::Limit::Max(limit) => Some(Attempts {
+                used: u32::try_from(used).unwrap_or(u32::MAX),
+                limit,
+            }),
+        }
+    }
+
+    pub fn left(self) -> u32 {
+        self.limit.saturating_sub(self.used)
+    }
+
+    /// "2 of 3 attempts left", or "No attempts left".
+    pub fn said(self) -> String {
+        match self.left() {
+            0 => "No attempts left".to_owned(),
+            n => format!("{n} of {} attempts left", self.limit),
+        }
+    }
+
+    /// Why no more submissions are taken, once none are left.
+    pub fn used_up(self) -> Option<String> {
+        crate::counting::out_of_attempts(
+            crate::recipe::limits::Limit::Max(self.limit),
+            i64::from(self.used),
+        )
+    }
 }
 
 /// What a submission must be, for checking files before sending them. The
@@ -279,6 +324,9 @@ pub struct SubmitReply {
     /// "late by …".
     pub late: Option<String>,
     pub due: Option<String>,
+    /// The owner's attempts after this one, when they're limited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempts: Option<Attempts>,
 }
 
 /// One of a student's submissions to an assignment, latest first.
@@ -347,6 +395,26 @@ pub struct MyResults {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attempts_say_how_many_are_left() {
+        use crate::recipe::limits::Limit;
+        assert_eq!(Attempts::of(Limit::Unlimited, 4), None);
+        let a = |used| Attempts::of(Limit::Max(3), used).unwrap();
+        assert_eq!(
+            (a(0).said(), a(0).used_up()),
+            ("3 of 3 attempts left".into(), None)
+        );
+        assert_eq!(a(1).said(), "2 of 3 attempts left");
+        assert_eq!(
+            (a(3).said(), a(3).used_up().as_deref()),
+            (
+                "No attempts left".into(),
+                Some("you've used all 3 of your attempts")
+            )
+        );
+        assert_eq!(a(5).left(), 0, "staff sent more");
+    }
 
     #[test]
     fn me_round_trips() {

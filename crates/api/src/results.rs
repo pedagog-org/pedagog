@@ -1552,6 +1552,43 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../store/migrations")]
+    async fn students_see_their_attempts_left(pool: PgPool) -> sqlx::Result<()> {
+        use pedagog_core::api::Attempts;
+        let (a, b) = course(&pool).await?;
+        let (url, outbox) = serve(pool.clone()).await;
+        let alice = login(&url, &outbox, "alice@ufl.edu").await;
+        let page = || async {
+            serde_json::from_value::<StudentAssignmentPage>(
+                json(get(&format!("{url}{BASE}"), &alice).await).await,
+            )
+            .unwrap()
+            .assignment
+        };
+        assert_eq!(page().await.attempts, None, "unlimited");
+
+        sqlx::query("UPDATE assignments SET policy_overrides = $2::jsonb WHERE id = $1")
+            .bind(a)
+            .bind(r#"{"attempts": 2}"#)
+            .execute(&pool)
+            .await?;
+        let p = page().await;
+        assert_eq!(
+            (p.attempts, p.accepting),
+            (Some(Attempts { used: 0, limit: 2 }), true)
+        );
+        graded(&pool, a, b, "alice@ufl.edu", None).await?;
+        assert_eq!(page().await.attempts, Some(Attempts { used: 1, limit: 2 }));
+        graded(&pool, a, b, "alice@ufl.edu", None).await?;
+        let p = page().await;
+        assert_eq!(
+            (p.attempts, p.accepting),
+            (Some(Attempts { used: 2, limit: 2 }), false),
+            "no attempts left"
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
     async fn students_see_their_standing_in_lists_and_on_home(pool: PgPool) -> sqlx::Result<()> {
         let (a, b) = course(&pool).await?;
         graded(&pool, a, b, "alice@ufl.edu", None).await?;

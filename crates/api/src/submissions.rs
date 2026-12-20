@@ -241,7 +241,17 @@ pub async fn submit(
         .as_deref()
         .and_then(parse_time)
         .unwrap_or_else(OffsetDateTime::now_utc);
-    let dates = dates_of(&state, &a, Some(plan.owner.id)).await?;
+    let p = crate::policy::policy_of(&state, &a).await?;
+    let dates = p.dates_for(Some(plan.owner.id));
+    let attempts = if plan.staff {
+        None
+    } else {
+        let used = db::submissions_for_user(&state.pool, a.id, plan.owner.id)
+            .await
+            .map_err(|e| internal("reading their submissions", e))?
+            .len();
+        p.attempts_for(plan.owner.id, used)
+    };
     let out = SubmitReply {
         submitted,
         for_: plan.owner.email.clone(),
@@ -254,6 +264,7 @@ pub async fn submit(
             dates.late_by(counted).map(spoken)
         },
         due: dates.due.map(String::from),
+        attempts,
     };
     tracing::info!(
         by = current.user.id, %course, assignment = %slug, owner = plan.owner.id,

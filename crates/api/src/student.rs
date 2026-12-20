@@ -74,6 +74,7 @@ pub async fn assignment(
             })
         }
     };
+    let attempts = p.attempts_for(user, submissions.len());
     let view = StudentAssignment {
         slug: a.slug.clone(),
         name: a.name.clone(),
@@ -81,8 +82,10 @@ pub async fn assignment(
         window,
         status: status_text(&dates, now),
         accepting: matches!(window, Window::Open | Window::OpenLate)
-            && a.current_build_id.is_some(),
+            && a.current_build_id.is_some()
+            && attempts.is_none_or(|n| n.left() > 0),
         mine,
+        attempts,
     };
     Ok((view, p))
 }
@@ -271,6 +274,7 @@ mod tests {
                 late: None,
                 submissions: 1,
             }),
+            attempts: None,
         }
     }
 
