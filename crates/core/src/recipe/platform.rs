@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::Deserialize;
 
@@ -17,6 +17,10 @@ pub struct PlatformRecipe {
     pub hooks: PlatformHookDefs,
     #[serde(default)]
     pub ingredients: Vec<Ingredient>,
+    /// What it offers packages, for registries' `{platform.<key>}`
+    /// (`vscode: "1.127.0"`).
+    #[serde(default)]
+    pub provides: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

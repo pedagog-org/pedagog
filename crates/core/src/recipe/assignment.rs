@@ -10,7 +10,8 @@ use super::network::NetworkSpec;
 use super::platform::PlatformSpec;
 use super::policy::AssignmentPolicy;
 use super::primitives::{
-    AssignmentId, Id, OsId, Step, ToolchainId, ToolchainRef, Version, Versioned,
+    AssignmentId, Id, OsId, PackageRef, PackageVersion, Step, ToolchainId, ToolchainRef, Version,
+    Versioned,
 };
 use super::submission::SubmissionRules;
 
@@ -177,6 +178,9 @@ pub struct Environment {
     pub platform: PlatformSpec,
     #[serde(default)]
     pub toolchains: Vec<ToolchainSelection>,
+    /// Packages from registries, apart from toolchains.
+    #[serde(default)]
+    pub packages: Vec<PackageSpec>,
     #[serde(default)]
     pub steps: Vec<Step>,
     #[serde(default)]
@@ -305,6 +309,93 @@ impl fmt::Display for ToolchainSelection {
             write!(f, "+{addon}")?;
         }
         Ok(())
+    }
+}
+
+/// A package the assignment asks for: `vscode:ms-python.python@2025.6.1`,
+/// `python:3.12/pypi:numpy@1.26.4`, or a map with `id`, `version` and
+/// `toolchain`. A missing version or toolchain is reported when it's checked
+/// against the recipes, with the ways to write it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageSpec {
+    pub package: PackageRef,
+    pub toolchain: Option<ToolchainRef>,
+}
+
+impl TryFrom<&str> for PackageSpec {
+    type Error = String;
+
+    fn try_from(s: &str) -> Result<Self, Self::Error> {
+        let (toolchain, package) = match s.split_once('/') {
+            Some((tc, package)) => {
+                let tc = ToolchainRef::try_from(tc.to_owned())
+                    .map_err(|e| format!("in {s:?}, the toolchain before '/': {e}"))?;
+                (Some(tc), package)
+            }
+            None => (None, s),
+        };
+        Ok(PackageSpec {
+            package: PackageRef::try_from(package.to_owned())?,
+            toolchain,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPackage {
+    id: String,
+    #[serde(default)]
+    version: Option<PackageVersion>,
+    #[serde(default)]
+    toolchain: Option<ToolchainRef>,
+}
+
+impl<'de> Deserialize<'de> for PackageSpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PackageVisitor;
+
+        impl<'de> Visitor<'de> for PackageVisitor {
+            type Value = PackageSpec;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str(
+                    r#"a package like "vscode:ms-python.python@2025.6.1", or a map with id, version, toolchain"#,
+                )
+            }
+
+            fn visit_str<E: de::Error>(self, s: &str) -> Result<Self::Value, E> {
+                PackageSpec::try_from(s).map_err(E::custom)
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                let raw = RawPackage::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                let mut package =
+                    PackageRef::try_from(raw.id.clone()).map_err(de::Error::custom)?;
+                if package.version.is_some() {
+                    return Err(de::Error::custom(format!(
+                        "id {:?}: give the version as `version:`, not after '@'",
+                        raw.id
+                    )));
+                }
+                package.version = raw.version;
+                Ok(PackageSpec {
+                    package,
+                    toolchain: raw.toolchain,
+                })
+            }
+        }
+
+        deserializer.deserialize_any(PackageVisitor)
+    }
+}
+
+impl fmt::Display for PackageSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(tc) = &self.toolchain {
+            write!(f, "{tc}/")?;
+        }
+        self.package.fmt(f)
     }
 }
 
@@ -482,6 +573,60 @@ mod tests {
     fn object_form_rejects_unknown_keys_and_missing_version() {
         assert!(selections("- id: gcc\n  version: \"13\"\n  adons: [gdb:14]\n").is_err());
         assert!(selections("- id: gcc\n").is_err());
+    }
+
+    fn packages(yaml: &str) -> Result<Vec<PackageSpec>, String> {
+        serde_yaml::from_str(yaml).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn packages_read_in_the_plans_three_forms() {
+        let p = packages(
+            "- vscode:ms-python.python@2025.6.1\n- python:3.12/pypi:numpy@1.26.4\n- { id: pypi:sympy, version: 1.13.3, toolchain: python:3.12 }\n",
+        )
+        .unwrap();
+        assert_eq!(p[0].toolchain, None);
+        assert_eq!(p[0].package.namespace.as_str(), "vscode");
+        assert_eq!(p[1].toolchain.as_ref().unwrap().to_string(), "python:3.12");
+        assert_eq!(p[1].package.to_string(), "pypi:numpy@1.26.4");
+        assert_eq!(p[2].to_string(), "python:3.12/pypi:sympy@1.13.3");
+        assert_eq!(
+            p[2],
+            PackageSpec::try_from("python:3.12/pypi:sympy@1.13.3").unwrap()
+        );
+    }
+
+    #[test]
+    fn packages_may_leave_out_the_version_and_toolchain_until_checked() {
+        let p = packages("[vscode:ms-python.python, { id: pypi:numpy }]").unwrap();
+        assert_eq!(p[0].package.version, None);
+        assert_eq!(p[1].package.version, None);
+        assert_eq!(p[1].toolchain, None);
+    }
+
+    #[test]
+    fn bad_packages_say_what_is_wrong() {
+        let err = packages("[python/pypi:numpy@1]").unwrap_err();
+        assert!(err.contains("the toolchain before '/'"), "{err}");
+        let err = packages("[numpy@1.26.4]").unwrap_err();
+        assert!(err.contains("namespace"), "{err}");
+        let err = packages("[{ id: \"pypi:numpy@1\" }]").unwrap_err();
+        assert!(err.contains("give the version as `version:`"), "{err}");
+        assert!(
+            packages("[{ id: pypi:numpy, versoin: \"1\" }]").is_err(),
+            "unknown key"
+        );
+        assert!(
+            packages("[{ id: pypi:numpy, toolchain: python }]").is_err(),
+            "toolchain version"
+        );
+    }
+
+    #[test]
+    fn packages_default_to_none() {
+        let env: Environment =
+            serde_yaml::from_str("os: ubuntu-22\nplatform:\n  kind: workspace\n").unwrap();
+        assert!(env.packages.is_empty());
     }
 
     #[test]
