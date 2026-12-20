@@ -76,7 +76,11 @@ Assignments list the **packages** they need (VS Code extensions now; Python libr
   id: open-vsx
   namespace: vscode
   contract: 1
-  program: { image: ghcr.io/pedagog-org/registry-open-vsx:1.0.0 }
+  program:
+    image: ghcr.io/pedagog-org/registry-open-vsx:1.2.0@sha256:…   # optional: prebuilt and public
+    build:                                                        # optional: from the recipes
+      containerfile: registries/open-vsx/Containerfile
+      context: registries/open-vsx
   network: [open-vsx.org]
   needs: { platform: workspace }
   context: { requires: { vscode: "{platform.vscode}" } }
@@ -91,8 +95,16 @@ Assignments list the **packages** they need (VS Code extensions now; Python libr
   - `signals`: what the registry itself says (deprecated, delisted, replacement).
   Errors are `NotFound`, `Incompatible`, `Unavailable { retry_after }` and `Invalid`. A program is `fn main() { pedagog_registry::v1::serve(OpenVsx::new()) }`; Pedagog calls it through the crate's client. The encoding underneath is JSON; nobody writes it.
 - **Contract versions:** new optional fields don't bump; a breaking change does. Pedagog supports the current and previous version for a while and refuses others with a message saying which to update.
-- **Programs are container images** built by `recipes` CI, so they carry their own tools (Python and uv for PyPI), run fenced (only their `network` hosts, a scratch folder, a time limit), run the same everywhere, and need no Pedagog release.
-- **On an instance:** an admin turns registries on (`hammer registries enable open-vsx`: pull the image on every node, a test call) and off. Enabled registries run all the time as small Deployments. Disabling refuses new locks for its packages; existing locks keep fetching by URL and checksum, without signature checks or audits.
+- **Where a program comes from:** at least one of `image` and `build`.
+  - `image` is pinned by digest; its tag is the readable version (`1.2.0`). The tool writes both, and an image without a digest is refused.
+  - `build` is a Containerfile in two stages, compiling the program and then running it from a slim image. Its inputs are pinned: the source at the instance's `recipes` commit, base images by digest, `cargo build --locked`. A build is named by the commit that last changed its source (`built from 9b77e03`).
+  - There's no separate `version` field. This also covers private forks of `recipes`: they give only `build`, so nobody holds a pull credential.
+- **Programs are container images** built by `recipes` CI or by the instance, so they carry their own tools (Python and uv for PyPI), run fenced (only their `network` hosts, a scratch folder, a time limit), run the same everywhere, and need no Pedagog release.
+- **On an instance:** an admin turns registries on (`hammer registries enable open-vsx`) and off.
+  - Enabling uses the image when there is one (pulled on every node); with only `build`, or with `--build`, the instance builds it with its in-cluster builds into its own registry. Then a test call.
+  - Upgrades are manual: `hammer registries list` warns when the recipes name a different image digest or build source than what's running ("update available"), and `hammer registries upgrade open-vsx` applies it.
+  - Enabled registries run all the time as small Deployments.
+  - Disabling refuses new locks for its packages; existing locks keep fetching by URL and checksum, without signature checks or audits.
 - **hammer talks to the instance's registries** through the api (`/api/registries/<id>/…`). Local images only for building or testing a registry program, or trying a `recipes` change the instance doesn't have (`--local`).
 - **`{platform.vscode}`** expands to what the platform recipe declares it provides (`provides: { vscode: "1.127.0" }`); `{toolchain.python}` to the toolchain's version.
 - **Installers:** the registry recipe's `install` lines. PyPI uses uv (`uv pip install --python {toolchain.python} --no-deps {files}`); the installer never picks versions.
@@ -160,7 +172,7 @@ Assignments list the **packages** they need (VS Code extensions now; Python libr
 - Builds install from the lock: cached files from Garage, fetched by URL and checksum, `verify` per file; session-start installs for packages that can't be redistributed; timings recorded.
 
 ### hammer
-- `registries list|enable|disable`, `lock [--update] [--from|--export --toolchain --format]`, `test [--validate] [--online]`, `upload --list`, `setup`, `recipes add|update|yank|clear|audit|pull`.
+- `registries list|enable [--build]|upgrade|disable`, `lock [--update] [--from|--export --toolchain --format]`, `test [--validate] [--online]`, `upload --list`, `setup`, `recipes add|update|yank|clear|audit|pull`.
 
 ### Recipes repo
 - `registries/`, `packages/`, the Open VSX program (Rust, built into an image by CI), the weekly audit Action and the comment-command Action.
