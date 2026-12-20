@@ -117,6 +117,20 @@ fn choose<T: Copy>(items: &[(T, &Candidate, Graded)], rule: Counting) -> Option<
     }
 }
 
+/// Under a rule that picks by score, the submission it would pick on the
+/// scores a student can see (`candidates` graded on those): "best you can
+/// see", while which really counts isn't said. `None` without a score to go by.
+pub fn best_you_can_see(candidates: &[Candidate], rule: Rule) -> Option<i64> {
+    if !rule.highest() {
+        return None;
+    }
+    let id = pick(candidates, rule, None)?;
+    candidates
+        .iter()
+        .any(|c| c.id == id && matches!(c.graded, Graded::Scored { .. }))
+        .then_some(id)
+}
+
 /// Why a student can't send another submission: they've used every attempt.
 pub fn out_of_attempts(limit: Limit, used: i64) -> Option<String> {
     match limit {
@@ -161,6 +175,27 @@ mod tests {
         assert_eq!(pick(&cs, Rule::LATEST, None), Some(3));
         assert_eq!(pick(&cs, HIGHEST, None), Some(2));
         assert_eq!(pick(&[], HIGHEST, None), None);
+    }
+
+    #[test]
+    fn best_you_can_see_is_the_highest_pick_on_shown_scores() {
+        let cs = [
+            c(1, "1", scored(4.0)),
+            c(2, "2", scored(9.0)),
+            c(3, "3", Graded::Failed),
+            c(4, "4", Graded::Pending),
+        ];
+        assert_eq!(best_you_can_see(&cs, HIGHEST), Some(2));
+        assert_eq!(
+            best_you_can_see(&cs, Rule::LATEST),
+            None,
+            "never under latest"
+        );
+        let tie = [c(1, "1", scored(9.0)), c(2, "2", scored(9.0))];
+        assert_eq!(best_you_can_see(&tie, HIGHEST), Some(2), "ties: the later");
+        let none = [c(1, "1", Graded::Failed), c(2, "2", Graded::Pending)];
+        assert_eq!(best_you_can_see(&none, HIGHEST), None, "no score to go by");
+        assert_eq!(best_you_can_see(&[], HIGHEST), None);
     }
 
     #[test]
