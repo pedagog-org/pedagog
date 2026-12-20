@@ -329,7 +329,13 @@ fn build_resumes_after_restart(e: &Env) -> Result<String> {
         ))
         .unwrap_or_default()
     };
-    wait_for(Duration::from_secs(300), || stage() == "running");
+    // Stop waiting once it's running, or once it's past that already.
+    wait_for(Duration::from_secs(300), || {
+        matches!(
+            stage().as_str(),
+            "running" | "passed" | "failed" | "skipped" | "invalid"
+        )
+    });
     let during = stage();
     ok(&mut kubectl(&[
         "-n",
@@ -346,6 +352,24 @@ fn build_resumes_after_restart(e: &Env) -> Result<String> {
         "deploy/pedagog-jobs",
         "--timeout=180s",
     ]))?;
+    // The rollout ends when the new pod is ready (it listens); the checks after
+    // this one reach it through its Service, so wait for that to route to it.
+    let routed = || {
+        ok(&mut kubectl(&[
+            "-n",
+            "pedagog-builds",
+            "get",
+            "endpointslices",
+            "-l",
+            "kubernetes.io/service-name=pedagog-jobs",
+            "-o",
+            "jsonpath={.items[*].endpoints[?(@.conditions.ready==true)].addresses[*]}",
+        ]))
+        .is_ok_and(|ips| !ips.trim().is_empty())
+    };
+    require(wait_for(Duration::from_secs(60), routed), || {
+        "jobs' Service has no ready endpoint after the restart".into()
+    })?;
     let finished = || {
         sql(&format!("SELECT validation_status FROM assignment_builds WHERE id = {second} AND finished_at IS NOT NULL"))
             .unwrap_or_default()
