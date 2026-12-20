@@ -1,6 +1,6 @@
 # Packages and registries
 
-Assignments list the **packages** they need (VS Code extensions now; Python libraries and others later) separately from toolchains. Each package comes from a **registry** (Open VSX, PyPI, …), and each registry is a small program Pedagog talks to through a versioned Rust contract. A package is **cached** when `recipes` keeps it, and **fetched** otherwise. An `assignment.lock` pins everything, dependencies included, and the CLI tests, locks, sets up and audits exactly what the build will do.
+Assignments list the **packages** they need (VS Code extensions now; Python libraries and others later) separately from toolchains. Each package comes from a **registry** (Open VSX, PyPI, …), and each registry has a small **registry interface** Pedagog talks to through a versioned Rust contract. A package is **cached** when `recipes` keeps it, and **fetched** otherwise. An `assignment.lock` pins everything, dependencies included, and the CLI tests, locks, sets up and audits exactly what the build will do.
 
 - **How it was decided:** with the user on 2026-12-19, in conversation, starting from PR 3 of the [workspace sessions plan](2026-12-15-workspace-sessions.md) and the [extension registry research](https://github.com/pedagog-org/pedagog/blob/research/extension-registry/docs/research/2026-12-19-extension-registry.md).
 - **What it replaces:** the sessions plan's *Extensions* decisions (toolchain addons `vscode:<id>`, the `collect` param, sha256 locked on first fetch) and its PR 3. That plan now points here.
@@ -70,15 +70,15 @@ Assignments list the **packages** they need (VS Code extensions now; Python libr
 
 ### Registries
 
-- **A registry is a recipe plus a program:**
+- **A registry is a recipe plus an interface:**
   ```yaml
   # recipes/registries/open-vsx.yaml
   id: open-vsx
   namespace: vscode
   contract: 1
-  program:
+  interface:
     image: ghcr.io/pedagog-org/registry-open-vsx:1.2.0@sha256:…   # optional: prebuilt and public
-    build:                                                        # optional: from the program's repo
+    build:                                                        # optional: from the interface's repo
       git: https://github.com/pedagog-org/registry-open-vsx
       rev: 9b77e03…
   network: [open-vsx.org]
@@ -93,23 +93,24 @@ Assignments list the **packages** they need (VS Code extensions now; Python libr
   - `lock`: from what was asked for and the context (targets, `vscode: 1.127.0`, `python: 3.12`), the exact files, dependencies included;
   - `verify`: does a downloaded file match its provenance (signatures);
   - `signals`: what the registry itself says (deprecated, delisted, replacement).
-  Errors are `NotFound`, `Incompatible`, `Unavailable { retry_after }` and `Invalid`. A program is `fn main() { pedagog_registry::v1::serve(OpenVsx::new()) }`; Pedagog calls it through the crate's client. The encoding underneath is JSON; nobody writes it.
+  Errors are `NotFound`, `Incompatible`, `Unavailable { retry_after }` and `Invalid`. An interface is `fn main() { pedagog_registry::v1::serve(OpenVsx::new()) }`; Pedagog calls it through the crate's client. The encoding underneath is JSON; nobody writes it.
 - **Contract versions:** new optional fields don't bump; a breaking change does. Pedagog supports the current and previous version for a while and refuses others with a message saying which to update.
-- **Where a program comes from:** at least one of `image` and `build`.
+- **Where an interface comes from:** at least one of `image` and `build`.
   - `image` is pinned by digest; its tag is the readable version (`1.2.0`). The tool writes both, and an image without a digest is refused.
-  - `build` is a Containerfile in two stages, compiling the program and then running it from a slim image. Its inputs are pinned: the program repo's source at `rev`, base images by digest, `cargo build --locked`. A build is named by that commit (`built from 9b77e03`).
+  - `build` is a Containerfile in two stages, compiling the interface and then running it from a slim image. Its inputs are pinned: the interface repo's source at `rev`, base images by digest, `cargo build --locked`. A build is named by that commit (`built from 9b77e03`).
   - There's no separate `version` field. This also covers private forks: they give only `build`, so nobody holds a pull credential.
-- **Each program has its own repo** (`pedagog-org/registry-<id>`), not `recipes`, so `recipes` stays recipes only, and each program has its own CI and releases. Pedagog mounts each one as a submodule at `registries/<id>`, like `test-frameworks/python-pytest`, so local work has the source next to the contract crate.
+- **Each interface has its own repo** (`pedagog-org/registry-<id>`), not `recipes`, so `recipes` stays recipes only, and each interface has its own CI and releases. Pedagog mounts each one as a submodule at `registries/<id>`, like `test-frameworks/python-pytest`, so local work has the source next to the contract crate.
   - It depends on `pedagog-registry` by a cargo git dependency pinned by `rev` (and its `Cargo.lock`); a contract change means bumping the rev.
   - Its CI builds the image on one native runner per architecture (`ubuntu-24.04-arm` and x86-64), merges them into one multi-arch image and pushes it to `ghcr.io/pedagog-org/registry-<id>` on merges to main; PRs build and test without pushing.
   - A `recipes` PR then pins the published digest in `image:`. Later, `hammer recipes` writes it.
-- **Programs are container images** built by their repo's CI or by the instance, so they carry their own tools (Python and uv for PyPI), run fenced (only their `network` hosts, a scratch folder, a time limit), run the same everywhere, and need no Pedagog release.
+  - Local work against an unmerged contract change: `cargo xtask registry-dev <id>` builds and tests the interface against the working tree's `crates/registry` (cargo's `--config patch`), then restores its `Cargo.lock`.
+- **Interfaces are container images** built by their repo's CI or by the instance, so they carry their own tools (Python and uv for PyPI), run fenced (only their `network` hosts, a scratch folder, a time limit), run the same everywhere, and need no Pedagog release.
 - **On an instance:** an admin turns registries on (`hammer registries enable open-vsx`) and off.
   - Enabling uses the image when there is one (pulled on every node); with only `build`, or with `--build`, the instance builds it with its in-cluster builds into its own registry. Then a test call.
   - Upgrades are manual: `hammer registries list` warns when the recipes name a different image digest or build source than what's running ("update available"), and `hammer registries upgrade open-vsx` applies it.
-  - Enabled registries run all the time as small Deployments. A pod answers calls over HTTP through the contract crate's opt-in `listen` feature (axum), which serves the same operations as the one-shot `serve`; every program opts in.
+  - Enabled registries run all the time as small Deployments. A pod answers calls over HTTP through the contract crate's opt-in `listen` feature (axum), which serves the same operations as the one-shot `serve`; every interface opts in.
   - Disabling refuses new locks for its packages; existing locks keep fetching by URL and checksum, without signature checks or audits.
-- **hammer talks to the instance's registries** through the api (`/api/registries/<id>/…`). Local images only for building or testing a registry program, or trying a `recipes` change the instance doesn't have (`--local`).
+- **hammer talks to the instance's registries** through the api (`/api/registries/<id>/…`). Local images only for building or testing a registry interface, or trying a `recipes` change the instance doesn't have (`--local`).
 - **`{platform.vscode}`** expands to what the platform recipe declares it provides (`provides: { vscode: "1.127.0" }`); `{toolchain.python}` to the toolchain's version.
 - **Installers:** the registry recipe's `install` lines. PyPI uses uv (`uv pip install --python {toolchain.python} --no-deps {files}`); the installer never picks versions.
 
@@ -161,7 +162,7 @@ Assignments list the **packages** they need (VS Code extensions now; Python libr
 
 ### Core
 - Assignment parsing: `environment.packages`, the short and long forms, toolchain prefixes, ambiguity errors with suggestions.
-- Recipe parsing: package recipes (`cached`, `yanked`, `cleared`, `alternatives`), registry recipes (`namespace`, `contract`, `program`, `network`, `needs`, `context`, `install`), toolchain `yanked`/`cleared`/`alternatives`, platform `provides`.
+- Recipe parsing: package recipes (`cached`, `yanked`, `cleared`, `alternatives`), registry recipes (`namespace`, `contract`, `interface`, `network`, `needs`, `context`, `install`), toolchain `yanked`/`cleared`/`alternatives`, platform `provides`.
 - `assignment.lock`: read, write, compare with `assignment.yml`; import and export formats.
 - Check messages with kinds (why, suggest, warning, error) and audience (instructor, admin).
 
@@ -182,7 +183,7 @@ Assignments list the **packages** they need (VS Code extensions now; Python libr
 - `registries/`, `packages/`, the weekly audit Action and the comment-command Action.
 
 ### Registry repos
-- One per program (`pedagog-org/registry-open-vsx` first), each a submodule of pedagog at `registries/<id>`; the program, its tests and the image CI.
+- One per interface (`pedagog-org/registry-open-vsx` first), each a submodule of pedagog at `registries/<id>`; the interface, its tests and the image CI.
 
 ### Web
 - The build page's time table and the practice start; the assignment staff page's session-start times; notes with kind icons.
@@ -203,8 +204,6 @@ Assignments list the **packages** they need (VS Code extensions now; Python libr
 
 ## Open questions
 
-- **Building against an unmerged contract change locally:** the program pins the contract by `rev`; how local work builds against the working tree instead (a `cargo xtask` with cargo's `--config patch`, a committed `[patch]`, or merge first and bump).
-
 - **Cilium on the Pis and kind:** kernel features, the networking swap, memory and CDN hosts ([research](https://github.com/pedagog-org/pedagog/tree/research/cilium-host-rules)).
 - **Targets for PyPI:** wheels vary by platform tag and Python version (`cp312`); how the registry names targets.
 - **Signature checks for registries without them** (most of PyPI): provenance is optional; what checks say.
@@ -222,11 +221,11 @@ Assignments list the **packages** they need (VS Code extensions now; Python libr
 
 Each PR updates `docs/ARCHITECTURE.md` for what it ships.
 
-1. **The contract crate** (`feat/registry-contract`): `pedagog-registry` v1, `serve` and a local `Client` (podman); tests with a fake registry program.
+1. **The contract crate** (`feat/registry-contract`): `pedagog-registry` v1, `serve` and a local `Client` (podman); tests with a fake registry interface.
 2. **Packages in assignments and recipes** (`feat/packages`): parsing, ambiguity errors, package and registry recipes, toolchain yanks and alternatives, platform `provides`; tests for each error and suggestion.
 3. **The Open VSX registry**:
    - first, a contract-crate PR (`feat/registry-listen`): the `listen` feature;
-   - then the new repo `pedagog-org/registry-open-vsx`: the program, its tests against recorded responses, and its image CI;
+   - then the new repo `pedagog-org/registry-open-vsx`: the interface, its tests against recorded responses, and its image CI;
    - then a pedagog PR mounting it at `registries/open-vsx`, and a `recipes` PR adding the registry recipe with the published digest.
 4. **Registries on the instance** (`feat/instance-registries`): store, api routes, `hammer registries`, Deployments, role-aware messages; kind e2e enabling Open VSX.
 5. **The lock** (`feat/assignment-lock`): `assignment.lock`, `hammer lock`, upload's mismatch check, check messages with kinds.

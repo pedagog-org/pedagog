@@ -118,17 +118,17 @@ Detail: [VS Code extensions as toolchain add-ons](https://github.com/pedagog-org
 - **Packs and dependencies:** no packs for now; dependencies must be listed.
 
 ### Inside the workspace
-- **An agent in each pod** ([ticket](https://github.com/pedagog-org/pedagog/issues/130#issuecomment-7729922363)): a Rust sidecar (`crates/daemon`, its own user) holds the session's token and serves the extension and the `pedagog` command on localhost. It:
+- **A daemon in each pod** ([ticket](https://github.com/pedagog-org/pedagog/issues/130#issuecomment-7729922363)): a Rust sidecar (`crates/daemon`, its own user) holds the session's token and serves the extension and the `pedagog` command on localhost. It:
   - mirrors the server's clock;
   - takes checkpoints, snapshots and submissions;
   - restores, and fills `~/history`;
   - reports code-server's heartbeat.
-- **If the agent is gone at the end,** a Job mounts the volume and takes the final copy.
+- **If the daemon is gone at the end,** a Job mounts the volume and takes the final copy.
 - **The server is the only clock.** It ends a session by refusing access and stopping the pod.
 - **The extension:**
   - Rust via WebAssembly by the wasm-bindgen route, or else a thin TypeScript shell ([research](https://github.com/pedagog-org/pedagog/issues/134#issuecomment-7730157733));
   - Pedagog gets its own sidebar ([ticket](https://github.com/pedagog-org/pedagog/issues/124#issuecomment-7729614094)).
-- **Delivery:** the agent, the command and the extension ship in a `pedagog/agent` image, not in assignment builds.
+- **Delivery:** the daemon, the command and the extension ship in a `pedagog/daemon` image, not in assignment builds.
 
 ### Storage
 - **Volumes:** each attempt has its own (local-path on kind, Longhorn later), kept while stopped ([ticket](https://github.com/pedagog-org/pedagog/issues/131#issuecomment-7730033782)).
@@ -146,20 +146,20 @@ Detail: [What protects a session without Safe Exam Browser](https://github.com/p
   - A one-time link gives that host its own cookie, which Traefik ForwardAuth checks.
   - The app's sign-in cookie never reaches a pod.
 - **A session image without the hidden tests or solution.**
-- **`session.network`** (default deny); the api, where the agent's endpoint lives, is the only other egress. Session pods have no DNS.
+- **`session.network`** (default deny); the api, where the daemon's endpoint lives, is the only other egress. Session pods have no DNS.
 - **Hardened pods.**
 - **File transfer:** `file_uploads` and `file_downloads`, runtime params of the workspace platform (both default off), shown together as File transfer (see Runtime params).
 - **Instructors get a read-only live view** in a second code-server.
 
-### The agent's endpoint and DNS
+### The daemon's endpoint and DNS
 Decided with the user on 2026-12-20, while reviewing the infrastructure PR (#165).
 
-- **The agent's endpoint is on the api, not jobs.**
-  - The agent shares its pod's network with student code, so whatever the agent can reach, student code can too. jobs' `/internal` routes are unauthenticated.
-  - The agent calls the api with its session-scoped token, and the api's own auth and the student's permissions apply.
+- **The daemon's endpoint is on the api, not jobs.**
+  - The daemon shares its pod's network with student code, so whatever the daemon can reach, student code can too. jobs' `/internal` routes are unauthenticated.
+  - The daemon calls the api with its session-scoped token, and the api's own auth and the student's permissions apply.
   - Session egress allows only the api. There's no route to jobs.
 - **Session pods have no DNS.** DNS would be a channel out of an exam ([#149](https://github.com/pedagog-org/pedagog/issues/149)).
-  - The controller gives the agent the api's address in an environment variable.
+  - The controller gives the daemon the api's address in an environment variable.
   - Sessions whose `session.network` allows hosts get Cilium DNS name rules later ([#166](https://github.com/pedagog-org/pedagog/issues/166)).
 
 ### Runtime params
@@ -229,13 +229,13 @@ Decided with the user on 2026-12-20.
 ### Jobs
 - **Sessions controller** (one replica, under an advisory lock, like admission):
   - admits from `session_queue` against the `pedagog-sessions` quota;
-  - creates each attempt's PVC, pod (code-server + agent + init), Service and IngressRoute (owner-referenced);
+  - creates each attempt's PVC, pod (code-server + daemon + init), Service and IngressRoute (owner-referenced);
   - watches readiness, then sets `ready_at` on the first ready;
   - stops pods at their end, on idle, on staff action, or on a new build when asked;
-  - runs the final-copy Job when the agent is gone;
+  - runs the final-copy Job when the daemon is gone;
   - deletes volumes and checkpoints per retention;
   - gives each pod the api's address in an environment variable (no DNS).
-- **Intake** takes workspace submissions that the api passes on from the agent, skipping `strip` and `archives` and dropping the rebuildable folders first.
+- **Intake** takes workspace submissions that the api passes on from the daemon, skipping `strip` and `archives` and dropping the rebuildable folders first.
 - **Ingredients:** Open VSX VSIX files, with the sha256 locked on first fetch.
 
 ### Api
@@ -248,7 +248,7 @@ Decided with the user on 2026-12-20.
   - `POST …/sessions/{id}/time` (`{add | set_end}`), `/stop`, `/continue`, `/end`, `/reset` (`{keep_time | new_attempt}`), `/restart`, `/view`, `/attempts` (allow another), `/message`;
   - bulk forms of time and continue;
   - `POST …/assignments/{a}/sessions/move` (to the current build).
-- **The agent endpoint** (on the api, not jobs; see The agent's endpoint and DNS): authenticated by the session-scoped token, with the student's permissions:
+- **The daemon endpoint** (on the api, not jobs; see The daemon's endpoint and DNS): authenticated by the session-scoped token, with the student's permissions:
   - a live stream of the clock, staff changes and notices;
   - uploads for checkpoints, snapshots and submissions (manifest plus missing blobs);
   - restore manifests;
@@ -257,8 +257,8 @@ Decided with the user on 2026-12-20.
 - **Admin:** `DELETE …/attempts/{id}/files` with a reason.
 - **Types:** everything is typed in `core::api`, like the results pages.
 
-### Agent, command and extension
-- **Agent** (`crates/daemon`):
+### Daemon, command and extension
+- **Daemon** (`crates/daemon`):
   - talks localhost HTTP to the extension and command;
   - keeps one stream to the api, at the address in its environment (no DNS);
   - walks and tars the files with the snapshot rules, hashing each file;
@@ -270,7 +270,7 @@ Decided with the user on 2026-12-20.
   - **Pieces:** sidebar webview, status bar, notifications, file decorations, quick pick, "Still working?".
   - **Host:** `extensionKind: ["workspace"]`.
 - **Image:**
-  - `pedagog/agent`, built in CI like `jobs-init`;
+  - `pedagog/daemon`, built in CI like `jobs-init`;
   - an init container copies `bin/pedagog` and the extension to `/opt/pedagog`;
   - code-server's `extensions.json` points at it (the spike checks how).
 
@@ -279,7 +279,7 @@ Decided with the user on 2026-12-20.
 - **Hosts:** a `*.ws.localhost` entry point on kind with TLS, and the port mapping.
 - **Namespace `pedagog-sessions`:** ResourceQuota, a LimitRange with the defaults (0.25 CPU and 512 MiB requested, 1 CPU and 1.5 GiB limit), and NetworkPolicies:
   - ingress only from Traefik;
-  - egress only to the api's pods (the agent's endpoint), and no DNS; `session.network`'s hosts get Cilium DNS name rules later.
+  - egress only to the api's pods (the daemon's endpoint), and no DNS; `session.network`'s hosts get Cilium DNS name rules later.
 - **RBAC** for `jobs` there: pods, PVCs, Services, IngressRoutes, Jobs.
 - **The flag:** `PEDAGOG_SESSIONS` (off by default) gates the start endpoints and pages.
 
@@ -291,7 +291,7 @@ Each ticket holds its own rejected options. The ones that shaped the plan:
 - **A separate session window** (starts-from and ends-at dates of its own): rejected for the existing dates.
 - **The full limit regardless of the close,** or a separate last-start time: the close cuts the session instead, with a warning.
 - **Auto-submitting at the end:** for later (`on_end`); this plan never submits for a student.
-- **The server pulling files (exec tar) with no agent,** or the client uploading files: an agent holds the token and does the work instead.
+- **The server pulling files (exec tar) with no daemon,** or the client uploading files: a daemon holds the token and does the work instead.
 - **A path on the app's host** (`/s/<id>/`), or an api reverse proxy: rejected for a host per session, which keeps the app's cookie and origin away from student code.
 - **Extensions on a live volume,** changeable without rebuilding: baked and pinned instead. Packs are resolved later, if at all.
 - **Pre-pulling and warm pods:** add them if measurements call for it.
@@ -303,7 +303,7 @@ Each ticket holds its own rejected options. The ones that shaped the plan:
 
 - **The extension's route:** the spike decides between Rust via wasm-bindgen and the TypeScript shell. It also checks whether `#[wasm_bindgen(module = "vscode")]` can import the VS Code API, loading from `/opt/pedagog/ext`, a Leptos page in the webview, and the wasm size.
 - **Saving editors before checkpoints and the final copy:** whether the extension should save open editors first when a tab is open. The user left VS Code's autosave at its default; this is a separate flush.
-- **Closing an older tab's open connection** when a newer tab takes over: ForwardAuth checks only new requests. Options are the agent telling the extension, or restarting code-server's connection.
+- **Closing an older tab's open connection** when a newer tab takes over: ForwardAuth checks only new requests. Options are the daemon telling the extension, or restarting code-server's connection.
 - **The resource defaults:** set from the start-time measurements (PR 15).
 - **Longhorn and NFS on the Pi:** later, with the Pi cluster.
 
@@ -368,18 +368,18 @@ Each merges to main once reviewed and green, behind `PEDAGOG_SESSIONS`; each upd
    - **tests:** a kind e2e routes a test pod through an IngressRoute with ForwardAuth.
 7. **Sessions core** (`feat/sessions-core`):
    - **store:** 0026 and 0027;
-   - **jobs:** the controller (queue, pods, volumes, routes, readiness, ends, idle stop via the agent's heartbeat, newest tab; the api's address in each pod's environment, since session pods have no DNS);
-   - **api:** start, mine, end, the one-time link, ForwardAuth, session-scoped tokens for the agent endpoint (which lives on the api, not jobs: decided 2026-12-20), and the staff time, stop, continue, end and restart actions with History;
+   - **jobs:** the controller (queue, pods, volumes, routes, readiness, ends, idle stop via the daemon's heartbeat, newest tab; the api's address in each pod's environment, since session pods have no DNS);
+   - **api:** start, mine, end, the one-time link, ForwardAuth, session-scoped tokens for the daemon endpoint (which lives on the api, not jobs: decided 2026-12-20), and the staff time, stop, continue, end and restart actions with History;
    - **events:** session changes on the existing channels;
    - **tests:**
      - store tests: the queue and one live session per attempt;
      - api tests: ForwardAuth (wrong user, ended, older tab), time changes, the fit warning;
      - kind e2e: start → ready → the clock → + time → the end stops the pod.
-8. **The agent and its image** (`feat/session-agent`):
-   - **agent:** `crates/daemon`, the `pedagog/agent` image and its init copy, the token Secret, the agent endpoint (on the api) and stream;
+8. **The daemon and its image** (`feat/session-daemon`):
+   - **daemon:** `crates/daemon`, the `pedagog/daemon` image and its init copy, the token Secret, the daemon endpoint (on the api) and stream;
    - **files:** checkpoints, snapshots with dedupe (0028), restore, `~/history`, the final copy and the fallback Job;
-   - **tests:** the agent's tests for the snapshot rules and dedupe; jobs tests for the fallback Job; the kind e2e kills a pod mid-session and refills from the checkpoint.
-9. **The `pedagog` command** (`feat/pedagog-cli`): `submit [--watch] [--end]`, `end`, `attempts`, `results`, `restore [--undo]` through the agent; tests against a fake agent.
+   - **tests:** the daemon's tests for the snapshot rules and dedupe; jobs tests for the fallback Job; the kind e2e kills a pod mid-session and refills from the checkpoint.
+9. **The `pedagog` command** (`feat/pedagog-cli`): `submit [--watch] [--end]`, `end`, `attempts`, `results`, `restore [--undo]` through the daemon; tests against a fake daemon.
 10. **The VS Code extension** (`feat/vscode-extension`), by the spike's route:
    - **pieces:** the sidebar (clock, Submit, Submit and end, results, submissions, Restore, What's submitted), the status bar, notifications, Explorer marks, the submit quick pick, "Still working?" and the opened-elsewhere close;
    - **tests:** unit tests on the Rust side; a kind e2e drives code-server headless to submit.
