@@ -76,13 +76,17 @@ pub fn step_parts(s: &Step) -> (&'static str, &'static str, &'static str, String
     }
 }
 
-/// One timing's hidden tests in a line, the deadline dated when known:
-/// "2 hidden tests · 5 points · results after the deadline (Fri, Oct 23 · 11:59 PM)".
-pub fn hidden_line(g: &HiddenGroup, deadline: Option<&str>) -> String {
-    match (g.until, deadline) {
-        (Until::Deadline, Some(d)) => format!("{} ({d})", g.said()),
-        _ => g.said(),
-    }
+/// One timing's hidden tests, a line each named one and one for the rest, the
+/// deadline dated when known: "2 hidden tests · 5 points · results after the
+/// deadline (Fri, Oct 23 · 11:59 PM)".
+pub fn hidden_lines(g: &HiddenGroup, deadline: Option<&str>) -> Vec<String> {
+    g.lines()
+        .into_iter()
+        .map(|line| match (g.until, deadline) {
+            (Until::Deadline, Some(d)) => format!("{line} ({d})"),
+            _ => line,
+        })
+        .collect()
 }
 
 /// How many levels of a test's items and parts indent; deeper ones show
@@ -176,7 +180,7 @@ pub fn Results(view: StudentView, deadline: Option<String>) -> impl IntoView {
     let hidden: Vec<String> = view
         .hidden
         .iter()
-        .map(|g| hidden_line(g, deadline.as_deref()))
+        .flat_map(|g| hidden_lines(g, deadline.as_deref()))
         .collect();
     let label = format!("{} of {} points", points(view.score), points(view.total));
     view! {
@@ -530,24 +534,32 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_line_dates_the_deadline() {
+    fn hidden_lines_date_the_deadline() {
         let g = |until| HiddenGroup {
             until,
             tests: 2,
             parts: 0,
             points: 5.0,
             extra_credit: 0.0,
+            named: vec![pedagog_core::view::NamedHidden {
+                name: "handles empty list".into(),
+                points: 2.0,
+                extra_credit: 0.0,
+            }],
         };
         assert_eq!(
-            hidden_line(&g(Until::Deadline), Some("Fri, Oct 23 · 11:59 PM")),
-            "2 hidden tests · 5 points · results after the deadline (Fri, Oct 23 · 11:59 PM)"
+            hidden_lines(&g(Until::Deadline), Some("Fri, Oct 23 · 11:59 PM")),
+            [
+                "handles empty list · 2 points · results after the deadline (Fri, Oct 23 · 11:59 PM)",
+                "2 hidden tests · 5 points · results after the deadline (Fri, Oct 23 · 11:59 PM)"
+            ]
         );
         assert_eq!(
-            hidden_line(&g(Until::Deadline), None),
+            hidden_lines(&g(Until::Deadline), None)[1],
             "2 hidden tests · 5 points · results after the deadline"
         );
         assert_eq!(
-            hidden_line(&g(Until::Release), Some("Fri, Oct 23 · 11:59 PM")),
+            hidden_lines(&g(Until::Release), Some("Fri, Oct 23 · 11:59 PM"))[1],
             "2 hidden tests · 5 points · results when released"
         );
     }

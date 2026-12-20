@@ -980,7 +980,14 @@ mod browser {
             hidden_never: true,
             hidden: vec![
                 hidden(Until::Deadline, 1, 0, 2.0, 0.0),
-                hidden(Until::Release, 2, 1, 6.0, 2.0),
+                HiddenGroup {
+                    named: vec![pedagog_core::view::NamedHidden {
+                        name: "handles empty list".into(),
+                        points: 2.0,
+                        extra_credit: 0.0,
+                    }],
+                    ..hidden(Until::Release, 2, 1, 6.0, 2.0)
+                },
                 hidden(Until::Never, 1, 0, 3.0, 0.0),
             ],
         }
@@ -993,6 +1000,7 @@ mod browser {
             parts,
             points,
             extra_credit: extra,
+            named: Vec::new(),
         }
     }
 
@@ -1023,29 +1031,41 @@ mod browser {
             lines,
             [
                 "1 hidden test · 2 points · results after the deadline",
+                "handles empty list · 2 points · results when released",
                 "2 hidden tests and 1 hidden part · 6 points, plus up to 2 extra credit · results when released",
                 "1 hidden test · 3 points · results not shown",
             ]
         );
-        assert_eq!(all(&page, ".hidden-note svg").len(), 3, "a lock on each");
+        assert_eq!(all(&page, ".hidden-note svg").len(), 4, "a lock on each");
         assert_eq!(
             all(&page, "details.test").len(),
             2,
-            "hidden tests aren't listed"
+            "hidden tests aren't listed as tests"
         );
 
+        let mut unnamed = graded();
+        unnamed.tests[1].name = "Test 4".into();
         let none = outcome(mine(
             RunState::Graded,
             Some(StudentView {
                 hidden: vec![],
                 hidden_until: vec![],
                 hidden_never: false,
-                ..graded()
+                ..unnamed
             }),
         ));
         assert!(
             all(&none, ".hidden-note").is_empty(),
             "nothing worth points hidden: nothing said"
+        );
+        let names: Vec<String> = all(&none, ".tname")
+            .iter()
+            .map(|n| n.text_content().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            names,
+            ["append", "Test 4"],
+            "a hidden name goes by its number"
         );
     }
 
