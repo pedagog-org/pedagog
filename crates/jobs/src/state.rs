@@ -17,4 +17,6 @@ pub struct AppState {
     pub config: Arc<Config>,
     /// The data namespace's maintenance (registry GC, volume sizes).
     pub maintenance: Arc<Maintenance>,
+    /// The sessions namespace, when sessions are on.
+    pub sessions: Option<pedagog_k8s::sessions::Sessions>,
 }
