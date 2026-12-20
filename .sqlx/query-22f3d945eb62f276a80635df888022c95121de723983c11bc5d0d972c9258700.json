@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT results::text AS \"results!\" FROM grading_runs\n            WHERE build_id = $1 AND status = 'graded' AND results IS NOT NULL\n            ORDER BY id DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "results!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "22f3d945eb62f276a80635df888022c95121de723983c11bc5d0d972c9258700"
+}

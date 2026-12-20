@@ -18,7 +18,7 @@ use pedagog_core::recipe::policy::{
     Rules, spoken, workspace_key,
 };
 use pedagog_core::results::Results;
-use pedagog_core::view::student_view;
+use pedagog_core::view::every_score_shown;
 use pedagog_store::db::assignments as db;
 use pedagog_store::{Assignment, CourseRole};
 use serde::Deserialize;
@@ -41,6 +41,9 @@ pub struct Policy {
     pub released_at: Option<String>,
     /// The current build's validation results, to list tests from.
     pub tests: Option<Results>,
+    /// Without them, some graded run's results on the current build: the
+    /// same tests, to read their score visibility from.
+    pub graded: Option<Results>,
     /// Students' own policies, by user id: edits over the course's.
     pub students: HashMap<i64, PolicyEdits>,
 }
@@ -77,24 +80,22 @@ impl Policy {
         self.rules_for(user).counting().highest()
     }
 
-    /// Whether the student `user` may be told which submission counts: not
-    /// while their highest-scoring one counts and some of the score is hidden
-    /// from them (or unknown: no validation results), as which counts would
-    /// tell them about the hidden tests.
+    /// Whether the student `user` may be told which submission counts: under
+    /// highest, only once every score they're graded on is visible to them,
+    /// read from the validation results, else a graded run's, else unknown
+    /// (hidden), as which counts would tell them about the hidden tests.
     pub fn which_counts_shown(&self, user: Option<i64>) -> bool {
         if !self.highest_for(user) {
             return true;
         }
-        let Some(tests) = &self.tests else {
+        let Some(results) = self.tests.as_ref().or(self.graded.as_ref()) else {
             return false;
         };
-        let view = student_view(
-            tests,
-            &tests.visibilities(),
+        every_score_shown(
+            results,
             self.dates_for(user).ended(OffsetDateTime::now_utc()),
             self.released_at.is_some(),
-        );
-        view.hidden_until.is_empty() && !view.hidden_never
+        )
     }
 
     /// `user`'s clock: their window and time limit.
@@ -157,6 +158,13 @@ pub async fn policy_of(state: &AppState, a: &Assignment) -> Result<Policy, ApiEr
         .as_ref()
         .and_then(|b| b.results.as_deref())
         .and_then(|r| serde_json::from_str::<Results>(r).ok());
+    let graded = match (&tests, build.as_ref()) {
+        (None, Some(b)) => pedagog_store::db::submissions::graded_results_on(&state.pool, b.id)
+            .await
+            .map_err(|e| internal("reading a graded run", e))?
+            .and_then(|r| serde_json::from_str::<Results>(&r).ok()),
+        _ => None,
+    };
     let workspace = file.workspace.is_some()
         || build
             .as_ref()
@@ -183,6 +191,7 @@ pub async fn policy_of(state: &AppState, a: &Assignment) -> Result<Policy, ApiEr
         workspace,
         released_at: course.released_at,
         tests,
+        graded,
         students,
     })
 }

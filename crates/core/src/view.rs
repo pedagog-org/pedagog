@@ -266,6 +266,15 @@ pub fn student_view(
     view
 }
 
+/// Whether a student sees every score these results grade them on now: each
+/// test's `score` visibility, as tightened by its rubric items and parts
+/// (`after_end` once their end has passed or on release, `after_publish` on
+/// release, `hidden` never).
+pub fn every_score_shown(results: &Results, ended: bool, released: bool) -> bool {
+    let view = student_view(results, &results.visibilities(), ended, released);
+    view.hidden_until.is_empty() && !view.hidden_never
+}
+
 /// A test with every part shown, its error as the framework reported it
 /// (staff, and the reference solution's results).
 pub fn full_test(t: &TestResult) -> ShownTest {
@@ -399,6 +408,36 @@ mod tests {
 
     fn vis(r: &Results) -> Vec<TestVisibility> {
         r.tests.iter().map(|t| t.visibility).collect()
+    }
+
+    #[test]
+    fn every_score_is_shown_once_its_visibility_allows() {
+        let with = |score: &str| {
+            let mut r = results();
+            r.tests.truncate(2);
+            r.tests[1].visibility.score = serde_json::from_value(score.into()).unwrap();
+            r
+        };
+        let visible = with("visible");
+        assert!(every_score_shown(&visible, false, false));
+        let after_end = with("after_end");
+        assert!(
+            !every_score_shown(&after_end, false, false),
+            "before the end"
+        );
+        assert!(every_score_shown(&after_end, true, false), "after the end");
+        assert!(every_score_shown(&after_end, false, true), "or on release");
+        let after_publish = with("after_publish");
+        assert!(
+            !every_score_shown(&after_publish, true, false),
+            "ended, not released"
+        );
+        assert!(every_score_shown(&after_publish, false, true), "released");
+        assert!(!every_score_shown(&with("hidden"), true, true), "never");
+        // A part's own score visibility tightens its test's (row space waits for release).
+        let parts = format_3();
+        assert!(parts.tests[0].visibility.score == Visibility::Visible);
+        assert!(!every_score_shown(&parts, true, false));
     }
 
     #[test]

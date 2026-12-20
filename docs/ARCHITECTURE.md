@@ -251,9 +251,13 @@ Each test's result has four parts, each with its own visibility: `visible`, `hid
   later one; one that couldn't be graded counts as 0; one still being graded waits
   unless nothing has finished. Staff may activate another (`hammer submissions activate
   <id>`), until the student submits again (a newer arrival ends it, and the rule picks
-  again across all of them). Under `highest`, while any of the score is hidden from a
-  student (or unknown, with no validation results), they're told only that their
-  highest-scoring submission counts, not which: their latest stands for it on their
+  again across all of them). Under `highest`, a student is told which counts only once
+  every score they're graded on is visible to them: each test's `score` visibility, as
+  its rubric items and parts tighten it (`after_end` once their end has passed or on
+  release, `after_publish` on release, `hidden` never), read from the current build's
+  validation results, else any graded run's on that build (the same tests), else
+  taken as hidden. Until then they're told only that their highest-scoring submission
+  counts, not which: their latest stands for it on their
   pages, unless staff activated one. Staff see which counts and why ("counts · highest
   score"). Activating one graded on an outdated build regrades it first
   (`--tell` says who hears); it counts at once, with no score until then. Undo

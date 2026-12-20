@@ -930,6 +930,19 @@ pub async fn submissions_by_id(pool: &PgPool, ids: &[i64]) -> sqlx::Result<Vec<S
         .collect()
 }
 
+/// The results of some graded run on `build` (JSON text), when its
+/// validation left none: the same tests, so the same visibility.
+pub async fn graded_results_on(pool: &PgPool, build: i64) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar!(
+        r#"SELECT results::text AS "results!" FROM grading_runs
+            WHERE build_id = $1 AND status = 'graded' AND results IS NOT NULL
+            ORDER BY id DESC LIMIT 1"#,
+        build
+    )
+    .fetch_optional(pool)
+    .await
+}
+
 /// Each submission's latest run (the one shown).
 pub async fn latest_runs(pool: &PgPool, submissions: &[i64]) -> sqlx::Result<Vec<GradingRun>> {
     select_runs!(
@@ -2282,6 +2295,21 @@ pub(crate) mod tests {
         .id;
         assert_eq!(batch_notify(&pool, batch).await?, Some(Notify::Changed));
         assert_eq!(batch_notify(&pool, batch + 1).await?, None);
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn a_builds_graded_results_come_from_a_graded_run(pool: PgPool) -> sqlx::Result<()> {
+        let build = current_build(&pool, "ll", "img-a").await?;
+        let failed = submit(&pool, "s1", build).await?;
+        abandon_run(&pool, failed.run_id, "no plan").await?;
+        assert_eq!(graded_results_on(&pool, build).await?, None, "errors don't");
+        let ok = submit(&pool, "s2", build).await?;
+        graded(&pool, ok.run_id, 4.0).await?;
+        assert_eq!(
+            graded_results_on(&pool, build).await?.as_deref(),
+            Some("{}")
+        );
         Ok(())
     }
 

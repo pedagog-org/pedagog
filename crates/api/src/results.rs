@@ -1504,7 +1504,7 @@ mod tests {
         let (url, outbox) = serve(pool.clone()).await;
         let alice = login(&url, &outbox, "alice@ufl.edu").await;
 
-        // No validation results: what's hidden isn't known, so nothing is said.
+        // No validation results: a graded run's say some scores are hidden.
         let mine: MyResults = serde_json::from_value(
             json(get(&format!("{url}{BASE}/my-results"), &alice).await).await,
         )
@@ -1549,6 +1549,85 @@ mod tests {
             (mine.submission, mine.counts, mine.counts_hidden),
             (best, true, false)
         );
+        Ok(())
+    }
+
+    /// RESULTS with every test's score visible but `stress`'s, which is `vis`.
+    fn scores_visible_but_stress(vis: &str) -> String {
+        RESULTS
+            .replace(r#""score": "hidden""#, r#""score": "visible""#)
+            .replace(
+                r#""score": "after_publish""#,
+                &format!(r#""score": "{vis}""#),
+            )
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn which_counts_follows_score_visibility_by_source_and_time(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let (a, b) = course(&pool).await?;
+        let policy = |json: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query("UPDATE assignments SET policy_overrides = $2::jsonb WHERE id = $1")
+                    .bind(a)
+                    .bind(json)
+                    .execute(&pool)
+                    .await
+            }
+        };
+        let validation = |results: Option<String>| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query("UPDATE assignment_builds SET results = $2::jsonb WHERE id = $1")
+                    .bind(b)
+                    .bind(results)
+                    .execute(&pool)
+                    .await
+            }
+        };
+        policy(r#"{"count_attempt": "highest"}"#).await?;
+        graded(&pool, a, b, "alice@ufl.edu", Some(ErrorKind::Load)).await?;
+        let (url, outbox) = serve(pool.clone()).await;
+        let alice = login(&url, &outbox, "alice@ufl.edu").await;
+        let hidden = || async {
+            serde_json::from_value::<MyResults>(
+                json(get(&format!("{url}{BASE}/my-results"), &alice).await).await,
+            )
+            .unwrap()
+            .counts_hidden
+        };
+
+        // Nothing to read visibility from: hidden.
+        assert!(hidden().await, "no validation results, no graded run");
+
+        // A graded run on the build (anyone's) with every score visible.
+        let bobs = graded(&pool, a, b, "bob@ufl.edu", None).await?;
+        sqlx::query("UPDATE grading_runs SET results = $2::jsonb WHERE submission_id = $1")
+            .bind(bobs)
+            .bind(scores_visible_but_stress("visible"))
+            .execute(&pool)
+            .await?;
+        assert!(!hidden().await, "a graded run's results say so");
+
+        // The validation results come first: stress after the end.
+        validation(Some(scores_visible_but_stress("after_end"))).await?;
+        assert!(hidden().await, "before the end");
+        policy(r#"{"count_attempt": "highest", "dates": {"due": "2020-01-01T00:00:00Z"}}"#).await?;
+        assert!(!hidden().await, "after the end");
+
+        // Stress on release: the end isn't enough.
+        validation(Some(scores_visible_but_stress("after_publish"))).await?;
+        assert!(hidden().await, "ended, not released");
+        sqlx::query("UPDATE assignments SET released_at = now() WHERE id = $1")
+            .bind(a)
+            .execute(&pool)
+            .await?;
+        assert!(!hidden().await, "released");
+
+        validation(Some(scores_visible_but_stress("hidden"))).await?;
+        assert!(hidden().await, "hidden never shows");
         Ok(())
     }
 
