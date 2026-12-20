@@ -2,6 +2,8 @@
 //! personas, end-to-end tests, pre-commit checks), so none of them is a shell
 //! script. `just` recipes call these.
 
+mod review;
+
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
@@ -116,6 +118,17 @@ enum Task {
         port: u16,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+    /// Put kind on a pull request's build, with review accounts and a course,
+    /// and print where to find them.
+    Review {
+        pr: u32,
+        /// Recreate the cluster first (kind-up, then kind-deploy).
+        #[arg(long)]
+        fresh: bool,
+        /// Upload this assignment into the review course.
+        #[arg(long)]
+        assignment: Option<String>,
     },
     /// Run an assignment image: WORKDIR (default .) at /workspace, PORT (default 8080) exposed.
     Run {
@@ -251,12 +264,14 @@ fn run(task: Task) -> Result<()> {
         Task::KindLoad { image } => {
             if image == "jobs" || image == "all" {
                 load(
+                    &root(),
                     "crates/jobs/Containerfile",
                     None,
                     "localhost/pedagog/jobs:dev",
                     "jobs-image.tar",
                 )?;
                 load(
+                    &root(),
                     "crates/jobs/Containerfile",
                     Some("init"),
                     "localhost/pedagog/jobs-init:dev",
@@ -265,6 +280,7 @@ fn run(task: Task) -> Result<()> {
             }
             if image == "api" || image == "all" {
                 load(
+                    &root(),
                     "crates/api/Containerfile",
                     None,
                     "localhost/pedagog/api:dev",
@@ -280,7 +296,7 @@ fn run(task: Task) -> Result<()> {
             }
             Ok(())
         }
-        Task::KindDeploy => kind_deploy(),
+        Task::KindDeploy => kind_deploy(&root()),
         Task::KindAddAdmin { email } => shown(&mut kubectl(&[
             "-n",
             "pedagog-system",
@@ -330,23 +346,7 @@ fn run(task: Task) -> Result<()> {
                 .map_err(|e| e.to_string())?;
             println!("{reply}");
             if wait {
-                let running = || {
-                    pedagog_e2e::sql("SELECT count(*) FROM build_runs WHERE status = 'running'")
-                        .unwrap_or_default()
-                };
-                if !pedagog_e2e::wait_for(std::time::Duration::from_secs(45 * 60), || {
-                    running() == "0"
-                }) {
-                    return Err("OS builds still running after 45 minutes".into());
-                }
-                let failed = pedagog_e2e::sql(
-                    "SELECT count(*) FROM (SELECT DISTINCT ON (os_id) status FROM build_runs
-                      ORDER BY os_id, id DESC) latest WHERE status = 'failed'",
-                )?;
-                if failed != "0" {
-                    return Err(format!("{failed} OS build(s) failed"));
-                }
-                println!("OS images built");
+                wait_os_builds()?;
             }
             Ok(())
         }
@@ -485,6 +485,11 @@ fn run(task: Task) -> Result<()> {
                 .args(&args);
             shown(&mut cmd)
         }
+        Task::Review {
+            pr,
+            fresh,
+            assignment,
+        } => review::review(pr, fresh, assignment.as_deref()),
         Task::E2e {
             reuse,
             web_dev,
@@ -506,6 +511,26 @@ fn run(task: Task) -> Result<()> {
             shown(&mut cmd)
         }
     }
+}
+
+/// Wait until no OS build is running, and fail if the latest of any failed.
+fn wait_os_builds() -> Result<()> {
+    let running = || {
+        pedagog_e2e::sql("SELECT count(*) FROM build_runs WHERE status = 'running'")
+            .unwrap_or_default()
+    };
+    if !pedagog_e2e::wait_for(std::time::Duration::from_secs(45 * 60), || running() == "0") {
+        return Err("OS builds still running after 45 minutes".into());
+    }
+    let failed = pedagog_e2e::sql(
+        "SELECT count(*) FROM (SELECT DISTINCT ON (os_id) status FROM build_runs
+          ORDER BY os_id, id DESC) latest WHERE status = 'failed'",
+    )?;
+    if failed != "0" {
+        return Err(format!("{failed} OS build(s) failed"));
+    }
+    println!("OS images built");
+    Ok(())
 }
 
 fn hammer(args: &[&str]) -> Command {
@@ -748,15 +773,34 @@ fn save_args<'a>(engine: &str, archive: &'a str, tag: &'a str) -> Vec<&'a str> {
     args
 }
 
-fn load(containerfile: &str, target: Option<&str>, tag: &str, archive: &str) -> Result<()> {
+/// Build an image from the checkout at `dir` and load it into the kind node.
+fn load(
+    dir: &Path,
+    containerfile: &str,
+    target: Option<&str>,
+    tag: &str,
+    archive: &str,
+) -> Result<()> {
     keep_build_cache();
-    let mut build = vec!["build", "-f", containerfile, "-t", tag];
+    shown(&mut build_image(dir, containerfile, target, tag))?;
+    load_image(tag, archive)
+}
+
+/// `podman build` of `containerfile` with `dir` as the context.
+fn build_image(dir: &Path, containerfile: &str, target: Option<&str>, tag: &str) -> Command {
+    let mut cmd = Command::new(engine());
+    cmd.args(["build", "-f", containerfile, "-t", tag])
+        .current_dir(dir);
     if let Some(t) = target {
-        build.extend_from_slice(&["--target", t]);
+        cmd.args(["--target", t]);
     }
-    build.push(".");
-    shown(&mut here(&engine(), &build))?;
-    let archive = Path::new("target").join(archive).display().to_string();
+    cmd.arg(".");
+    cmd
+}
+
+/// Save a built image and load it into the kind node.
+fn load_image(tag: &str, archive: &str) -> Result<()> {
+    let archive = root().join("target").join(archive).display().to_string();
     let engine = engine();
     shown(&mut here(&engine, &save_args(&engine, &archive, tag)))?;
     shown(&mut kind(&[
@@ -771,11 +815,11 @@ fn load(containerfile: &str, target: Option<&str>, tag: &str, archive: &str) -> 
 /// Kustomizations holding CRDs that the kind overlay's resources use.
 const CRDS: [&str; 2] = ["deploy/base/cert-manager", "deploy/base/traefik/crds"];
 
-/// Apply the kind overlay. Its Certificates and Issuers need cert-manager's
-/// CRDs and webhook, so those go first.
-fn kind_deploy() -> Result<()> {
+/// Apply the kind overlay from the checkout at `dir`. Its Certificates and
+/// Issuers need cert-manager's CRDs and webhook, so those go first.
+fn kind_deploy(dir: &Path) -> Result<()> {
     for crds in CRDS {
-        shown(kubectl(&["apply", "-k", crds]).current_dir(root()))?;
+        shown(kubectl(&["apply", "-k", crds]).current_dir(dir))?;
     }
     shown(&mut kubectl(&[
         "wait",
@@ -794,9 +838,7 @@ fn kind_deploy() -> Result<()> {
     ]))?;
     // A webhook that just turned ready can refuse for a few seconds while its CA is injected.
     let mut tries = 0;
-    while let Err(why) =
-        shown(kubectl(&["apply", "-k", "deploy/overlays/kind"]).current_dir(root()))
-    {
+    while let Err(why) = shown(kubectl(&["apply", "-k", "deploy/overlays/kind"]).current_dir(dir)) {
         tries += 1;
         if tries == 6 {
             return Err(why);
