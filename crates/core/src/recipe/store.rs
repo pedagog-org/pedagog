@@ -393,6 +393,23 @@ impl Loadable for PlatformRecipe {
             });
             return;
         }
+        let runtime = crate::recipe::runtime::problems(
+            &self.hooks.build.params,
+            self.platform.has_session(),
+            &self.hooks.build.steps,
+            &self.hooks.entrypoint,
+            &self.hooks.ports,
+        );
+        if !runtime.is_empty() {
+            errors.extend(runtime.into_iter().map(|p| LoadError {
+                path: path.to_owned(),
+                message: format!(
+                    "platform {:?}: {p}: ignoring this file",
+                    self.platform.as_str()
+                ),
+            }));
+            return;
+        }
         store
             .platforms
             .entry(self.platform.clone())
@@ -613,6 +630,33 @@ mod tests {
         let store = fixture_store(&[("os/a.yaml", OS), ("platforms/upload.yaml", upload)]).unwrap();
         let os = OsId::try_from("os-a".to_owned()).unwrap();
         assert!(store.platform(PlatformKind::Upload, &os).is_some());
+    }
+
+    #[test]
+    fn a_platform_with_bad_runtime_params_is_ignored() {
+        let workspace = "platform: workspace\nos: os-a\nhooks:\n  build:\n    params:\n      terminal: {type: bool, default: true, runtime: true, label: Terminal}\n    steps:\n      - run: ['test {terminal} = true']\n  entrypoint: [run]\n";
+        let upload = "platform: upload\nos: os-a\nhooks:\n  build:\n    params:\n      x: {type: bool, default: true, runtime: true, label: X}\n    steps: []\n";
+        let errs = load_errors(&[
+            ("os/a.yaml", OS),
+            ("platforms/workspace.yaml", workspace),
+            ("platforms/upload.yaml", upload),
+        ]);
+        assert_eq!(errs.len(), 2, "{errs:?}");
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("\"workspace\": {terminal} is a runtime param")),
+            "{errs:?}"
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("\"upload\": runtime params need a session")),
+            "{errs:?}"
+        );
+        let fine = workspace.replace("test {terminal} = true", "true");
+        let store =
+            fixture_store(&[("os/a.yaml", OS), ("platforms/workspace.yaml", &fine)]).unwrap();
+        let os = OsId::try_from("os-a".to_owned()).unwrap();
+        assert!(store.platform(PlatformKind::Workspace, &os).is_some());
     }
 
     #[test]

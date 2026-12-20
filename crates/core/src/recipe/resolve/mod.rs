@@ -10,13 +10,14 @@ use crate::recipe::os::PkgArg;
 use crate::recipe::platform::{PlatformKind, PlatformSpec, check_submission_dir};
 use crate::recipe::primitives::ingredient::pins;
 use crate::recipe::primitives::{
-    ArgHook, Command, Ingredient, OsId, ParamVal, Pin, PkgName, Step, Target, ToolchainId,
-    ToolchainRef,
+    ArgHook, Command, HookParams, Ingredient, OsId, ParamVal, Pin, PkgName, Step, Target,
+    ToolchainId, ToolchainRef,
 };
 use crate::recipe::render::{
     AssignmentFiles, BuildPlan, ImageSpec, Layer, LayerSource, ResolvedStep, Runtime,
     ToolchainOrigin,
 };
+use crate::recipe::runtime::{self, RuntimeParam};
 use crate::recipe::store::RecipeStore;
 use crate::recipe::toolchain::ToolchainRecipe;
 
@@ -27,7 +28,7 @@ pub use error::{ConflictEntry, ResolveError};
 pub use packages::{
     PackageError, ResolvedPackage, packages_report, packages_warning, resolve_packages,
 };
-use params::{interpolate, interpolate_args, resolve_params};
+use params::{interpolate, interpolate_args, resolve_one};
 
 const STUDENT_USER: &str = "student";
 
@@ -84,6 +85,7 @@ pub fn resolve(
         runtime: Runtime {
             user: STUDENT_USER.to_owned(),
             entrypoint: platform.entrypoint,
+            params: platform.runtime_params,
         },
         ports: platform.ports,
         network: env.network.clone(),
@@ -136,6 +138,7 @@ struct PlatformArtifact {
     layer: Layer,
     entrypoint: Vec<String>,
     ports: Vec<u16>,
+    runtime_params: Vec<RuntimeParam>,
 }
 
 fn platform_artifact(
@@ -151,7 +154,9 @@ fn platform_artifact(
                 kind: spec.kind.clone(),
                 os: os.id.clone(),
             })?;
-    let params = resolve_params(&platform.hooks.build.params, &spec.params)
+    let params = build_params(&platform.hooks.build.params, &spec.params)
+        .map_err(ResolveError::InvalidParams)?;
+    let runtime_params = runtime::of_platform(&platform.hooks.build.params, &spec.params)
         .map_err(ResolveError::InvalidParams)?;
     if spec.kind == PlatformKind::Workspace {
         check_submission_dir(&params).map_err(ResolveError::InvalidParams)?;
@@ -172,7 +177,22 @@ fn platform_artifact(
         },
         entrypoint,
         ports,
+        runtime_params,
     })
+}
+
+/// The platform's build params, resolved: the file's over the recipe's
+/// defaults. Runtime params are left to the session (the file may set them,
+/// as their file layer).
+fn build_params(decls: &HookParams, file: &Params) -> Result<Params, String> {
+    if let Some(key) = file.keys().find(|k| !decls.contains_key(k)) {
+        return Err(format!("unknown param {key:?}"));
+    }
+    decls
+        .iter()
+        .filter(|(_, p)| !p.runtime)
+        .map(|(key, p)| Ok((key.clone(), resolve_one(key, &p.def, file.get(key))?)))
+        .collect()
 }
 
 fn toolchain_layers(
@@ -576,6 +596,40 @@ mod tests {
             let err = resolve_with(bad).unwrap_err().to_string();
             assert!(err.contains("submission_dir"), "{bad}: {err}");
         }
+    }
+
+    #[test]
+    fn runtime_params_take_the_files_values_and_stay_out_of_the_build() {
+        let platform = "platform: workspace\nos: os-a\nhooks:\n  build:\n    params:\n      port: {type: int, default: 8080}\n      terminal: {type: bool, default: true, runtime: true, label: Terminal}\n    steps:\n      - run: ['echo {port}']\n  entrypoint: [run, '{port}']\n";
+        let store = crate::recipe::store::fixture_store(&[
+            ("os/a.yaml", FIX_OS),
+            ("platforms/workspace.yaml", platform),
+        ])
+        .unwrap();
+        let resolve_with = |params: &str| {
+            let yaml = format!(
+                "id: t\nname: T\nenvironment:\n  os: os-a\n  platform:\n    kind: workspace\n    params: {{{params}}}\n"
+            );
+            let a: AssignmentYaml = serde_yaml::from_str(&yaml).unwrap();
+            resolve(&a, &store, Target::LinuxArm64)
+        };
+        let ImageSpec::Full { runtime, .. } = resolve_with("terminal: false, port: 9000").unwrap()
+        else {
+            panic!("expected Full")
+        };
+        assert_eq!(runtime.entrypoint, ["run", "9000"]);
+        assert_eq!(runtime.params.len(), 1);
+        assert_eq!(
+            runtime.params[0].file,
+            Some(crate::recipe::runtime::RuntimeValue::Bool(false))
+        );
+        let err = resolve_with("terminal: 'no'").err().unwrap().to_string();
+        assert!(
+            err.contains("terminal") && err.contains("true or false"),
+            "{err}"
+        );
+        let err = resolve_with("shell: zsh").err().unwrap().to_string();
+        assert!(err.contains("unknown param \"shell\""), "{err}");
     }
 
     const FIX_OS: &str = "id: os-a\nupstream: base:1\nimage: pedagog/a:1\nhooks:\n  build:\n    init: []\n  pkg:\n    install:\n      args: [packages]\n      steps: []\n";
