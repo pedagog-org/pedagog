@@ -27,17 +27,32 @@ calls to them through the api.
   `docker buildx imagetools create`, and pushes it to `ghcr.io/pedagog-org/registry-<id>`
   on merges to main. PRs build and test without pushing. A `recipes` PR then pins the
   digest (`image: …:0.1.0@sha256:…`).
+- **The contract is async** (revised in #181's review): the `Registry` trait's operations
+  are `async`, and `Client` is async for every runner (process, container, HTTP); hammer
+  runs a small runtime where it calls it. tokio is a required dependency of the contract
+  crate. A sync trait left a call past its deadline running on its thread; an async one
+  is dropped, which cancels its upstream requests.
 - **Always-on interfaces answer over HTTP** through an opt-in `listen` feature of the
-  contract crate (axum and tokio, both already in pedagog's lock). The one-shot `serve`
-  stays as it is, and `serve` with the argument `listen` serves HTTP instead:
+  contract crate (axum, and tokio as above, both already in pedagog's lock). The one-shot
+  `serve` runs one call on a current-thread runtime, and `serve` with the argument
+  `listen` serves HTTP instead (the registry must then be `Send + Sync + 'static`):
   - `POST /v1/<operation>` with the same JSON request as stdin, answering the same JSON as
     stdout; `GET /ready`;
-  - the time limit per call is enforced in the server;
+  - the time limit per call is enforced in the server with `tokio::time::timeout`
+    (`PEDAGOG_CALL_DEADLINE`, default 15 s);
   - calls that share files (`verify`) are refused over HTTP (see `verify` below).
-  - The client gets an `HttpRunner` behind a `http` feature (reqwest, blocking, already in
-    the lock); the api calls it from `spawn_blocking`.
-- **`verify` through the api waits for step 6.** Builds call `verify` inside the cluster,
-  and hammer verifies locally with `Client::container`.
+  - The client gets an async `HttpRunner` behind a `http` feature (reqwest, already in
+    the lock), waiting 20 s by default so the server's own timeout answers first.
+- **hammer goes through the instance** (decided in #181's review). Logged in, hammer's
+  `versions`, `lock` and `signals` call the instance's api (step 4a), so authors pull no
+  interface images and get the answers the instance's builds will use. `--local`, or no
+  instance logged in, runs the interface's container instead (interface authors,
+  offline work).
+- **`verify` through the api waits for step 6.** Builds call `verify` inside the cluster.
+  A local `hammer build` verifies with `Client::container`: it needs podman or docker
+  anyway, and pulls each interface's image once (cached). Hash-only checks and verifying
+  inside `lock` were considered and rejected: the first is weaker locally, the second
+  changes what `lock` promises and slows every lock.
 - **The fence until Cilium:** a `pedagog-registries` namespace.
   - Egress: DNS to kube-dns, and the public internet only. Private, link-local and
     `100.64.0.0/10` ranges are excluded, as for test runs with `mode: allow`.
@@ -141,8 +156,13 @@ calls to them through the api.
     `hammer registries enable <id>`, an instructor to ask an admin.
 - **hammer:** `registries list | enable <id> [--image REF] [--env K=V]… | upgrade <id> |
   disable <id>`.
+- **hammer through the instance:** `versions`, `lock` and `signals` (`hammer plan` and
+  anything else that locks) call the routes above when logged in; `--local`, or no
+  instance, runs the interface's container. Errors say which was used.
 - **Docs:** ARCHITECTURE's "Package Registries" section loses its "Not yet" about the
-  instance's client.
+  instance's client, and says which calls go through the instance and that local builds
+  need podman or docker and pull each interface's image for `verify`; hammer's help for
+  `--local` and `build` says the same.
 
 ### Step 4b: the e2e (pedagog, `test/registries-e2e`)
 
@@ -193,7 +213,8 @@ calls to them through the api.
    made public.
 4. **3c, wiring:** the pedagog submodule and `registry-dev` PR, then the recipes PR with
    the digest and `provides`, merged by merge commit before the pedagog pointer bump.
-5. **4a, the instance** (`feat/instance-registries`): store, jobs, api, hammer, docs.
+5. **4a, the instance** (`feat/instance-registries`): store, jobs, api, hammer (its
+   registry calls through the instance, `--local`), docs.
 6. **4b, the e2e** (`test/registries-e2e`): the image build, replay, and checks.
 
 Each PR updates `docs/ARCHITECTURE.md` for what it ships.
