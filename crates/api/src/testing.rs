@@ -76,7 +76,26 @@ async fn stub_jobs() -> (String, JobsSeen) {
             "/internal/builds/{build}/log/{phase}",
             axum::routing::get(
                 |Path((build, phase)): Path<(i64, String)>, RawQuery(q): RawQuery| async move {
-                    format!("{phase} log of {build} ({})\n", q.unwrap_or_default())
+                    use axum::response::IntoResponse;
+                    use futures::StreamExt;
+                    if q.as_deref() != Some("follow") {
+                        return format!("{phase} log of {build} ({})\n", q.unwrap_or_default())
+                            .into_response();
+                    }
+                    // A phase writing one line, then ending.
+                    let events = futures::stream::iter([
+                        format!("event: lines\ndata: {{\"lines\":[\"{phase} of {build}\"]}}\n\n"),
+                        "event: end\ndata: {\"running\":true}\n\n".to_owned(),
+                    ])
+                    .then(|e| async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        Ok::<_, std::io::Error>(e)
+                    });
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        axum::body::Body::from_stream(events),
+                    )
+                        .into_response()
                 },
             ),
         )
