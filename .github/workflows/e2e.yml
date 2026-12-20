@@ -55,3 +55,7 @@ jobs:
           kubectl --context kind-pedagog get pods -A
           kubectl --context kind-pedagog -n pedagog-builds logs deploy/pedagog-jobs --tail=300
           kubectl --context kind-pedagog -n pedagog-system logs deploy/pedagog-api --tail=300
+          for pod in $(kubectl --context kind-pedagog -n pedagog-builds get pods --field-selector=status.phase=Failed -o name); do
+            echo "== $pod"
+            kubectl --context kind-pedagog -n pedagog-builds logs "$pod" --all-containers --tail=60 || true
+          done
