@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE assignment_builds SET image_deleted_at = now()\n          WHERE (substr(image_ref, strpos(image_ref, '/') + 1) = ANY($1)\n                 OR substr(session_image_ref, strpos(session_image_ref, '/') + 1) = ANY($1))\n            AND image_deleted_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4713bc99d0466f58ea237a3b35845f9c9c267d5ec3068b3ee3f8250af2c647fb"
+}

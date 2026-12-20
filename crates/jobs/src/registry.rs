@@ -379,6 +379,22 @@ mod tests {
     }
 
     #[test]
+    fn session_images_go_only_when_their_build_is_unused() {
+        let ll = "pedagog/assignments/cop3502/ll";
+        let tags = [
+            tag(ll, "aaa", "sha256:1"),
+            tag(ll, "aaa-session", "sha256:2"),
+            tag(ll, "bbb", "sha256:3"),
+            tag(ll, "bbb-session", "sha256:4"),
+        ];
+        let in_use: HashSet<String> = ["aaa", "aaa-session"]
+            .map(|t| image_of(&format!("reg:5000/{ll}:{t}")).to_owned())
+            .into();
+        let gone: Vec<String> = unused(&tags, &in_use).iter().map(|t| t.image()).collect();
+        assert_eq!(gone, [format!("{ll}:bbb"), format!("{ll}:bbb-session")]);
+    }
+
+    #[test]
     fn refs_lose_their_host_and_times_parse() {
         assert_eq!(
             image_of("registry-service.pedagog-data.svc:5000/pedagog/assignments/c/ll:abc"),

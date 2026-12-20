@@ -350,6 +350,7 @@ pub async fn course(pool: &PgPool) -> sqlx::Result<(i64, i64)> {
             upload_id: up.id,
             image_hash: "h",
             image_ref: "r",
+            session_image_ref: None,
             settings: &settings,
             policy: r#"{"dates": {"open": "always"}}"#,
             uploaded_by: None,

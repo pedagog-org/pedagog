@@ -84,6 +84,7 @@ pub(crate) fn test_build<'a>(
         upload_id: upload.id,
         image_hash,
         image_ref,
+        session_image_ref: None,
         settings: &SETTINGS,
         policy: "{}",
         uploaded_by: None,
