@@ -21,7 +21,8 @@ jobs:
     env:
       # The runners have docker; xtask uses podman unless told otherwise.
       PEDAGOG_ENGINE: docker
-      KIND_VERSION: v0.27.0
+      # v0.32+: its kindnet applies egress policies to pod-to-node traffic too.
+      KIND_VERSION: v0.33.0
     steps:
       - uses: actions/checkout@v5
         with:
