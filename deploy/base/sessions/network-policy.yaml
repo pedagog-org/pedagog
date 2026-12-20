@@ -1,0 +1,31 @@
+# Session pods run student code. Only Traefik reaches them, and they reach
+# nothing, DNS included. Each session's own egress (session.network) and the
+# agent's endpoint are added as their own policies when those arrive.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: pedagog-sessions
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: from-traefik
+  namespace: pedagog-sessions
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: pedagog-system
+          podSelector:
+            matchLabels:
+              app: traefik
