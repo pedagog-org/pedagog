@@ -175,8 +175,14 @@ fn stage_of(v: Visibility) -> usize {
     }
 }
 
-/// A History entry in a sentence.
-pub fn history_line(h: &HistoryEntry) -> String {
+/// A History entry in a sentence (`highest`: the highest-scoring
+/// submission counts, not the latest).
+pub fn history_line(h: &HistoryEntry, highest: bool) -> String {
+    let pick = if highest {
+        "the highest-scoring submission"
+    } else {
+        "the latest submission"
+    };
     let who = h.actor.as_deref().unwrap_or("");
     let sub = |id: Option<i64>| id.map_or("a submission".to_owned(), |s| format!("#{s}"));
     let at = |v: &serde_json::Value| {
@@ -200,9 +206,9 @@ pub fn history_line(h: &HistoryEntry) -> String {
             None => format!("{who} made {s} count"),
         },
         "deactivated" if d["via"] == "undo" => {
-            format!("{who} undid an activation: the latest submission counts again")
+            format!("{who} undid an activation: {pick} counts again")
         }
-        "deactivated" => format!("{who} went back to the latest submission"),
+        "deactivated" => format!("{who} went back to {pick}"),
         "activation_ended" => format!("{s} arrived, so #{} stopped counting", d["ended"]),
         "regraded" => {
             let score = |s: &str, t: &str| match (d[s].as_f64(), d[t].as_f64()) {
@@ -256,6 +262,7 @@ fn Page(
     let regrading = busy && run.as_ref().is_some_and(|r| r.regrade);
     let outdated = run.as_ref().is_some_and(|r| r.outdated);
     let current = page.current_build;
+    let highest = page.highest;
     let due = assignment.assignment.dates.due.clone();
     let menu = RwSignal::new(false);
     let stages_open = RwSignal::new(false);
@@ -290,8 +297,9 @@ fn Page(
                         crate::api::delete::<serde_json::Value>(&format!("{path}/activate"))
                             .await
                             .map(|_| {
+                                let pick = if highest { "highest-scoring" } else { "latest" };
                                 notice.set(Some((
-                                    "Their latest submission counts again.".to_owned(),
+                                    format!("Their {pick} submission counts again."),
                                     None,
                                 )));
                             })
@@ -382,7 +390,13 @@ fn Page(
                 .activated_by
                 .clone()
                 .map(|b| format!(" · activated by {b}"))
-                .unwrap_or_default();
+                .unwrap_or_else(|| {
+                    if page.highest {
+                        " · highest score".to_owned()
+                    } else {
+                        String::new()
+                    }
+                });
             out.push(view! { <span class="badge b-accent"><Icon name="star" small=true/>{format!("counts{by}")}</span> }.into_any());
         }
         if regrading {
@@ -630,7 +644,7 @@ fn Page(
                     </div>
                 </details>
             })}
-            <History path=format!("{base}/results/{}/history", String::from(js_sys::encode_uri_component(&page.email)))/>
+            <History path=format!("{base}/results/{}/history", String::from(js_sys::encode_uri_component(&page.email))) highest=page.highest/>
         </div>
     }
 }
@@ -684,7 +698,7 @@ fn OwnPolicy(base: String, email: String) -> impl IntoView {
 
 /// The History, read when it's opened.
 #[component]
-fn History(path: String) -> impl IntoView {
+fn History(path: String, highest: bool) -> impl IntoView {
     let entries = use_cached(
         move || path.clone(),
         Kind::Revalidate,
@@ -700,7 +714,7 @@ fn History(path: String) -> impl IntoView {
             view! {
                 <ul class="hist-list">
                     {list.iter().map(|h| view! {
-                        <li><span class="faint small">{crate::time::moment(&h.at).map_or(h.at.clone(), |m| m.text)}</span>" "<span class="small">{history_line(h)}</span></li>
+                        <li><span class="faint small">{crate::time::moment(&h.at).map_or(h.at.clone(), |m| m.text)}</span>" "<span class="small">{history_line(h, highest)}</span></li>
                     }).collect_view()}
                 </ul>
             }
@@ -770,49 +784,61 @@ mod tests {
     fn history_reads_as_sentences() {
         let null = serde_json::Value::Null;
         assert_eq!(
-            history_line(&entry("arrived", None, null.clone())),
+            history_line(&entry("arrived", None, null.clone()), false),
             "#12 arrived"
         );
         assert_eq!(
-            history_line(&entry("arrived", Some("ta@x"), null.clone())),
+            history_line(&entry("arrived", Some("ta@x"), null.clone()), false),
             "#12 sent for them by ta@x"
         );
         assert_eq!(
-            history_line(&entry("activated", Some("ta@x"), null.clone())),
+            history_line(&entry("activated", Some("ta@x"), null.clone()), false),
             "ta@x made #12 count"
         );
         assert_eq!(
-            history_line(&entry(
-                "activated",
-                Some("ta@x"),
-                serde_json::json!({"via": "undo"})
-            )),
+            history_line(
+                &entry(
+                    "activated",
+                    Some("ta@x"),
+                    serde_json::json!({"via": "undo"})
+                ),
+                false
+            ),
             "ta@x undid an activation: #12 counts again"
         );
         assert_eq!(
-            history_line(&entry(
-                "regraded",
-                None,
-                serde_json::json!({
-                    "build": 15, "before_score": 7.0, "before_total": 10.0, "score": 9.5, "total": 10.0
-                })
-            )),
+            history_line(
+                &entry(
+                    "regraded",
+                    None,
+                    serde_json::json!({
+                        "build": 15, "before_score": 7.0, "before_total": 10.0, "score": 9.5, "total": 10.0
+                    })
+                ),
+                false
+            ),
             "#12 regraded on build 15: 7/10 → 9.5/10"
         );
         assert_eq!(
-            history_line(&entry(
-                "deactivated",
-                Some("ta@x"),
-                serde_json::json!({"via": "undo"})
-            )),
+            history_line(
+                &entry(
+                    "deactivated",
+                    Some("ta@x"),
+                    serde_json::json!({"via": "undo"})
+                ),
+                false
+            ),
             "ta@x undid an activation: the latest submission counts again"
         );
         assert_eq!(
-            history_line(&entry(
-                "activation_ended",
-                None,
-                serde_json::json!({"ended": 9})
-            )),
+            history_line(&entry("deactivated", Some("ta@x"), null.clone()), true),
+            "ta@x went back to the highest-scoring submission"
+        );
+        assert_eq!(
+            history_line(
+                &entry("activation_ended", None, serde_json::json!({"ended": 9})),
+                false
+            ),
             "#12 arrived, so #9 stopped counting"
         );
     }
@@ -947,6 +973,7 @@ mod browser {
                 unpack_archives: true,
                 strip_wrapper: true,
             }),
+            highest: false,
         }
     }
 

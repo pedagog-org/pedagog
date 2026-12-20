@@ -165,7 +165,7 @@ pub fn Upload() -> impl IntoView {
                             <section class="card card-pad stack g-4" aria-labelledby="up-opt">
                                 <h2 class="h2" id="up-opt">"Options"</h2>
                                 {move || existing.get().is_some().then(|| view! {
-                                    <RegradeChoice regrade=regrade tell=tell hint="Every student’s submission that counts is graded again once the new build passes validation."/>
+                                    <RegradeChoice regrade=regrade tell=tell hint="Every student’s submission that counts, or under highest each of their graded ones, is graded again once the new build passes validation."/>
                                 })}
                                 <label class="check">
                                     <input type="checkbox" prop:checked=move || take_dates.get() on:change=move |e| take_dates.set(event_target_checked(&e))/>

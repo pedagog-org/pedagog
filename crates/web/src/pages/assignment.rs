@@ -240,6 +240,7 @@ fn Outcome(
 ) -> impl IntoView {
     let at = crate::time::clock(&mine.counted_at);
     let counts = mine.counts;
+    let grading_note = grading_note(&at, counts, mine.counts_hidden);
     move || {
         let t = tracked.get();
         // Until the stream follows this submission, what my-results said.
@@ -256,7 +257,7 @@ fn Outcome(
                         <span class="badge b-info"><span class="live-dot" aria-hidden="true"></span>"Grading"</span>
                     </div>
                     <Progress steps=progress(status, position, furthest, &at)/>
-                    <p class="small muted">{format!("Your results appear here when grading finishes; no need to reload. Your submission from {at} is {}.", if counts { "the one that counts" } else { "not the one that counts" })}</p>
+                    <p class="small muted">{grading_note.clone()}</p>
                 </section>
             }
             .into_any(),
@@ -291,6 +292,28 @@ fn Outcome(
                 .into_any(),
             },
         }
+    }
+}
+
+/// Under a submission being graded: whether it's the one that counts, unless
+/// that isn't said (their highest-scoring one counts, and scores are hidden).
+fn grading_note(at: &str, counts: bool, counts_hidden: bool) -> String {
+    let which = if counts_hidden {
+        "Your highest-scoring submission counts.".to_owned()
+    } else if counts {
+        format!("Your submission from {at} is the one that counts.")
+    } else {
+        format!("Your submission from {at} is not the one that counts.")
+    };
+    format!("Your results appear here when grading finishes; no need to reload. {which}")
+}
+
+/// Which submission counts, beside the submission rules.
+fn which_counts(highest: bool) -> &'static str {
+    if highest {
+        "Your highest-scoring submission counts; earlier ones stay in your history."
+    } else {
+        "Submitting again replaces which one counts; earlier ones stay in your history."
     }
 }
 
@@ -499,7 +522,7 @@ fn Submit(
             "Submit"
         }
     };
-    let rules_line = rules_sentence(&rules);
+    let rules_line = format!("{} {}", rules_sentence(&rules), which_counts(page.highest));
     let on_files = Callback::new(add);
     view! {
         <aside class="card submit-col" style="flex: 1 1 340px; max-width: 100%" aria-labelledby="sub-h">
@@ -517,7 +540,7 @@ fn Submit(
                 } else if compact() {
                     view! {
                         <div class="stack g-3">
-                            <p class="small muted">{rules_line.clone()}" Submitting again replaces which one counts; earlier ones stay in your history."</p>
+                            <p class="small muted">{rules_line.clone()}</p>
                             <button class="btn btn-block" type="button" on:click=move |_| expanded.set(true)>
                                 <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>
                                 "Choose files to submit"
@@ -530,7 +553,7 @@ fn Submit(
                         <div class="stack g-3">
                             <Dropzone title="Drop your files or folder here" hint="or one .zip / .tar.gz archive"
                                 takes=Takes::FilesOrFolder on_files=on_files/>
-                            <p class="small muted">{rules_line.clone()}" Submitting again replaces which one counts; earlier ones stay in your history."</p>
+                            <p class="small muted">{rules_line.clone()}</p>
                         </div>
                     }
                     .into_any()
@@ -696,6 +719,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn which_counts_is_said_by_the_rule_unless_it_is_hidden() {
+        assert!(which_counts(false).starts_with("Submitting again replaces"));
+        assert!(which_counts(true).starts_with("Your highest-scoring submission counts"));
+        assert!(
+            grading_note("3:05 PM", true, false).ends_with("from 3:05 PM is the one that counts.")
+        );
+        assert!(grading_note("3:05 PM", false, false).ends_with("is not the one that counts."));
+        let hidden = grading_note("3:05 PM", false, true);
+        assert!(
+            hidden.ends_with("Your highest-scoring submission counts.") && !hidden.contains("3:05"),
+            "{hidden}"
+        );
+    }
+
+    #[test]
     fn your_list_says_what_staff_did() {
         let row = SubmissionRow {
             id: 1,
@@ -837,6 +875,7 @@ mod browser {
             detail: (status == RunState::Error)
                 .then(|| "linked_list.py, line 2: SyntaxError: expected ':'".into()),
             results,
+            counts_hidden: false,
         }
     }
 
