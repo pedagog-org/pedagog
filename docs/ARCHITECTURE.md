@@ -617,8 +617,9 @@ Built images are stored in the cluster's internal registry, tagged by their imag
 Packages (VS Code extensions, later Python libraries) come from **registries** (Open VSX,
 PyPI), each a small program Pedagog calls through a versioned Rust contract
 ([plan](plans/2026-12-19-packages-and-registries.md)). Only the contract exists so far:
-`crates/registry` (`pedagog-registry`), small (serde only) because registry programs in
-`recipes` depend on it.
+`crates/registry` (`pedagog-registry`), small (serde only) because registry programs
+depend on it. Each program will have its own repo, mounted as a submodule at
+`registries/<id>`.
 
 - **One module per contract version** (`v1`, later `v2`). Each has the types, the
   `Registry` trait, `serve` and `Client`. New optional fields and new target or signal
