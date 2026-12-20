@@ -5,7 +5,7 @@
 use leptos::prelude::*;
 use pedagog_core::api::{PartShown, StaffTest};
 use pedagog_core::results::{Status, Step, StepResult, Visibility};
-use pedagog_core::view::{ShownItem, ShownTest, StudentView};
+use pedagog_core::view::{HiddenGroup, ShownItem, ShownTest, StudentView, Until};
 
 use crate::describe::{Badge as Words, points};
 
@@ -76,20 +76,12 @@ pub fn step_parts(s: &Step) -> (&'static str, &'static str, &'static str, String
     }
 }
 
-/// What's still hidden, if anything: "Some tests are hidden until the
-/// deadline (Fri, Oct 23 · 11:59 PM)."
-pub fn hidden_note(until: &[String], never: bool, deadline: Option<&str>) -> Option<String> {
-    let when: Vec<String> = until
-        .iter()
-        .map(|u| match (u.as_str(), deadline) {
-            ("the deadline", Some(d)) => format!("the deadline ({d})"),
-            _ => u.clone(),
-        })
-        .collect();
-    match (when.as_slice(), never) {
-        ([], false) => None,
-        ([], true) => Some("Some tests aren’t shown to students.".into()),
-        (w, _) => Some(format!("Some tests are hidden until {}.", w.join(" or "))),
+/// One timing's hidden tests in a line, the deadline dated when known:
+/// "2 hidden tests · 5 points · results after the deadline (Fri, Oct 23 · 11:59 PM)".
+pub fn hidden_line(g: &HiddenGroup, deadline: Option<&str>) -> String {
+    match (g.until, deadline) {
+        (Until::Deadline, Some(d)) => format!("{} ({d})", g.said()),
+        _ => g.said(),
     }
 }
 
@@ -181,7 +173,11 @@ pub fn Results(view: StudentView, deadline: Option<String>) -> impl IntoView {
     } else {
         0.0
     };
-    let note = hidden_note(&view.hidden_until, view.hidden_never, deadline.as_deref());
+    let hidden: Vec<String> = view
+        .hidden
+        .iter()
+        .map(|g| hidden_line(g, deadline.as_deref()))
+        .collect();
     let label = format!("{} of {} points", points(view.score), points(view.total));
     view! {
         <div class="card card-pad stack g-3">
@@ -192,12 +188,12 @@ pub fn Results(view: StudentView, deadline: Option<String>) -> impl IntoView {
         <div class="tests">
             <div class="tests-head"><span></span><span>"Test"</span><span>"Result"</span><span style="text-align: right">"Points"</span></div>
             {view.tests.into_iter().map(|t| view! { <Test test=t/> }).collect_view()}
-            {note.map(|n| view! {
+            {hidden.into_iter().map(|line| view! {
                 <div class="hidden-note">
-                    <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6 0 9.5 7 9.5 7a17 17 0 0 1-2.6 3.4M6.3 6.3A17 17 0 0 0 2.5 12S6 19 12 19a9.6 9.6 0 0 0 4.2-1"/></svg>
-                    <span>{n}</span>
+                    <Icon name="lock"/>
+                    <span>{line}</span>
                 </div>
-            })}
+            }).collect_view()}
         </div>
     }
 }
@@ -534,23 +530,25 @@ mod tests {
     }
 
     #[test]
-    fn the_hidden_note_says_until_when() {
-        assert_eq!(hidden_note(&[], false, None), None);
+    fn a_hidden_line_dates_the_deadline() {
+        let g = |until| HiddenGroup {
+            until,
+            tests: 2,
+            parts: 0,
+            points: 5.0,
+            extra_credit: 0.0,
+        };
         assert_eq!(
-            hidden_note(
-                &["the deadline".into()],
-                false,
-                Some("Fri, Oct 23 · 11:59 PM")
-            ),
-            Some("Some tests are hidden until the deadline (Fri, Oct 23 · 11:59 PM).".into())
+            hidden_line(&g(Until::Deadline), Some("Fri, Oct 23 · 11:59 PM")),
+            "2 hidden tests · 5 points · results after the deadline (Fri, Oct 23 · 11:59 PM)"
         );
         assert_eq!(
-            hidden_note(&["the deadline".into(), "release".into()], true, None),
-            Some("Some tests are hidden until the deadline or release.".into())
+            hidden_line(&g(Until::Deadline), None),
+            "2 hidden tests · 5 points · results after the deadline"
         );
         assert_eq!(
-            hidden_note(&[], true, None),
-            Some("Some tests aren’t shown to students.".into())
+            hidden_line(&g(Until::Release), Some("Fri, Oct 23 · 11:59 PM")),
+            "2 hidden tests · 5 points · results when released"
         );
     }
 }

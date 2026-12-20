@@ -926,7 +926,7 @@ mod tests {
 mod browser {
     use pedagog_core::api::{Receipt as Kept, Submitted};
     use pedagog_core::results::Status;
-    use pedagog_core::view::{ShownTest, StudentView};
+    use pedagog_core::view::{HiddenGroup, ShownTest, StudentView, Until};
     use wasm_bindgen_test::*;
 
     use super::*;
@@ -976,8 +976,23 @@ mod browser {
             ],
             score: 5.0,
             total: 6.0,
-            hidden_until: vec!["the deadline".into()],
-            hidden_never: false,
+            hidden_until: vec!["the deadline".into(), "release".into()],
+            hidden_never: true,
+            hidden: vec![
+                hidden(Until::Deadline, 1, 0, 2.0, 0.0),
+                hidden(Until::Release, 2, 1, 6.0, 2.0),
+                hidden(Until::Never, 1, 0, 3.0, 0.0),
+            ],
+        }
+    }
+
+    fn hidden(until: Until, tests: usize, parts: usize, points: f64, extra: f64) -> HiddenGroup {
+        HiddenGroup {
+            until,
+            tests,
+            parts,
+            points,
+            extra_credit: extra,
         }
     }
 
@@ -994,8 +1009,44 @@ mod browser {
         assert_eq!(text(&page, ".score .big"), "5");
         assert_eq!(all(&page, "details.test").len(), 2);
         assert_eq!(all(&page, "details.test[open]").len(), 1, "the failing one");
-        assert!(text(&page, ".hidden-note").contains("until the deadline"));
         assert_eq!(all(&page, ".badge.b-accent").len(), 1, "it counts");
+    }
+
+    #[wasm_bindgen_test]
+    fn hidden_tests_are_a_line_per_timing_with_a_lock() {
+        let page = outcome(mine(RunState::Graded, Some(graded())));
+        let lines: Vec<String> = all(&page, ".hidden-note")
+            .iter()
+            .map(|n| n.text_content().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "1 hidden test · 2 points · results after the deadline",
+                "2 hidden tests and 1 hidden part · 6 points, plus up to 2 extra credit · results when released",
+                "1 hidden test · 3 points · results not shown",
+            ]
+        );
+        assert_eq!(all(&page, ".hidden-note svg").len(), 3, "a lock on each");
+        assert_eq!(
+            all(&page, "details.test").len(),
+            2,
+            "hidden tests aren't listed"
+        );
+
+        let none = outcome(mine(
+            RunState::Graded,
+            Some(StudentView {
+                hidden: vec![],
+                hidden_until: vec![],
+                hidden_never: false,
+                ..graded()
+            }),
+        ));
+        assert!(
+            all(&none, ".hidden-note").is_empty(),
+            "nothing worth points hidden: nothing said"
+        );
     }
 
     #[wasm_bindgen_test]
