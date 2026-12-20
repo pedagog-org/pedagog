@@ -86,6 +86,10 @@ _Avoid_: Last snapshot, auto-submission
 The latest safety copy of a running workspace, kept only until its attempt ends, so a lost workspace can be refilled.
 _Avoid_: Autosave, snapshot
 
+**Runtime param**:
+A workspace platform's setting that takes effect when a session starts rather than being built into the image, such as file transfer or the terminal. The assignment file sets it, and the course and a student's own policy can change it without a rebuild.
+_Avoid_: Session setting, build param (for these), file_transfer (it's two params, shown together as File transfer)
+
 ### Packages
 
 **Package**:

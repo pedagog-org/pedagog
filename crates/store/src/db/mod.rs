@@ -86,6 +86,7 @@ pub(crate) fn test_build<'a>(
         image_ref,
         settings: &SETTINGS,
         policy: "{}",
+        runtime_params: "[]",
         uploaded_by: None,
         rebuild_of: None,
     }

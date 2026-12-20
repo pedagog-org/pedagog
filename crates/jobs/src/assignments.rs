@@ -52,6 +52,8 @@ pub struct Plan {
     pub settings: RunSettings,
     /// The file's `policy:` block as JSON.
     pub policy: String,
+    /// The platform's runtime params as JSON.
+    pub runtime_params: String,
     /// Who started this attempt.
     pub uploaded_by: Option<i64>,
     /// The build whose upload this builds again.
@@ -112,6 +114,7 @@ pub async fn dispatch(state: &AppState, plan: Plan) -> anyhow::Result<Decision> 
             image_ref: &image_ref,
             settings: &plan.settings.to_stored()?,
             policy: &plan.policy,
+            runtime_params: &plan.runtime_params,
             uploaded_by: plan.uploaded_by,
             rebuild_of: plan.rebuild_of,
         },
@@ -621,6 +624,7 @@ mod tests {
                 submission: Default::default(),
             },
             policy: "{}".into(),
+            runtime_params: "[]".into(),
             uploaded_by: None,
             rebuild_of: None,
         }
