@@ -395,7 +395,7 @@ fn egress_deny(_: &Env) -> Result<String> {
         "e2e-netprobe",
         "deny",
         "wget -q -T 5 -O /dev/null http://garage-service.pedagog-data.svc:3900/ 2>&1 | grep -q \"403\" && echo garage-ok
-wget -q -T 5 -O /dev/null http://1.1.1.1/ >/dev/null 2>&1 && echo internet-open || echo internet-blocked",
+nc -z -w 5 1.1.1.1 80 && echo internet-open || echo internet-blocked",
     )?;
     require(
         out.contains("garage-ok") && out.contains("internet-blocked"),
@@ -411,11 +411,12 @@ fn egress_allow(_: &Env) -> Result<String> {
         "-o",
         "jsonpath={.items[0].status.addresses[?(@.type==\"InternalIP\")].address}",
     ]))?;
+    // A TCP connect: busybox wget follows 1.1.1.1's redirect to https and fails there.
     let out = probe(
         "e2e-netprobe-allow",
         "allow",
         &format!(
-            "wget -q -T 5 -O /dev/null http://1.1.1.1/ >/dev/null 2>&1 && echo internet-open || echo internet-blocked
+            "nc -z -w 5 1.1.1.1 80 && echo internet-open || echo internet-blocked
 nc -z -w 3 {node} 10250 && echo node-open || echo node-blocked"
         ),
     )?;
@@ -919,7 +920,8 @@ fn own_policy(e: &Env) -> Result<String> {
     let on_time = !mine.contains("late by") && !flat(&mine).contains("deadline has passed");
     policy(&["clear", UPLOAD_ID, "--for", &late.email])?;
     let (_, after) = e.submit(&late, UPLOAD_ID, &[&sol])?;
-    policy(&["clear", UPLOAD_ID])?;
+    // Not all of it: the open date upload_example_validates set stays, for later checks.
+    policy(&["clear", UPLOAD_ID, "--due", "--late-due"])?;
     require(on_time, || format!("with their own date: {mine}"))?;
     require(flat(&after).contains("deadline has passed"), || {
         format!("without: {after}")
@@ -2060,11 +2062,26 @@ fn web_policies(e: &Env) -> Result<String> {
             .click()
             .await
             .map_err(cmd)?;
-        element(&c, Duration::from_secs(10), ".dialog input[type=email]")
-            .await?
-            .send_keys(&email)
+        element(
+            &c,
+            Duration::from_secs(10),
+            ".dialog input[aria-label=Student]",
+        )
+        .await?
+        .send_keys(&email)
+        .await
+        .map_err(cmd)?;
+        c.wait()
+            .at_most(Duration::from_secs(10))
+            .for_element(fantoccini::Locator::XPath(&format!(
+                "//*[@role='dialog']//li[@role='option'][contains(., '{email}')]"
+            )))
+            .await
+            .map_err(|x| format!("waiting for {email} among the students: {x}"))?
+            .click()
             .await
             .map_err(cmd)?;
+        element(&c, Duration::from_secs(10), ".dialog .picked").await?;
         c.execute(
             "const s = document.querySelectorAll('.dialog select')[1]; s.value = 'at';
              s.dispatchEvent(new Event('change', { bubbles: true })); return null;",
@@ -2110,7 +2127,7 @@ fn web_policies(e: &Env) -> Result<String> {
         )
     });
     policy(&["clear", UPLOAD_ID, "--for", &late.email])?;
-    policy(&["clear", UPLOAD_ID])?;
+    policy(&["clear", UPLOAD_ID, "--due", "--late-due"])?;
     result?;
     Ok("gave a student a later due date on the Policies tab; past the course's deadline, their submission was on time".into())
 }

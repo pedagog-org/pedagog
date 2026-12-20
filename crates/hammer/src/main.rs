@@ -18,7 +18,7 @@ use cli::{
     ResultsCmd, SubmissionsArgs, SubmitArgs, UploadArgs, UseArgs, UsersCmd, VendArgs,
 };
 use pedagog_core::recipe::assignment::{AssignmentYaml, FileSources};
-use pedagog_core::recipe::primitives::Id;
+use pedagog_core::recipe::primitives::{Id, Target};
 use pedagog_core::recipe::render::containerfile::Containerfile;
 use pedagog_core::recipe::render::describe::Describe;
 use pedagog_core::recipe::render::{AssignmentFiles, FromSource, Render, RenderOptions};
@@ -112,13 +112,13 @@ fn run_plan(args: PlanArgs) -> Result<()> {
             if let Some(problem) = renamed.chain(files.problems(&assignment)).next() {
                 return Err(miette!("{problem}"));
             }
-            resolve(&assignment, &store)
+            resolve(&assignment, &store, host_target()?)
                 .map_err(resolve_report)?
                 .with_files(files)
         }
         (None, Some(os_str)) => {
             let os_id = Id::try_from(os_str.clone()).map_err(|e| miette!("{}", e))?;
-            resolve_base(&os_id, &store).map_err(resolve_report)?
+            resolve_base(&os_id, &store, host_target()?).map_err(resolve_report)?
         }
         _ => unreachable!("clap ArgGroup ensures exactly one of -a / -o"),
     };
@@ -164,6 +164,34 @@ fn detect_files(assignment_path: &Path, sources: &FileSources) -> Result<Assignm
     let dir = assignment_path.parent().unwrap_or(Path::new("."));
     AssignmentFiles::detect(sources, |src| dir.join(src).is_dir())
         .map_err(|e| miette!("{e} ({})", assignment_path.display()))
+}
+
+/// Local plans are for this machine's processor (podman builds natively).
+fn host_target() -> Result<Target> {
+    Target::host().map_err(|e| miette!("{e}"))
+}
+
+/// Where an upload builds isn't known here, so it must resolve for some
+/// target; a target a recipe has no file for is a warning (one line each).
+fn check_every_target(
+    assignment: &AssignmentYaml,
+    store: &RecipeStore,
+) -> std::result::Result<Vec<String>, Box<ResolveError>> {
+    let mut missing = Vec::new();
+    for target in Target::ALL {
+        match resolve(assignment, store, target) {
+            Ok(_) => {}
+            Err(e @ ResolveError::MissingTarget { .. }) => missing.push((target, e)),
+            Err(e) => return Err(Box::new(e)),
+        }
+    }
+    if missing.len() == Target::ALL.len() {
+        return Err(Box::new(missing.remove(0).1));
+    }
+    Ok(missing
+        .iter()
+        .map(|(target, e)| format!("it can't build on {target}: {e}"))
+        .collect())
 }
 
 fn resolve_report(err: ResolveError) -> Report {
@@ -1115,7 +1143,13 @@ fn run_upload(args: UploadArgs) -> Result<()> {
         let dirs = recipe_dirs(&args.recipes, args.quiet)?;
         let store = RecipeStore::load(&dirs)
             .map_err(|errs| miette!("failed to load {} recipe file(s)", errs.len()))?;
-        resolve(&assignment, &store).map_err(resolve_report)?;
+        for warning in check_every_target(&assignment, &store).map_err(|e| resolve_report(*e))? {
+            emit_warning(
+                &warning,
+                "The instance builds on its own processor; on that one, the build fails.",
+                args.quiet,
+            );
+        }
     } else {
         emit_warning(
             "skipping the local resolve check (no recipes configured)",
@@ -1223,6 +1257,55 @@ fn emit_warning(message: &str, help: &str, quiet: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn store_with_platform_files(per_ingredient: &[&str]) -> RecipeStore {
+        let dir = std::env::temp_dir().join(format!(
+            "hammer-targets-{}-{}",
+            std::process::id(),
+            per_ingredient.join("-")
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sha = "ab".repeat(32);
+        let ingredients: String = per_ingredient
+            .iter()
+            .enumerate()
+            .map(|(n, target)| {
+                format!("  - output: f{n}\n    files:\n      {target}:\n        sha256: {sha}\n        url: https://example.com/f\n")
+            })
+            .collect();
+        for (rel, src) in [
+            ("os/a.yaml", "id: os-a\nupstream: base:1\nimage: pedagog/a:1\nhooks:\n  build:\n    init: []\n  pkg:\n    install:\n      args: [packages]\n      steps: []\n".to_owned()),
+            ("platforms/workspace.yaml", format!("platform: workspace\nos: [os-a]\nhooks:\n  build:\n    steps: []\n  entrypoint: [run]\ningredients:\n{ingredients}")),
+        ] {
+            std::fs::create_dir_all(dir.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(rel), src).unwrap();
+        }
+        RecipeStore::load(&[dir]).unwrap()
+    }
+
+    #[test]
+    fn an_upload_warns_about_a_target_it_cant_build_on() {
+        let a: AssignmentYaml = serde_yaml::from_str(
+            "id: t\nname: T\nenvironment:\n  os: os-a\n  platform:\n    kind: workspace\n",
+        )
+        .unwrap();
+        let warnings =
+            check_every_target(&a, &store_with_platform_files(&["linux-arm64"])).unwrap();
+        assert_eq!(
+            warnings,
+            [
+                "it can't build on linux-x64: platform/workspace: f0 has no file for linux-x64 (it has linux-arm64)"
+            ]
+        );
+        let none = check_every_target(
+            &a,
+            &store_with_platform_files(&["linux-arm64", "linux-x64"]),
+        );
+        assert!(
+            none.is_err_and(|e| matches!(*e, ResolveError::MissingTarget { .. })),
+            "no target has every file"
+        );
+    }
 
     fn scratch(name: &str, dirs: &[&str]) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("hammer-{name}-{}", std::process::id()));

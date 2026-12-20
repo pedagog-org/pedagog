@@ -234,7 +234,7 @@ impl ImageSpec {
             let (ptype, pid) = containerfile::layer_env(&layer.source);
             for pin in &layer.ingredients {
                 let needed = Needed {
-                    path: format!("{ptype}/{pid}/{}", pin.output),
+                    path: format!("{ptype}/{pid}/{}", pin.path()),
                     sha256: pin.sha256.clone(),
                 };
                 if !out.contains(&needed) {

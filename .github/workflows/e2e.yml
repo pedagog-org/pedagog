@@ -21,7 +21,8 @@ jobs:
     env:
       # The runners have docker; xtask uses podman unless told otherwise.
       PEDAGOG_ENGINE: docker
-      KIND_VERSION: v0.27.0
+      # v0.32+: its kindnet applies egress policies to pod-to-node traffic too.
+      KIND_VERSION: v0.33.0
     steps:
       - uses: actions/checkout@v5
         with:
@@ -77,3 +78,7 @@ jobs:
           kubectl --context kind-pedagog get pods -A
           kubectl --context kind-pedagog -n pedagog-builds logs deploy/pedagog-jobs --tail=300
           kubectl --context kind-pedagog -n pedagog-system logs deploy/pedagog-api --tail=300
+          for pod in $(kubectl --context kind-pedagog -n pedagog-builds get pods --field-selector=status.phase=Failed -o name); do
+            echo "== $pod"
+            kubectl --context kind-pedagog -n pedagog-builds logs "$pod" --all-containers --tail=60 || true
+          done

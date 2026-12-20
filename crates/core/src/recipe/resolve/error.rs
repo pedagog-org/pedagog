@@ -40,6 +40,12 @@ pub enum ResolveError {
     InvalidPort {
         raw: String,
     },
+    /// A recipe pins one file per target, and none for the build's.
+    MissingTarget {
+        /// `platform/workspace`, `toolchain/python/3.12`, …
+        recipe: String,
+        missing: crate::recipe::primitives::MissingTarget,
+    },
 }
 
 /// One version of a toolchain that was selected alongside other versions of it.
@@ -117,6 +123,7 @@ impl fmt::Display for ResolveError {
             ResolveError::InvalidPort { raw } => {
                 write!(f, "invalid port {raw:?}: expected a number from 1 to 65535")
             }
+            ResolveError::MissingTarget { recipe, missing } => write!(f, "{recipe}: {missing}"),
         }
     }
 }
@@ -128,6 +135,10 @@ impl ResolveError {
     pub fn help(&self) -> Option<String> {
         match self {
             ResolveError::VersionConflict { id, entries } => Some(conflict_help(id, entries)),
+            ResolveError::MissingTarget { recipe, missing } => Some(format!(
+                "Builds run on the processor of the machine that builds (linux-arm64 or linux-x64). Add a {} file under `files:` for {} in {recipe}'s recipe.",
+                missing.target, missing.output
+            )),
             _ => None,
         }
     }
