@@ -919,7 +919,8 @@ fn own_policy(e: &Env) -> Result<String> {
     let on_time = !mine.contains("late by") && !flat(&mine).contains("deadline has passed");
     policy(&["clear", UPLOAD_ID, "--for", &late.email])?;
     let (_, after) = e.submit(&late, UPLOAD_ID, &[&sol])?;
-    policy(&["clear", UPLOAD_ID])?;
+    // Not all of it: the open date upload_example_validates set stays, for later checks.
+    policy(&["clear", UPLOAD_ID, "--due", "--late-due"])?;
     require(on_time, || format!("with their own date: {mine}"))?;
     require(flat(&after).contains("deadline has passed"), || {
         format!("without: {after}")
@@ -2110,7 +2111,7 @@ fn web_policies(e: &Env) -> Result<String> {
         )
     });
     policy(&["clear", UPLOAD_ID, "--for", &late.email])?;
-    policy(&["clear", UPLOAD_ID])?;
+    policy(&["clear", UPLOAD_ID, "--due", "--late-due"])?;
     result?;
     Ok("gave a student a later due date on the Policies tab; past the course's deadline, their submission was on time".into())
 }
