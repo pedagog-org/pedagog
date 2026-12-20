@@ -265,7 +265,11 @@ Each test's result has four parts, each with its own visibility: `visible`, `hid
   validation results, else any graded run's on that build (the same tests), else
   taken as hidden. Until then they're told only that their highest-scoring submission
   counts, not which: their latest stands for it on their
-  pages, unless staff activated one. Staff see which counts and why ("counts · highest
+  pages, unless staff activated one. Their submissions list marks the one the
+  rule would pick on the scores they see ("★ Best you can see", `best_you_can_see`
+  on the row; `core::counting::best_you_can_see`), with a note that hidden tests
+  count too, so the one that counts may be another; once which counts is named,
+  the mark goes and "Counts" is on the real one. Staff see which counts and why ("counts · highest
   score"). Activating one graded on an outdated build regrades it first
   (`--tell` says who hears); it counts at once, with no score until then. Undo
   (`POST …/activate/undo`) puts back what counted and drops that regrade if it hasn't
