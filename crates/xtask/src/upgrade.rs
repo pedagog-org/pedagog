@@ -28,12 +28,18 @@ pub(crate) fn kind_upgrade() -> Result<()> {
     for (namespace, deployment) in SERVICES {
         replicas.push(stop(namespace, deployment)?);
     }
-    // Loaded only now: a restarted old pod would otherwise start on the new image.
-    load_images(true, true)?;
-    kind_deploy(&dir)?;
-    for ((namespace, deployment), had) in SERVICES.into_iter().zip(replicas) {
-        start(namespace, deployment, had)?;
-    }
+    let started = (|| {
+        // Loaded only now: a restarted old pod would otherwise start on the new image.
+        load_images(true, true)?;
+        kind_deploy(&dir)?;
+        for ((namespace, deployment), had) in SERVICES.into_iter().zip(replicas) {
+            start(namespace, deployment, had)?;
+        }
+        Ok(())
+    })();
+    started.map_err(|why: String| {
+        format!("{why}\napi and jobs may still be stopped: fix that, then run kind-upgrade again")
+    })?;
     println!(
         "upgraded: database at migration {} (was {}), {}s without api and jobs",
         migration(),
