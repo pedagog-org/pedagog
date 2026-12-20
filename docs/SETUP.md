@@ -88,6 +88,9 @@ cargo xtask kind-login <email> [name]   # log a persona in with the code from Ma
 cargo xtask kind-as <name> <hammer args>  # hammer as that persona
 cargo xtask kind-api                    # forward the api (:18082), Mailpit (:18025), GlitchTip (:18000)
 cargo xtask e2e [filter…]               # the end-to-end tests through the api
+cargo xtask review <PR> [--fresh] [--assignment <dir>]
+                                        # kind on a PR's build, reviewer@ and student@kind.local in
+                                        # course `review`; prints where (.claude/skills/review)
 cargo xtask kind-down                   # delete the cluster
 ```
 
