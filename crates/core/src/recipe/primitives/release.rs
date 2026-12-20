@@ -1,10 +1,23 @@
 //! GitHub release assets, as ingredients name them (`repo`, `tag`, an `asset`
-//! pattern): the API's reply, and picking the one asset that matches. The
+//! name or pattern). An exact name downloads straight from the release; a
+//! pattern needs the API's reply to pick the one asset that matches. The
 //! download itself is the caller's (hammer runs curl; jobs uses its client).
 
 use serde::Deserialize;
 
 use super::GithubSource;
+
+/// The asset's download URL, when `asset` is an exact name. It needs no API
+/// call, so no rate limit: anonymous API calls are limited per address, which
+/// CI runners and campus networks share.
+pub fn direct_url(gh: &GithubSource) -> Option<String> {
+    (!gh.asset.contains('*')).then(|| {
+        format!(
+            "https://github.com/{}/releases/download/{}/{}",
+            gh.repo, gh.tag, gh.asset
+        )
+    })
+}
 
 /// The release's API URL (public repositories need no token).
 pub fn release_api_url(gh: &GithubSource) -> String {
@@ -121,6 +134,22 @@ mod tests {
         let list = assets(&["tool_amd64.deb", "tool_arm64.deb"]);
         let err = select_asset(&list, "tool_*.deb").err().unwrap();
         assert!(err.contains("2 assets match"), "{err}");
+    }
+
+    #[test]
+    fn an_exact_name_downloads_without_the_api() {
+        let gh = |asset: &str| GithubSource {
+            repo: "pedagog-org/python-pytest".into(),
+            asset: asset.into(),
+            tag: "v3.1.0".into(),
+        };
+        assert_eq!(
+            direct_url(&gh("pedagog-pytest-3.1.0-bundle.tar.gz")).as_deref(),
+            Some(
+                "https://github.com/pedagog-org/python-pytest/releases/download/v3.1.0/pedagog-pytest-3.1.0-bundle.tar.gz"
+            )
+        );
+        assert_eq!(direct_url(&gh("pedagog-pytest-*-bundle.tar.gz")), None);
     }
 
     #[test]

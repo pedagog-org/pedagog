@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
 use pedagog_core::recipe::primitives::ingredient::vend_path;
-use pedagog_core::recipe::primitives::release::{Release, release_api_url, select_asset};
+use pedagog_core::recipe::primitives::release::{
+    Release, direct_url, release_api_url, select_asset,
+};
 use pedagog_core::recipe::primitives::{Ingredient, IngredientFile, IngredientSource, Target};
 use pedagog_core::recipe::render::Needed;
 use pedagog_core::recipe::store::RecipeStore;
@@ -76,6 +78,9 @@ async fn source_url(client: &reqwest::Client, i: &IngredientFile) -> anyhow::Res
     match &i.source {
         IngredientSource::Url(url) => Ok(url.to_string()),
         IngredientSource::Github(gh) => {
+            if let Some(url) = direct_url(gh) {
+                return Ok(url);
+            }
             let mut req = client
                 .get(release_api_url(gh))
                 .header("Accept", "application/vnd.github+json")
@@ -312,6 +317,21 @@ mod tests {
             "{labels:?}"
         );
         assert!(pinned.keys().all(|k| k.len() == 64));
+    }
+
+    #[test]
+    fn every_pinned_release_asset_downloads_without_the_api() {
+        let store = crate::dispatch::load_store(Path::new(RECIPES)).unwrap();
+        let pinned = pinned(&store, BUILD_TARGET);
+        let patterns: Vec<&str> = pinned
+            .values()
+            .filter(|(_, f)| matches!(&f.source, IngredientSource::Github(gh) if direct_url(gh).is_none()))
+            .map(|(l, _)| l.as_str())
+            .collect();
+        assert!(
+            patterns.is_empty(),
+            "name these assets exactly: {patterns:?}"
+        );
     }
 
     #[test]

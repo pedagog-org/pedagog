@@ -1,18 +1,24 @@
-//! Downloads GitHub release assets through the public REST API and `curl`, so
-//! vendoring needs neither the `gh` CLI nor a login for public repositories.
+//! Downloads GitHub release assets with `curl`: an exact asset name straight from
+//! the release, a pattern through the public REST API first. Vendoring needs
+//! neither the `gh` CLI nor a login for public repositories.
 
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use pedagog_core::recipe::primitives::GithubSource;
-use pedagog_core::recipe::primitives::release::{Release, release_api_url, select_asset};
+use pedagog_core::recipe::primitives::release::{
+    Release, direct_url, release_api_url, select_asset,
+};
 
 /// Optional token env vars (first non-empty wins). Only raises the anonymous
 /// API rate limit; never required for public repositories.
 const TOKEN_VARS: [&str; 2] = ["GH_TOKEN", "GITHUB_TOKEN"];
 
 pub fn download(gh: &GithubSource, out_path: &Path) -> Result<(), String> {
+    if let Some(url) = direct_url(gh) {
+        return curl_to_file(&url, out_path);
+    }
     let api = release_api_url(gh);
     let body = fetch_api(&api)?;
     let release: Release = serde_json::from_slice(&body)
