@@ -641,11 +641,9 @@ fn kaniko_job(env: &BuildEnv, name: &str, kind: JobKind, req: &BuildRequest, cm:
             init.push(kaniko(
                 SESSION_CONTAINER,
                 session,
-                vec![
-                    format!("--target={SESSION_STAGE}"),
-                    // Frees the unpacked image before the second build unpacks it again.
-                    "--cleanup".into(),
-                ],
+                // No `--cleanup`: it fails on files kubelet mounts into the
+                // container (kind's /product_uuid).
+                vec![format!("--target={SESSION_STAGE}")],
             ));
             vec![
                 format!("--build-arg={SESSION_ARG}={session}"),
@@ -1045,12 +1043,12 @@ mod tests {
         for arg in [
             "--destination=reg/pedagog/assignments/ll:abc-session",
             "--target=session",
-            "--cleanup",
             "--cache=true",
             "--context=dir:///workspace",
         ] {
             assert!(session.contains(&arg.to_owned()), "{arg}: {session:?}");
         }
+        assert!(!session.contains(&"--cleanup".to_owned()), "{session:?}");
         assert_eq!(init[2].volume_mounts, pod.containers[0].volume_mounts);
         let full = pod.containers[0].args.clone().unwrap();
         for arg in [
