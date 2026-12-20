@@ -7,20 +7,20 @@ use serde::de::DeserializeOwned;
 use super::wire::{self, Head, Operation, Outcome, Request, Response};
 use super::{CONTRACT, CallError, Context, File, Locked, Signal, Verified, Version, Wanted};
 
-/// Calls a registry program, one operation per run.
+/// Calls a registry interface, one operation per run.
 pub struct Client<R> {
     runner: R,
 }
 
 impl Client<ProcessRunner> {
-    /// A program on this machine.
+    /// An interface run as a process on this machine.
     pub fn process(program: impl Into<PathBuf>) -> Self {
         Client::new(ProcessRunner::new(program))
     }
 }
 
 impl Client<ContainerRunner> {
-    /// A program's image, run by `PEDAGOG_ENGINE` (podman by default).
+    /// An interface's image, run by `PEDAGOG_ENGINE` (podman by default).
     pub fn container(image: impl Into<String>) -> Self {
         Client::new(ContainerRunner::new(image))
     }
@@ -46,7 +46,7 @@ impl<R: Runner> Client<R> {
     }
 
     /// Checks the file downloaded to `path` (and its signature, if apart)
-    /// against `file`'s provenance. Both are shared with the program read-only.
+    /// against `file`'s provenance. Both are shared with the interface read-only.
     pub fn verify(
         &self,
         file: &File,
@@ -71,7 +71,7 @@ impl<R: Runner> Client<R> {
         Ok(answer.signals)
     }
 
-    /// Shares a file's folder as `role` and says where the program sees it.
+    /// Shares a file's folder as `role` and says where the interface sees it.
     fn share(
         &self,
         role: &str,
@@ -148,20 +148,20 @@ impl<R: Runner> Client<R> {
     }
 }
 
-/// How a registry program is run: a local process, a container, and later a
+/// How a registry interface is run: a local process, a container, and later a
 /// fenced container or an instance's api.
 pub trait Runner {
-    /// Where the program sees a local folder shared with it as `role`.
+    /// Where the interface sees a local folder shared with it as `role`.
     fn seen_as(&self, role: &str, local: &Path) -> PathBuf;
 
     fn run(&self, call: &Call<'_>) -> io::Result<Output>;
 }
 
-/// One run of a registry program.
+/// One call to a registry interface.
 pub struct Call<'a> {
     pub operation: &'a str,
     pub stdin: &'a [u8],
-    /// Folders the program reads, shared read-only.
+    /// Folders the interface reads, shared read-only.
     pub shared: &'a [Shared],
 }
 
@@ -283,7 +283,7 @@ fn run(mut command: Command, stdin: &[u8]) -> io::Result<Output> {
         .spawn()
         .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
     if let Some(mut input) = child.stdin.take() {
-        // A program that exits without reading is judged by its answer.
+        // An interface that exits without reading is judged by its answer.
         match input.write_all(stdin) {
             Err(e) if e.kind() != io::ErrorKind::BrokenPipe => return Err(e),
             _ => {}
@@ -298,7 +298,7 @@ fn run(mut command: Command, stdin: &[u8]) -> io::Result<Output> {
     })
 }
 
-/// The end of a program's log, for messages.
+/// The end of an interface's log, for messages.
 fn tail(stderr: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr);
     let lines: Vec<&str> = text.lines().collect();

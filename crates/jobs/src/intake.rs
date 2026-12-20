@@ -863,7 +863,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("registries")).unwrap();
         std::fs::write(
             dir.join("registries/open-vsx.yaml"),
-            format!("id: open-vsx\nnamespace: vscode\ncontract: 1\nprogram: {{ image: \"ghcr.io/x/open-vsx:1@{digest}\" }}\nneeds: {{ platform: workspace }}\ninstall: {{ build: \"i {{file}}\", session: \"i {{file}}\" }}\n"),
+            format!("id: open-vsx\nnamespace: vscode\ncontract: 1\ninterface: {{ image: \"ghcr.io/x/open-vsx:1@{digest}\" }}\nneeds: {{ platform: workspace }}\ninstall: {{ build: \"i {{file}}\", session: \"i {{file}}\" }}\n"),
         )
         .unwrap();
         dir

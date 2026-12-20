@@ -38,12 +38,12 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Why a call to a registry program failed.
+/// Why a call to a registry interface failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CallError {
     /// The registry answered with an error.
     Registry(Error),
-    /// The program couldn't be started or given its request.
+    /// The interface couldn't be started or given its request.
     Run { why: String },
     /// It exited unsuccessfully: it crashed rather than answer.
     Crashed { status: String, stderr: String },
@@ -57,18 +57,18 @@ impl fmt::Display for CallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CallError::Registry(error) => write!(f, "the registry says {error}"),
-            CallError::Run { why } => write!(f, "couldn't run the registry program: {why}"),
+            CallError::Run { why } => write!(f, "couldn't run the registry interface: {why}"),
             CallError::Crashed { status, stderr } => {
-                write!(f, "the registry program crashed ({status})")?;
+                write!(f, "the registry interface crashed ({status})")?;
                 stderr_tail(f, stderr)
             }
             CallError::Garbled { why, stderr } => {
-                write!(f, "the registry program's answer doesn't read: {why}")?;
+                write!(f, "the registry interface's answer doesn't read: {why}")?;
                 stderr_tail(f, stderr)
             }
             CallError::Contract { ours, theirs } => write!(
                 f,
-                "the registry program speaks contract {theirs}, but this Pedagog speaks contract {ours}"
+                "the registry interface speaks contract {theirs}, but this Pedagog speaks contract {ours}"
             ),
         }
     }
@@ -131,7 +131,7 @@ mod tests {
         );
         assert_eq!(
             CallError::Contract { ours: 1, theirs: 2 }.to_string(),
-            "the registry program speaks contract 2, but this Pedagog speaks contract 1"
+            "the registry interface speaks contract 2, but this Pedagog speaks contract 1"
         );
         assert_eq!(
             CallError::Crashed {
@@ -139,7 +139,7 @@ mod tests {
                 stderr: "thread 'main' panicked\n".into()
             }
             .to_string(),
-            "the registry program crashed (exit status: 101); its log ends:\nthread 'main' panicked"
+            "the registry interface crashed (exit status: 101); its log ends:\nthread 'main' panicked"
         );
     }
 }

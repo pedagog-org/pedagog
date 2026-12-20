@@ -20,7 +20,7 @@ pub use types::{
 /// This module's contract number, carried by every request and response.
 pub const CONTRACT: u32 = 1;
 
-/// A registry: what a registry program implements and hands to [`serve`].
+/// A registry: what a registry interface implements and hands to [`serve`].
 pub trait Registry {
     /// Every version of a package.
     fn versions(&self, id: &str) -> Result<Vec<Version>, Error>;

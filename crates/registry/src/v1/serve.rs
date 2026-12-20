@@ -29,7 +29,7 @@ pub fn serve(registry: impl Registry) -> ! {
     }
 }
 
-/// The answer to one request; `argv` is the operation the program was run
+/// The answer to one request; `argv` is the operation the interface was run
 /// with, if any.
 pub(crate) fn respond<R: Registry + ?Sized>(
     registry: &R,
@@ -73,7 +73,7 @@ fn answer<R: Registry + ?Sized>(
         Some(other) => {
             return Err(Error::Invalid {
                 why: format!(
-                    "the request is for contract {other}, but this registry program speaks contract {CONTRACT}"
+                    "the request is for contract {other}, but this registry interface speaks contract {CONTRACT}"
                 ),
             });
         }
@@ -89,7 +89,7 @@ fn answer<R: Registry + ?Sized>(
     {
         return Err(Error::Invalid {
             why: format!(
-                "the program was run for `{argv}` but the request is for `{}`",
+                "the interface was run for `{argv}` but the request is for `{}`",
                 operation.name()
             ),
         });
@@ -206,7 +206,7 @@ mod tests {
         ));
         assert_eq!(
             why,
-            "the request is for contract 2, but this registry program speaks contract 1"
+            "the request is for contract 2, but this registry interface speaks contract 1"
         );
         let why = invalid_why(respond_json(None, r#"{"operation":"versions","id":"a"}"#));
         assert_eq!(why, "the request names no contract");
@@ -220,7 +220,7 @@ mod tests {
         ));
         assert_eq!(
             why,
-            "the program was run for `lock` but the request is for `versions`"
+            "the interface was run for `lock` but the request is for `versions`"
         );
     }
 

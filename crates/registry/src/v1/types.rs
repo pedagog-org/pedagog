@@ -162,7 +162,7 @@ pub struct Provenance {
     pub data: Opaque,
 }
 
-/// Data only a registry program reads.
+/// Data only a registry interface reads.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Opaque(serde_json::Value);

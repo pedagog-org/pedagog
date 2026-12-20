@@ -670,7 +670,7 @@ mod tests {
 
     fn registry(id: &str, namespace: &str) -> String {
         format!(
-            "id: {id}\nnamespace: {namespace}\ncontract: 1\nprogram: {{ image: \"ghcr.io/x/{id}:1@{DIGEST}\" }}\nneeds: {{ platform: workspace }}\ncontext: {{ requires: {{ vscode: \"{{platform.vscode}}\" }} }}\ninstall: {{ build: \"i {{file}}\", session: \"i {{file}}\" }}\n"
+            "id: {id}\nnamespace: {namespace}\ncontract: 1\ninterface: {{ image: \"ghcr.io/x/{id}:1@{DIGEST}\" }}\nneeds: {{ platform: workspace }}\ncontext: {{ requires: {{ vscode: \"{{platform.vscode}}\" }} }}\ninstall: {{ build: \"i {{file}}\", session: \"i {{file}}\" }}\n"
         )
     }
 

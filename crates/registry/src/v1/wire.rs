@@ -32,7 +32,7 @@ pub(crate) enum Operation {
     },
     Verify {
         file: File,
-        /// Where the program sees the downloaded file.
+        /// Where the interface sees the downloaded file.
         path: PathBuf,
         #[serde(default)]
         signature: Option<PathBuf>,
