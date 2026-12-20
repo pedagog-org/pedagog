@@ -15,7 +15,7 @@ use crate::recipe::primitives::{
 };
 use crate::recipe::render::{
     AssignmentFiles, BuildPlan, ImageSpec, Layer, LayerSource, ResolvedStep, Runtime,
-    ToolchainOrigin,
+    SessionSettings, ToolchainOrigin,
 };
 use crate::recipe::store::RecipeStore;
 use crate::recipe::toolchain::ToolchainRecipe;
@@ -89,6 +89,10 @@ pub fn resolve(
         network: env.network.clone(),
         testing: assignment.testing.clone(),
         files: AssignmentFiles::default(),
+        session: env.platform.kind.has_session().then(|| SessionSettings {
+            spec: assignment.session.clone().unwrap_or_default(),
+            snapshot: assignment.snapshot.clone().unwrap_or_default(),
+        }),
     })
 }
 

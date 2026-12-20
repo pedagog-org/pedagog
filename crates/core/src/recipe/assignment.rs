@@ -13,6 +13,7 @@ use super::primitives::{
     AssignmentId, Id, OsId, PackageRef, PackageVersion, Step, ToolchainId, ToolchainRef, Version,
     Versioned,
 };
+use super::session::{SessionSpec, SnapshotRules};
 use super::submission::SubmissionRules;
 
 #[derive(Debug, Deserialize)]
@@ -34,12 +35,39 @@ pub struct AssignmentYaml {
     /// the rename (a rebuild), refused in new ones ([`AssignmentYaml::renamed`]).
     #[serde(default, rename = "assignment")]
     pub old_policy: Option<AssignmentPolicy>,
+    /// Workspace only: how a session may reach out.
+    #[serde(default)]
+    pub session: Option<SessionSpec>,
+    /// Workspace only: what snapshots leave out.
+    #[serde(default)]
+    pub snapshot: Option<SnapshotRules>,
 }
 
 impl AssignmentYaml {
     /// The policy block, under either name.
     pub fn policy_block(&self) -> &AssignmentPolicy {
         self.old_policy.as_ref().unwrap_or(&self.policy)
+    }
+
+    /// Blocks that only mean something with a session, set on a platform
+    /// without one.
+    pub fn session_problems(&self) -> Vec<String> {
+        let kind = &self.environment.platform.kind;
+        if kind.has_session() {
+            return Vec::new();
+        }
+        [
+            ("session", self.session.is_some()),
+            ("snapshot", self.snapshot.is_some()),
+        ]
+        .into_iter()
+        .filter(|(_, set)| *set)
+        .map(|(block, _)| {
+            format!(
+                "`{block}:` applies only to workspace assignments; this one's platform is {kind}"
+            )
+        })
+        .collect()
     }
 
     /// Why a new upload is refused for a block's old name.
@@ -408,6 +436,45 @@ mod tests {
             "id: t\nname: T\nenvironment:\n  os: ubuntu-22\n  platform:\n    kind: workspace\n{extra}"
         );
         serde_yaml::from_str(&yaml).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn session_and_snapshot_default_to_unset() {
+        let a = assignment("").unwrap();
+        assert!(a.session.is_none() && a.snapshot.is_none());
+        assert!(a.session_problems().is_empty());
+    }
+
+    #[test]
+    fn session_and_snapshot_parse_on_a_workspace() {
+        let a = assignment(
+            "session:\n  network:\n    mode: deny\n    allow:\n      - host: pypi.org\nsnapshot:\n  exclude: ['*.bin']\n",
+        )
+        .unwrap();
+        assert_eq!(
+            a.session.unwrap().network.to_string(),
+            "deny by default; allow pypi.org (all ports)"
+        );
+        assert_eq!(a.snapshot.unwrap().exclude.sources(), ["*.bin"]);
+    }
+
+    #[test]
+    fn session_and_snapshot_are_refused_without_a_session() {
+        let yaml = "id: t\nname: T\nenvironment:\n  os: ubuntu-22\n  platform:\n    kind: upload\nsession: {}\nsnapshot:\n  exclude: [a]\n";
+        let a: AssignmentYaml = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(
+            a.session_problems(),
+            [
+                "`session:` applies only to workspace assignments; this one's platform is upload",
+                "`snapshot:` applies only to workspace assignments; this one's platform is upload",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bad_session_block_fails_the_file() {
+        let err = assignment("session:\n  network:\n    mode: open\n").unwrap_err();
+        assert!(err.contains("session.network"), "{err}");
     }
 
     #[test]

@@ -6,6 +6,7 @@ use crate::recipe::assignment::{ArchivePath, AssignmentYaml, FileSources, Testin
 use crate::recipe::network::NetworkSpec;
 use crate::recipe::platform::PlatformKind;
 use crate::recipe::primitives::{OsId, ToolchainRef, command::Command, id::AssignmentId};
+use crate::recipe::session::{SessionSpec, SnapshotRules};
 
 pub mod containerfile;
 pub mod describe;
@@ -144,6 +145,7 @@ impl AssignmentFiles {
         let mut problems = assignment
             .policy_block()
             .problems(&assignment.environment.platform.kind);
+        problems.extend(assignment.session_problems());
         if let Some(testing) = &assignment.testing
             && self.tests.is_none()
         {
@@ -200,7 +202,17 @@ pub enum ImageSpec {
         network: NetworkSpec,
         testing: Option<Testing>,
         files: AssignmentFiles,
+        /// `None` for platforms without a session.
+        session: Option<SessionSettings>,
     },
+}
+
+/// What a session of the image may do, for sessions to enforce; doesn't
+/// affect the image.
+#[derive(Clone, Debug, Default)]
+pub struct SessionSettings {
+    pub spec: SessionSpec,
+    pub snapshot: SnapshotRules,
 }
 
 /// A file a build needs where `vend` looks: `<type>/<id>/<file>` under

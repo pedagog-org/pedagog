@@ -285,6 +285,7 @@ mod tests {
             network,
             testing: None,
             files: AssignmentFiles::default(),
+            session: None,
         }
     }
 
@@ -419,6 +420,7 @@ mod tests {
             network,
             testing,
             files,
+            session,
         } = full_spec(&["code-server"], vec![], NetworkSpec::Allow)
         else {
             unreachable!()
@@ -443,6 +445,7 @@ mod tests {
             network,
             testing,
             files,
+            session,
         };
         assert_eq!(
             spec.needed_ingredients(FromSource::PrebuiltBase),
@@ -467,6 +470,7 @@ mod tests {
                 network,
                 testing,
                 files,
+                session,
             } = full_spec(&["code-server"], vec![], NetworkSpec::Allow)
             else {
                 unreachable!()
@@ -485,6 +489,7 @@ mod tests {
                 network,
                 testing,
                 files,
+                session,
             };
             Containerfile::render(&spec, &opts(None, FromSource::PrebuiltBase)).to_string()
         };
