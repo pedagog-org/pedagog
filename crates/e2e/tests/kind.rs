@@ -2,7 +2,7 @@
 //! from Mailpit into a fresh course; upload → Kaniko build → validation →
 //! verdict; egress; submissions → admission → grading; roles; policies;
 //! regrades and their notices; visibility before and after release;
-//! activation.
+//! activation; sessions' routes through ForwardAuth and their closed namespace.
 //!
 //! `cargo xtask e2e [FILTER…]` runs it (it needs `kind-up`, both images loaded
 //! and `kind-deploy`); without `PEDAGOG_E2E` set it skips itself, so
@@ -322,10 +322,63 @@ fn build_resumes_after_restart(e: &Env) -> Result<String> {
     ))
 }
 
+/// Block scalar lines must sit deeper than the `- |` that holds them.
+fn indented(script: &str) -> String {
+    script.lines().map(|l| format!("          {l}\n")).collect()
+}
+
+/// `kubectl apply` a manifest in `namespace`.
+fn apply(namespace: &str, manifest: &str) -> Result<()> {
+    let mut child = kubectl(&["-n", namespace, "apply", "-f", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    std::io::Write::write_all(child.stdin.as_mut().ok_or("no stdin")?, manifest.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    require(out.status.success(), || {
+        format!("kubectl apply: {}", String::from_utf8_lossy(&out.stderr))
+    })
+}
+
+/// Run a pod to its end; what its `probe` container printed.
+fn pod_says(namespace: &str, name: &str, pod: &str) -> Result<String> {
+    let _ = run(&mut kubectl(&[
+        "-n",
+        namespace,
+        "delete",
+        "pod",
+        name,
+        "--ignore-not-found",
+    ]));
+    apply(namespace, pod)?;
+    ok(&mut kubectl(&[
+        "-n",
+        namespace,
+        "wait",
+        "--for=jsonpath={.status.phase}=Succeeded",
+        &format!("pod/{name}"),
+        "--timeout=90s",
+    ]))?;
+    let logs = ok(&mut kubectl(&[
+        "-n", namespace, "logs", name, "-c", "probe",
+    ]));
+    let _ = run(&mut kubectl(&[
+        "-n",
+        namespace,
+        "delete",
+        "pod",
+        name,
+        "--wait=false",
+    ]));
+    logs
+}
+
 /// A test-run pod: jobs' await-egress init container, then a shell script.
 fn probe(name: &str, network: &str, script: &str) -> Result<String> {
-    // Block scalar lines must sit deeper than the `- |` that holds them.
-    let script: String = script.lines().map(|l| format!("          {l}\n")).collect();
+    let script = indented(script);
     let pod = format!(
         "apiVersion: v1
 kind: Pod
@@ -347,47 +400,7 @@ spec:
         - |
 {script}"
     );
-    let _ = run(&mut kubectl(&[
-        "-n",
-        "pedagog-grading",
-        "delete",
-        "pod",
-        name,
-        "--ignore-not-found",
-    ]));
-    let mut apply = kubectl(&["-n", "pedagog-grading", "apply", "-f", "-"]);
-    let mut child = apply
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    std::io::Write::write_all(child.stdin.as_mut().ok_or("no stdin")?, pod.as_bytes())
-        .map_err(|e| e.to_string())?;
-    child.wait().map_err(|e| e.to_string())?;
-    ok(&mut kubectl(&[
-        "-n",
-        "pedagog-grading",
-        "wait",
-        "--for=jsonpath={.status.phase}=Succeeded",
-        &format!("pod/{name}"),
-        "--timeout=90s",
-    ]))?;
-    let logs = ok(&mut kubectl(&[
-        "-n",
-        "pedagog-grading",
-        "logs",
-        name,
-        "-c",
-        "probe",
-    ]));
-    let _ = run(&mut kubectl(&[
-        "-n",
-        "pedagog-grading",
-        "delete",
-        "pod",
-        name,
-        "--wait=false",
-    ]));
-    logs
+    pod_says("pedagog-grading", name, &pod)
 }
 
 fn egress_deny(_: &Env) -> Result<String> {
@@ -427,6 +440,349 @@ nc -z -w 3 {node} 10250 && echo node-open || echo node-blocked"
     Ok(format!(
         "egress: internet reachable, node {node} (kubelet) blocked"
     ))
+}
+
+// ---- sessions' infrastructure: routes, ForwardAuth, the namespace ----------
+
+const SESSIONS_NS: &str = "pedagog-sessions";
+/// Where kind maps session hosts (deploy/kind/cluster.yaml).
+const WS_PORT: u16 = 18443;
+const WS_HOST: &str = "e2e-ws.ws.localhost";
+const WS_OTHER: &str = "nobody.ws.localhost";
+const WS_COOKIE: &str = "e2e_ws=let-me-in";
+const WS_PAGE: &str = "e2e-ws-page";
+const WS_LABEL: &str = "pedagog.io/e2e=ws";
+
+/// A pod serving a page, routed from `WS_HOST` through ForwardAuth. The real
+/// endpoint arrives with sessions; until then its CGI stands in, letting in
+/// requests that carry `WS_COOKIE` (Traefik passes it the request's headers).
+const WS_ROUTE: &str = r#"apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: e2e-ws
+  labels: { pedagog.io/e2e: ws }
+data:
+  index.html: "e2e-ws-page\n"
+  auth: |
+    #!/bin/sh
+    case "$HTTP_COOKIE" in
+      *e2e_ws=let-me-in*) printf 'Status: 200\r\n\r\n' ;;
+      *) printf 'Status: 401\r\nContent-Type: text/plain\r\n\r\ndenied\n' ;;
+    esac
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: e2e-ws
+  labels: { pedagog.io/e2e: ws, app: e2e-ws }
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+    - name: httpd
+      image: busybox:1.36
+      command: [httpd, -f, -p, "8080", -h, /srv]
+      ports: [{ name: http, containerPort: 8080 }]
+      readinessProbe:
+        httpGet: { path: /, port: http }
+        periodSeconds: 2
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: { drop: [ALL] }
+      volumeMounts: [{ name: site, mountPath: /srv }]
+  volumes:
+    - name: site
+      configMap:
+        name: e2e-ws
+        items:
+          - { key: index.html, path: index.html }
+          - { key: auth, path: cgi-bin/auth, mode: 0555 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: e2e-ws
+  labels: { pedagog.io/e2e: ws }
+spec:
+  selector: { app: e2e-ws }
+  ports: [{ port: 80, targetPort: http }]
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: e2e-ws-auth
+  labels: { pedagog.io/e2e: ws }
+spec:
+  forwardAuth:
+    address: http://e2e-ws.pedagog-sessions.svc/cgi-bin/auth
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: e2e-ws
+  labels: { pedagog.io/e2e: ws }
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: Host(`e2e-ws.ws.localhost`)
+      middlewares: [{ name: e2e-ws-auth }]
+      services: [{ name: e2e-ws, port: 80 }]
+  tls:
+    secretName: ws-tls
+"#;
+
+/// What a session check made in the namespace, deleted when dropped.
+struct WsMade;
+
+impl WsMade {
+    fn delete(wait: bool) {
+        let _ = run(&mut kubectl(&[
+            "-n",
+            SESSIONS_NS,
+            "delete",
+            "pods,services,configmaps,middlewares.traefik.io,ingressroutes.traefik.io",
+            "-l",
+            WS_LABEL,
+            "--ignore-not-found",
+            &format!("--wait={wait}"),
+        ]));
+    }
+}
+
+impl Drop for WsMade {
+    fn drop(&mut self) {
+        Self::delete(false);
+    }
+}
+
+/// The routed pod, ready.
+fn ws_up() -> Result<WsMade> {
+    WsMade::delete(true);
+    let made = WsMade;
+    apply(SESSIONS_NS, WS_ROUTE)?;
+    ok(&mut kubectl(&[
+        "-n",
+        SESSIONS_NS,
+        "wait",
+        "--for=condition=Ready",
+        "pod/e2e-ws",
+        "--timeout=120s",
+    ]))?;
+    Ok(made)
+}
+
+/// A busybox pod that runs `script` once, fit for Pod Security "restricted".
+fn script_pod(name: &str, script: &str) -> String {
+    format!(
+        "apiVersion: v1
+kind: Pod
+metadata:
+  name: {name}
+  labels: {{ pedagog.io/e2e: ws }}
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    seccompProfile: {{ type: RuntimeDefault }}
+  containers:
+    - name: probe
+      image: busybox:1.36
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {{ drop: [ALL] }}
+      command: [sh, -c]
+      args:
+        - |
+{}",
+        indented(script)
+    )
+}
+
+/// A client for session hosts on kind: they resolve to the port mapping, and
+/// only the cluster's sessions CA is trusted.
+fn ws_client() -> Result<reqwest::blocking::Client> {
+    ok(&mut kubectl(&[
+        "-n",
+        SESSIONS_NS,
+        "wait",
+        "--for=condition=Ready",
+        "certificate/ws-tls",
+        "--timeout=120s",
+    ]))?;
+    let ca = ok(&mut kubectl(&[
+        "-n",
+        SESSIONS_NS,
+        "get",
+        "secret",
+        "ws-tls",
+        "-o",
+        r#"go-template={{index .data "ca.crt" | base64decode}}"#,
+    ]))?;
+    let ca = reqwest::Certificate::from_pem(ca.as_bytes()).map_err(|e| format!("ca.crt: {e}"))?;
+    let local = std::net::SocketAddr::from(([127, 0, 0, 1], WS_PORT));
+    reqwest::blocking::Client::builder()
+        .tls_certs_only([ca])
+        .resolve(WS_HOST, local)
+        .resolve(WS_OTHER, local)
+        .timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// `https://host:WS_PORT/`, with `cookie`: the status and body.
+fn ws_get(
+    client: &reqwest::blocking::Client,
+    host: &str,
+    cookie: Option<&str>,
+) -> Result<(u16, String)> {
+    let mut request = client.get(format!("https://{host}:{WS_PORT}/"));
+    if let Some(cookie) = cookie {
+        request = request.header("Cookie", cookie);
+    }
+    let response = request.send().map_err(|e| {
+        let mut why = e.to_string();
+        let mut source = std::error::Error::source(&e);
+        while let Some(s) = source {
+            why.push_str(&format!(": {s}"));
+            source = s.source();
+        }
+        why
+    })?;
+    let status = response.status().as_u16();
+    Ok((status, response.text().unwrap_or_default()))
+}
+
+/// Wait for Traefik to route `WS_HOST` to the pod for a request with the cookie.
+fn ws_routed(client: &reqwest::blocking::Client) -> Result<()> {
+    let mut last = String::new();
+    let routed = wait_for(Duration::from_secs(60), || {
+        match ws_get(client, WS_HOST, Some(WS_COOKIE)) {
+            Ok((200, body)) if body.contains(WS_PAGE) => true,
+            other => {
+                last = format!("{other:?}");
+                false
+            }
+        }
+    });
+    require(routed, || {
+        format!(
+            "https://{WS_HOST}:{WS_PORT}/ with the cookie never reached the pod: {last} \
+             (a cluster made before the sessions entry point needs `cargo xtask kind-up`)"
+        )
+    })
+}
+
+fn session_route(_: &Env) -> Result<String> {
+    let client = ws_client()?;
+    let _made = ws_up()?;
+    ws_routed(&client)?;
+    for (cookie, what) in [
+        (None, "no cookie"),
+        (Some("e2e_ws=guess"), "a wrong cookie"),
+    ] {
+        let (status, body) = ws_get(&client, WS_HOST, cookie)?;
+        require(status == 401 && !body.contains(WS_PAGE), || {
+            format!("{what}: {status} {body}")
+        })?;
+    }
+    let (status, body) = ws_get(&client, WS_OTHER, Some(WS_COOKIE))?;
+    require(status == 404, || format!("{WS_OTHER}: {status} {body}"))?;
+    Ok(format!(
+        "{WS_HOST}:{WS_PORT} over TLS from the cluster's CA: the pod with the cookie, \
+         401 without it or with a wrong one (ForwardAuth); 404 for {WS_OTHER}"
+    ))
+}
+
+fn session_namespace_closed(_: &Env) -> Result<String> {
+    let jobs = "system:serviceaccount:pedagog-builds:pedagog-jobs";
+    for (verb, resource, namespace, want) in [
+        ("create", "pods", SESSIONS_NS, "yes"),
+        ("create", "persistentvolumeclaims", SESSIONS_NS, "yes"),
+        ("create", "ingressroutes.traefik.io", SESSIONS_NS, "yes"),
+        ("create", "jobs.batch", SESSIONS_NS, "yes"),
+        ("get", "secrets", SESSIONS_NS, "no"),
+        ("create", "pods", "pedagog-system", "no"),
+    ] {
+        let out = run(&mut kubectl(&[
+            "auth", "can-i", verb, resource, "-n", namespace, "--as", jobs,
+        ]))?;
+        let said = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        require(said == want, || {
+            format!("may jobs {verb} {resource} in {namespace}? {said:?}, not {want}")
+        })?;
+    }
+    let client = ws_client()?;
+    let _made = ws_up()?;
+    ws_routed(&client)?;
+    let pod_ip = ok(&mut kubectl(&[
+        "-n",
+        SESSIONS_NS,
+        "get",
+        "pod",
+        "e2e-ws",
+        "-o",
+        "jsonpath={.status.podIP}",
+    ]))?;
+    // In: Traefik reaches the pod (above); a namespace with no policies doesn't.
+    let outside = pod_says(
+        "default",
+        "e2e-ws-outsider",
+        &script_pod(
+            "e2e-ws-outsider",
+            &format!("nc -z -w 3 {pod_ip} 8080 && echo open || echo blocked"),
+        ),
+    )?;
+    require(outside.contains("blocked"), || {
+        format!("from the default namespace: {outside}")
+    })?;
+    // Out: nothing. Policies take a moment to cover a new pod, so wait until
+    // CoreDNS's metrics port is blocked first.
+    let ip = |namespace: &str, service: &str| {
+        ok(&mut kubectl(&[
+            "-n",
+            namespace,
+            "get",
+            "svc",
+            service,
+            "-o",
+            "jsonpath={.spec.clusterIP}",
+        ]))
+    };
+    let (dns, api) = (
+        ip("kube-system", "kube-dns")?,
+        ip("pedagog-system", "pedagog-api")?,
+    );
+    let inside = pod_says(
+        SESSIONS_NS,
+        "e2e-ws-insider",
+        &script_pod(
+            "e2e-ws-insider",
+            &format!(
+                "i=0
+while nc -z -w 1 {dns} 9153 && [ $i -lt 30 ]; do i=$((i+1)); sleep 1; done
+nc -z -w 3 {dns} 53 && echo dns-open || echo dns-blocked
+nc -z -w 3 {api} 8080 && echo api-open || echo api-blocked
+nc -z -w 5 1.1.1.1 80 && echo internet-open || echo internet-blocked"
+            ),
+        ),
+    )?;
+    require(
+        ["dns-blocked", "api-blocked", "internet-blocked"]
+            .iter()
+            .all(|w| inside.contains(w)),
+        || format!("from a session pod: {inside}"),
+    )?;
+    Ok(
+        "jobs may manage session pods, volumes, routes and Jobs there, not Secrets or \
+        other namespaces; in: only Traefik; out: no DNS, api or internet"
+            .into(),
+    )
 }
 
 fn upload_example_validates(e: &Env) -> Result<String> {
@@ -2178,6 +2534,7 @@ const UPLOAD: &str = "upload";
 const BROWSER: &str = "browser";
 const STAFF: &str = "staff";
 const NESTED: &str = "nested";
+const SESSIONS: &str = "sessions";
 
 const CHECKS: &[Spec] = &[
     spec("example_validates", example_validates, &[], WORKSPACE),
@@ -2207,6 +2564,13 @@ const CHECKS: &[Spec] = &[
     ),
     spec("egress_deny", egress_deny, &[], NETWORK),
     spec("egress_allow", egress_allow, &[], NETWORK),
+    spec("session_route", session_route, &[], SESSIONS),
+    spec(
+        "session_namespace_closed",
+        session_namespace_closed,
+        &[],
+        SESSIONS,
+    ),
     spec(
         "upload_example_validates",
         upload_example_validates,
