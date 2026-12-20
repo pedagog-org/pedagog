@@ -148,7 +148,7 @@ pub fn LogLines(followed: RwSignal<Followed>) -> impl IntoView {
     };
     view! {
         <div class="codewrap">
-            <pre class="code" style="max-height: 480px" node_ref=pre on:scroll=on_scroll aria-live="off">
+            <pre class="code" style="max-height: 480px; overflow: auto" node_ref=pre on:scroll=on_scroll aria-live="off">
                 {move || followed.with(|f| (f.earlier > 0).then(|| view! { <span class="dim">{format!("… {} earlier lines\n", f.earlier)}</span> }))}
                 {move || followed.with(|f| f.text.clone())}
             </pre>
