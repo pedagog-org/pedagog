@@ -850,7 +850,9 @@ fn run_builds(cmd: BuildsCmd) -> Result<()> {
     }
 }
 
-/// Follow `build`'s `phase` to stderr while `hammer upload --wait --logs` waits.
+/// Follow `build`'s `phase` to stderr while `hammer upload --wait --logs`
+/// waits; a phase over already (it can end between two polls) prints its
+/// stored log.
 fn follow_to_stderr(
     to: &upload::Endpoint,
     course: &str,
@@ -860,10 +862,25 @@ fn follow_to_stderr(
 ) {
     let path = build_log::path(&segment(course), &segment(assignment), build, phase);
     let mut err = std::io::stderr().lock();
-    if let Err(e) = build_log::follow(to, &path, |line| {
+    match build_log::follow(to, &path, |line| {
         let _ = writeln!(err, "{line}");
     }) {
-        let _ = writeln!(err, "(the {phase} log couldn't be followed: {e})");
+        Ok(build_log::Followed::Ended) => {}
+        Ok(build_log::Followed::NotRunning) => stored_to_stderr(to, &path),
+        Err(e) => {
+            let _ = writeln!(err, "(the {phase} log couldn't be followed: {e})");
+        }
+    }
+}
+
+/// A phase's stored log to stderr, if it has one.
+fn stored_to_stderr(to: &upload::Endpoint, path: &str) {
+    if let Ok(text) = build_log::stored(to, path) {
+        let mut err = std::io::stderr().lock();
+        let _ = write!(err, "{text}");
+        if !text.is_empty() && !text.ends_with('\n') {
+            let _ = writeln!(err);
+        }
     }
 }
 
@@ -1283,6 +1300,7 @@ fn run_upload(args: UploadArgs) -> Result<()> {
     if !args.wait {
         return Ok(());
     }
+    let mut shown: Vec<&str> = Vec::new();
     let status = upload::wait(
         &to,
         &segment(&uploaded.course),
@@ -1311,10 +1329,27 @@ fn run_upload(args: UploadArgs) -> Result<()> {
                     uploaded.build.build_id,
                     phase,
                 );
+                shown.push(phase);
             }
         },
     )
     .map_err(|e| miette!("{e}"))?;
+    if args.logs {
+        // A phase that ran entirely between two polls: its stored log.
+        for phase in ["build", "validation"] {
+            if !shown.contains(&phase) {
+                stored_to_stderr(
+                    &to,
+                    &build_log::path(
+                        &segment(&uploaded.course),
+                        &segment(&uploaded.assignment),
+                        uploaded.build.build_id,
+                        phase,
+                    ),
+                );
+            }
+        }
+    }
     let (ok, line) = upload::outcome(&status);
     if ok {
         println!("{line}");
