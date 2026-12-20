@@ -1,9 +1,9 @@
 //! End to end on the kind cluster, through the api: personas log in with codes
 //! from Mailpit into a fresh course; upload → Kaniko build (its log followed
-//! live) → validation →
-//! verdict; egress; submissions → admission → grading; roles; policies;
-//! regrades and their notices; visibility before and after release;
-//! activation; sessions' routes through ForwardAuth and their closed namespace.
+//! live) → validation → verdict; egress; submissions → admission → grading;
+//! roles; policies; regrades and their notices; visibility before and after
+//! release; activation; sessions' routes through ForwardAuth and their closed
+//! namespace.
 //!
 //! `cargo xtask e2e [FILTER…]` runs it (it needs `kind-up`, both images loaded
 //! and `kind-deploy`); without `PEDAGOG_E2E` set it skips itself, so
