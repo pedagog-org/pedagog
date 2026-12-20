@@ -754,9 +754,10 @@ fn session_namespace_closed(_: &Env) -> Result<String> {
             "jsonpath={.spec.clusterIP}",
         ]))
     };
-    let (dns, api) = (
+    let (dns, api, jobs) = (
         ip("kube-system", "kube-dns")?,
         ip("pedagog-system", "pedagog-api")?,
+        ip("pedagog-builds", "pedagog-jobs")?,
     );
     let inside = pod_says(
         SESSIONS_NS,
@@ -768,19 +769,25 @@ fn session_namespace_closed(_: &Env) -> Result<String> {
 while nc -z -w 1 {dns} 9153 && [ $i -lt 30 ]; do i=$((i+1)); sleep 1; done
 nc -z -w 3 {dns} 53 && echo dns-open || echo dns-blocked
 nc -z -w 3 {api} 8080 && echo api-open || echo api-blocked
+nc -z -w 3 {jobs} 8080 && echo jobs-open || echo jobs-blocked
 nc -z -w 5 1.1.1.1 80 && echo internet-open || echo internet-blocked"
             ),
         ),
     )?;
     require(
-        ["dns-blocked", "api-blocked", "internet-blocked"]
-            .iter()
-            .all(|w| inside.contains(w)),
+        [
+            "dns-blocked",
+            "api-open",
+            "jobs-blocked",
+            "internet-blocked",
+        ]
+        .iter()
+        .all(|w| inside.contains(w)),
         || format!("from a session pod: {inside}"),
     )?;
     Ok(
         "jobs may manage session pods, volumes, routes and Jobs there, not Secrets or \
-        other namespaces; in: only Traefik; out: no DNS, api or internet"
+        other namespaces; in: only Traefik; out: the api only (no DNS, jobs or internet)"
             .into(),
     )
 }
