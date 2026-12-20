@@ -245,7 +245,9 @@ Each test's result has four parts, each with its own visibility: `visible`, `hid
   run below it. A regrade that can't be graded counts, whatever an older build gave.
 - **What counts** (`core::counting`, applied by `store`): by the student's
   `count_attempt` (their own, then the course's, then the current build's file), within
-  each attempt by `count_attempt_submission`, then across attempts. `latest` takes the
+  each attempt by `count_attempt_submission`, then across attempts. An upload is its own
+  attempt, so only `count_attempt` applies there: it alone decides whether the highest
+  counts (the wording, which is named, and the regrade scope). `latest` takes the
   latest by counted time; `highest` the best full score (hidden tests included), as a
   fraction of its total, from each submission's latest finished run. Ties go to the
   later one; one that couldn't be graded counts as 0; one still being graded waits

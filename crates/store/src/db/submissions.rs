@@ -395,7 +395,8 @@ pub(crate) async fn regrade_scope(
     let mut ids = Vec::new();
     for p in picks(conn, assignment_id, None).await? {
         ids.push(p.counting);
-        if p.rules.counting().highest() {
+        let workspace = p.submissions.iter().any(|c| c.attempt.is_some());
+        if p.rules.counting().by_score(workspace) {
             ids.extend(
                 p.submissions
                     .iter()
@@ -2123,6 +2124,30 @@ pub(crate) mod tests {
             record_submission(&pool, &own).await?,
             Err(Refused("you've used all 4 of your attempts".into()))
         );
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn an_upload_ignores_the_within_attempt_rule(pool: PgPool) -> sqlx::Result<()> {
+        use crate::db::assignments::outdated_count;
+
+        let build = current_build(&pool, "ll", "img-a").await?;
+        let a = course_policy(
+            &pool,
+            build,
+            r#"{"count_attempt": "latest", "workspace": {"count_attempt_submission": "highest"}}"#,
+        )
+        .await?;
+        let best = submit(&pool, "s1", build).await?;
+        graded(&pool, best.run_id, 9.0).await?;
+        let latest = submit(&pool, "s1", build).await?;
+        graded(&pool, latest.run_id, 2.0).await?;
+        assert_eq!(
+            counts(&pool, a, "s1").await?.submission_id,
+            latest.submission_id
+        );
+        current_build(&pool, "ll", "img-a").await?;
+        assert_eq!(outdated_count(&pool, a).await?, 1, "only what counts");
         Ok(())
     }
 

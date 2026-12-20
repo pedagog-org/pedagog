@@ -58,9 +58,11 @@ impl Rule {
         submission: Counting::Latest,
     };
 
-    /// Whether either level picks by score.
-    pub fn highest(self) -> bool {
-        self.attempt == Counting::Highest || self.submission == Counting::Highest
+    /// Whether it picks by score: `count_attempt`, and in a workspace, whose
+    /// attempts hold several submissions, `count_attempt_submission` too. An
+    /// upload is its own attempt, so only `count_attempt` applies.
+    pub fn by_score(self, workspace: bool) -> bool {
+        self.attempt == Counting::Highest || (workspace && self.submission == Counting::Highest)
     }
 }
 
@@ -227,6 +229,24 @@ mod tests {
         let cs = [c(1, "1", scored(2.0)), c(2, "2", scored(9.0))];
         assert_eq!(pick(&cs, HIGHEST, Some(1)), Some(1));
         assert_eq!(pick(&cs, HIGHEST, Some(7)), Some(2), "not theirs");
+    }
+
+    #[test]
+    fn an_upload_picks_by_score_only_by_count_attempt() {
+        let submission_highest = Rule {
+            attempt: Counting::Latest,
+            submission: Counting::Highest,
+        };
+        assert!(!submission_highest.by_score(false), "an upload: latest");
+        assert!(
+            submission_highest.by_score(true),
+            "a workspace: highest within"
+        );
+        assert!(HIGHEST.by_score(false) && HIGHEST.by_score(true));
+        assert!(!Rule::LATEST.by_score(true));
+        // Each upload its own attempt: the within-attempt rule changes nothing.
+        let cs = [c(1, "1", scored(9.0)), c(2, "2", scored(3.0))];
+        assert_eq!(pick(&cs, submission_highest, None), Some(2));
     }
 
     #[test]

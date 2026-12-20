@@ -1490,6 +1490,35 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../store/migrations")]
+    async fn an_upload_with_only_the_within_attempt_rule_highest_is_latest(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let (a, b) = course(&pool).await?;
+        sqlx::query("UPDATE assignments SET policy_overrides = $2::jsonb WHERE id = $1")
+            .bind(a)
+            .bind(r#"{"count_attempt": "latest", "workspace": {"count_attempt_submission": "highest"}}"#)
+            .execute(&pool)
+            .await?;
+        graded(&pool, a, b, "alice@ufl.edu", None).await?;
+        let latest = graded(&pool, a, b, "alice@ufl.edu", Some(ErrorKind::Load)).await?;
+        let (url, outbox) = serve(pool.clone()).await;
+        let alice = login(&url, &outbox, "alice@ufl.edu").await;
+        let page: StudentAssignmentPage =
+            serde_json::from_value(json(get(&format!("{url}{BASE}"), &alice).await).await).unwrap();
+        assert!(!page.highest, "latest: no \"highest-scoring\" wording");
+        let mine: MyResults = serde_json::from_value(
+            json(get(&format!("{url}{BASE}/my-results"), &alice).await).await,
+        )
+        .unwrap();
+        assert_eq!(
+            (mine.submission, mine.counts, mine.counts_hidden),
+            (latest, true, false),
+            "the latest counts, and they're told so"
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
     async fn under_highest_students_arent_told_which_counts_while_scores_are_hidden(
         pool: PgPool,
     ) -> sqlx::Result<()> {
