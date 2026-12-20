@@ -85,7 +85,9 @@ environment:
     allow:
       - host: mirror.internal
         ports: [80]
-      - host: "*.github.com"   # one leading "*." wildcard label allowed
+      - host: "*.github.com"   # exactly one label: api.github.com, not a.b.github.com
+        ports: [443]
+      - host: "**.pythonhosted.org"  # any depth: files.pythonhosted.org, a.b.pythonhosted.org
         ports: [443]
       - cidr: 10.0.0.0/8       # omitted ports = all ports
       - cidr: 2001:db8::1/128  # IPv6; IP addresses always go under cidr
@@ -190,7 +192,8 @@ Besides `dates`, the block has **limits** (`core::recipe::policy`, values parsed
 - **For every assignment:** `attempts` (a number or `unlimited`) and `which_attempt_counts` (`latest | highest`). An attempt is one fresh try: one submission for an upload, a workspace of its own for a workspace.
 - **The `workspace:` group** (workspace assignments only; jobs' upload check refuses it on any other platform): `time_limit`, `pausable`, `new_attempt`, `submissions_per_attempt`, `which_submission_counts`, `warnings`, `view_files` and `resources`.
 - Lengths are written in days, hours, minutes and seconds (`90m`, `1h30m`, `45s`). Unknown keys are refused in every group.
-- Every key but `resources` has a course override and a student's own (see Assignment Uploads, Policy). Enforcing attempts and counting, and sessions themselves, come later ([plan](plans/2026-12-15-workspace-sessions.md)).
+- Every key but `resources` has a course override and a student's own (see Assignment Uploads, Policy). Uploads enforce `attempts` and `which_attempt_counts` (see Submissions and Grading); sessions, and with them the workspace group, come later ([plan](plans/2026-12-15-workspace-sessions.md)).
+- **Attempts** (`attempts`, migration 0024): a workspace attempt will be a row of its own (number, build, state, clock, files), its submissions pointing at it (`submissions.attempt_id`). An upload is an attempt of its own, so its `attempt_id` stays null.
 - **The clock** (`core::clock`, pure): an attempt ends at the earlier of (its workspace's first ready + the effective time limit) and the student's close (`late_due` if set, else `due`), plus any time staff added, which may pass the close; an end staff set wins. With no limit and no close, nothing ends it. It also says what a student starting now would get (the close cuts a late start), and the **fit check**: a time limit longer than the student's window, open to close.
 
 ### Network: Build-Time and Runtime
@@ -199,7 +202,12 @@ Besides `dates`, the block has **limits** (`core::recipe::policy`, values parsed
 - At build time: it applies to the validation run (the reference solution against the tests); image build steps themselves keep network access for package installs.
 - Omitted, it denies all egress (`mode: deny` with no rules).
 - At runtime: the YAML value is the starting point, but the platform UI can override it independently. The current runtime policy is fetched from the platform and applied as a Kubernetes network policy just before handing off the container to the student. It can be updated without a rebuild.
-- Schema: `mode: allow | deny`. Under `deny`, each `allow` entry is exactly one of `host` (RFC 1123 hostname, optionally with a single leading `*.`) or `cidr` (IPv4/IPv6), plus optional `ports` (TCP; omitted = all ports). `hammer` validates the policy and shows it in `describe`.
+- Schema: `mode: allow | deny`. Under `deny`, each `allow` entry is exactly one of `host` or `cidr` (IPv4/IPv6), plus optional `ports` (TCP; omitted = all ports). `hammer` validates the policy and shows it in `describe`, saying what each wildcard host rule matches.
+- Host rules are RFC 1123 hostnames with an optional leading wildcard, matching what Cilium's `toFQDNs.matchPattern` means by the same patterns ([docs](https://docs.cilium.io/en/stable/security/policy/layer3/#dns-based)):
+  - `example.com`: exactly that name.
+  - `*.example.com`: exactly one label: `a.example.com`, not `a.b.example.com` or `example.com`.
+  - `**.example.com`: any depth: `a.example.com` and `a.b.example.com`, not `example.com`.
+  - A wildcard anywhere else (`*.*.example.com`, `api-*.example.com`, `***.example.com`) is refused; to allow a domain and its subdomains, list both.
 - Enforcement: `allow` and `cidr` entries map to Kubernetes NetworkPolicies (k3s and kind both enforce them). `host` entries need an egress proxy (a planned follow-up); until it exists they're accepted but **not enforced**, so those hosts stay unreachable, and `hammer upload` warns about them.
 
 ### Assignment Updates
@@ -246,9 +254,26 @@ Each test's result has four parts, each with its own visibility: `visible`, `hid
 - **While a regrade is in flight** (queued or grading), a submission has no score:
   the list marks it `regrading`, and one student's results show the earlier finished
   run below it. A regrade that can't be graded counts, whatever an older build gave.
-- **What counts:** a student's latest submission by counted time, unless staff activate
-  another (`hammer submissions activate <id>`), until the student submits again (a newer
-  arrival ends it). Activating one graded on an outdated build regrades it first
+- **What counts** (`core::counting`, applied by `store`): by the student's
+  `which_attempt_counts` (their own, then the course's, then the current build's file), within
+  each attempt by `which_submission_counts`, then across attempts. An upload is its own
+  attempt, so only `which_attempt_counts` applies there: it alone decides whether the highest
+  counts (the wording, which is named, and the regrade scope). `latest` takes the
+  latest by counted time; `highest` the best full score (hidden tests included), as a
+  fraction of its total, from each submission's latest finished run. Ties go to the
+  later one; one that couldn't be graded counts as 0; one still being graded waits
+  unless nothing has finished. Staff may activate another (`hammer submissions activate
+  <id>`), until the student submits again (a newer arrival ends it, and the rule picks
+  again across all of them). Under `highest`, a student is told which counts (with its
+  score as they may see it) once results are released, or before that once every score
+  they're graded on is visible to them: each test's `score` visibility, as
+  its rubric items and parts tighten it (`after_end` once their end has passed or on
+  release, `after_publish` on release, `hidden` never), read from the current build's
+  validation results, else any graded run's on that build (the same tests), else
+  taken as hidden. Until then they're told only that their highest-scoring submission
+  counts, not which: their latest stands for it on their
+  pages, unless staff activated one. Staff see which counts and why ("counts · highest
+  score"). Activating one graded on an outdated build regrades it first
   (`--tell` says who hears); it counts at once, with no score until then. Undo
   (`POST …/activate/undo`) puts back what counted and drops that regrade if it hasn't
   started. The student sees "Staff chose this submission to count".
@@ -610,7 +635,8 @@ warning "packages aren't installed yet: <names>" (`hammer plan` shows it too).
 - **`recipes/registries/<id>.yaml`:** `namespace`, `contract` (refused unless Pedagog
   speaks it, saying whether to update Pedagog or the program), `program` (`image`
   pinned by digest, `build` from a Containerfile in the recipes, or both), `network`
-  hosts, `needs` (`platform:` kind, `toolchain:` id), `context.requires` templates
+  hosts (host rules as in `environment.network`: `example.com`, `*.example.com` for one
+  label, `**.example.com` for any depth), `needs` (`platform:` kind, `toolchain:` id), `context.requires` templates
   (`{platform.<key>}`, `{toolchain.<id>}`) and `install.build`/`install.session`
   commands (`{file}`, `{files}`). A template may only name what `needs` declares, and
   every platform recipe of the needed kind must `provide` the keys it names.
@@ -725,6 +751,7 @@ Students submit with `hammer submit <assignment> <files>` through the api (`POST
 
 - **Who and when:** a submission belongs to a user (`user_id`; a few early rows keep an opaque `student_id` from before the api, read-only), records who sent it when someone else did (`submitted_by`), and counts at `counted_at` (lateness, and which is latest), apart from when it really arrived (`created_at`).
 - **Acceptance:** a student's own submission is accepted from the assignment's `open` until its `late_due` (or `due`), by the dates of its current build; refusals say why (not open yet, deadline passed, no dates set). Instructors', graders' and admins' own submissions are marked `staff` and accepted whatever the dates (graded and regraded, never notified). Staff may also submit for a student (`--for`), accepted whatever the dates, counted `--at now`, `last` (the student's latest counted time) or a given time; it always counts (activated when its counted time isn't the latest), and the student sees who submitted it. `--skip-rules` (`?skip=required,size`) skips the assignment's required files and size limit for it (the platform's own limit stays), noted on the receipt.
+- **Attempts:** each upload is one attempt. A student's own upload past their `attempts` (their own, then the course's, then the file's) is refused (403), naming the assignment and how many they had ("Linked List takes no more submissions from you: you've used all 3 of your attempts"). Students see what's left beside the submit control and in `hammer submit`'s receipt ("2 of 3 attempts left"; at none, "No attempts left" with the control off and why; nothing when unlimited); the assignment isn't `accepting` then. The check: jobs checks before taking the files in, and again under an advisory lock on the student and assignment while recording, so two at once can't both pass. Submissions staff send for them use one of the student's attempts unless staff untick "Count toward their attempts" (`hammer submit --for … --not-an-attempt`, `?attempt=false`), recorded in `submissions.counts_as_attempt`. One that counts when the student has none left is refused (409, "this would be attempt 4 of their 3") unless staff go over their limit ("Go over their limit" in the popup, `--over-limit`, `?over_limit=true`); one that doesn't count is never held back. Under `highest` with nothing graded yet, the latest counts until a run finishes.
 - **Late** isn't stored: it's computed when shown, from the counted time and the dates in effect then ("late by 2 hours 14 minutes"), so moving a deadline changes it.
 - **What students see:** their submissions, receipts, statuses, lateness and who submitted them (`hammer submissions <assignment>`; the api adds the score each one shows them now), and their results as visibility allows (`hammer results show <assignment>`; see Result Visibility). Staff see everything, including both times and raw scores (`--for <email>`).
 - **Downloads:** a submission's files as kept (after the rules), as a `.zip` dated when it arrived, named `<assignment>-<email before @>-<counted time>.zip` (`GET …/submissions/<id>/download`, `hammer download <assignment> [--for <email>] [--submission <id>]`). Staff zips add `.pedagog/results.yaml`, the graded run's results file (none while grading or when it couldn't be graded); students' never do. Staff also take a class at once (`GET …/assignments/<a>/download`, `hammer download --all [--extract]`): every counting submission the dropped/staff toggles cover, a folder per email, streamed from jobs as it's built (`POST /internal/archives`), refused past 2 GB of stored files.
@@ -734,7 +761,7 @@ Students submit with `hammer submit <assignment> <files>` through the api (`POST
 - **Admission:** validation and grading runs wait in a Postgres queue (`run_queue`), submissions and validations ahead of regrades. One `jobs` replica at a time (under an advisory lock) releases the next run, but only while one more run fits `pedagog-grading`'s ResourceQuota and no test run is waiting for a node (a Job without its pod, or a pod not yet scheduled). It wakes when a run is queued or a test run ends (Postgres `NOTIFY` on `pedagog_run_queue`, sent in the queueing transaction, so every replica hears it on commit), 250 ms after a release, and otherwise every two seconds, so the pace follows the cluster's real capacity; `PEDAGOG_MAX_RUNNING_TESTS` adds an optional ceiling. A run's Job is created in the transaction that releases it, so its deadline starts then. Kueue can replace this gate for multi-course fair sharing.
 - **Grading run:** a Job in `pedagog-grading` from the pinned build's image: `await-egress`, then `fetch-context` puts the submission at `/pedagog/submission` (read-only), then `/pedagog/bin/run-tests --code /pedagog/submission`, with validation's pod security, network policies and limits (`PEDAGOG_GRADING_DEADLINE`, `_CPU`, `_MEMORY`). The code under test is exactly the submission.
 - **Outcome:** `graded` when results parse and pass the format checks (failing tests included), with score, total and full results; otherwise `error`, with the problems and the pod's log tail. Tests that couldn't all run (the helper reports `run.status: error`, e.g. the submission has a syntax error) mean the run is an `error` with the load error, not a 0 out of 0. Each error records its kind (see Results YAML Format). `in-process` isolation is allowed, but uploads warn that student code can then read the tests and alter its results; each run records its isolation.
-- **Regrades:** `hammer upload --regrade [--notify never|changed|always]` asks for one. When that build validates and becomes current, every student's latest submission (by counted time) gets a new run against it, queued behind new submissions (a build that fails validation or is superseded never regrades). Earlier runs stay as history; the latest is the one shown. Staff (graders included) can also regrade one submission (`POST …/submissions/<id>/regrade`, `hammer regrade <assignment> --for <email>` or `--submission <id>`): a batch of one, queued at the priority of new submissions, which takes the place of a still-queued run of the same submission (its batch counts one fewer) and is refused while that submission is being graded. `POST …/assignments/<a>/regrade` with `scope: outdated` (`hammer regrade <assignment> --outdated`) regrades every counting submission last graded on another build. Batches record their scope (`all`, `outdated`, `one`) and who asked; the overview's regrade progress follows whole-assignment batches only. Each regrade run stores a change summary against the submission's previous graded run (score before and after, tests added, removed or changed, matched by id, else node) and whether to tell the student: `never` (the default: the instructor may be testing), `changed` (only if the summary isn't empty), or `always`. The api mails those (see Notices).
+- **Regrades:** `hammer upload --regrade [--notify never|changed|always]` asks for one. When that build validates and becomes current, every student's submission that counts (under `highest`, each of their graded ones too, so they compare on one build) gets a new run against it, queued behind new submissions (a build that fails validation or is superseded never regrades). Earlier runs stay as history; the latest is the one shown. Staff (graders included) can also regrade one submission (`POST …/submissions/<id>/regrade`, `hammer regrade <assignment> --for <email>` or `--submission <id>`): a batch of one, queued at the priority of new submissions, which takes the place of a still-queued run of the same submission (its batch counts one fewer) and is refused while that submission is being graded. `POST …/assignments/<a>/regrade` with `scope: outdated` (`hammer regrade <assignment> --outdated`) regrades every counting submission (under `highest`, every graded one) last graded on another build; the confirm shows that run count. Batches record their scope (`all`, `outdated`, `one`) and who asked; the overview's regrade progress follows whole-assignment batches only. Each regrade run stores a change summary against the submission's previous graded run (score before and after, tests added, removed or changed, matched by id, else node) and whether to tell the student: `never` (the default: the instructor may be testing), `changed` (only if the summary isn't empty), or `always`. The api mails those (see Notices).
 - **Status:** `GET /internal/submissions/<id>` (the submission, its receipt, and its runs latest first: status, queue position, score, problems, log tail, change summary, results) and `GET /internal/courses/<course>/assignments/<slug>/submissions?student=<id>`. Internal callers see everything; what students see is filtered by the api later. `hammer submit --wait` follows a run and prints the score and the tests that didn't pass.
 - **Settling runs:** one watch on `pedagog-grading`'s test-run pods (labeled with their build or run id) judges a validation or records a grading run as soon as its main container ends, from the results it uploaded (results land about a second after the tests finish). A sweep every 30 s settles what the watch can't see: a Job that failed before it had a pod, or one whose pods are gone. Settling is idempotent, so the two can overlap. Admission, the watch and the sweep are owned by the service's main task: if one stops, the service exits and Kubernetes restarts it.
 - **Run settings:** a build's platform, isolation, egress and submission rules are saved on its row at dispatch, so admission and intake read one row instead of the stored archive (builds from before that are backfilled once).

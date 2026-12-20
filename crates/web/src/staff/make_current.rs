@@ -164,7 +164,7 @@ pub fn MakeCurrent(
                             {warnings.iter().map(|w| view! {
                                 <div class="alert alert-warn"><span class="ic" aria-hidden="true">"!"</span><div class="body"><span>{w.clone()}</span></div></div>
                             }).collect_view()}
-                            <RegradeChoice regrade=regrade tell=tell hint=format!("Every student’s submission that counts ({students}) is graded again with it.")/>
+                            <RegradeChoice regrade=regrade tell=tell hint=format!("Every student’s submission that counts ({students}), or under highest each of their graded ones, is graded again with it.")/>
                             {move || refused.get().map(|m| view! {
                                 <div class="alert alert-fail" role="alert"><span class="ic" aria-hidden="true">"✕"</span><div class="body"><span>{m}</span></div></div>
                             })}

@@ -278,10 +278,11 @@ pub async fn show(
     let access = require(&state, &course, &current, Need::Member).await?;
     let a = find(&state, &access.course.id, &slug).await?;
     if access.role == Some(CourseRole::Student) {
-        let (assignment, _) = crate::student::assignment(&state, &a, current.user.id).await?;
+        let (assignment, p) = crate::student::assignment(&state, &a, current.user.id).await?;
         return Ok(Json(pedagog_core::api::StudentAssignmentPage {
             assignment,
             rules: crate::student::rules(&state, &a).await?,
+            highest: p.highest_for(Some(current.user.id)),
         })
         .into_response());
     }

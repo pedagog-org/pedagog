@@ -200,7 +200,8 @@ pub struct UploadArgs {
     pub course: Option<String>,
 
     /// Once this upload's build validates and becomes current, regrade every
-    /// student's latest submission against it (earlier results are kept).
+    /// student's submission that counts against it, or under highest each of
+    /// their graded ones (earlier results are kept).
     #[arg(long)]
     pub regrade: bool,
 
@@ -280,6 +281,14 @@ pub struct SubmitArgs {
     #[arg(long, requires = "for_")]
     pub skip_rules: bool,
 
+    /// With --for: don't use one of their attempts (by default it does).
+    #[arg(long, requires = "for_")]
+    pub not_an_attempt: bool,
+
+    /// With --for: use one of their attempts though they have none left.
+    #[arg(long, requires = "for_", conflicts_with = "not_an_attempt")]
+    pub over_limit: bool,
+
     /// Wait for grading and print the outcome; fail if the run couldn't be graded.
     #[arg(short = 'w', long)]
     pub wait: bool,
@@ -307,7 +316,8 @@ pub enum SubmissionsCmd {
     Activate {
         /// The submission's id.
         id: i64,
-        /// Go back to the latest submission counting.
+        /// Go back to what the counting rule picks (the latest, or the
+        /// highest score).
         #[arg(long)]
         clear: bool,
         /// When it's outdated and so regraded first: who is told.
@@ -854,4 +864,50 @@ pub struct DownloadArgs {
     pub extract: bool,
     #[arg(short = 'c', long)]
     pub course: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    #[test]
+    fn not_an_attempt_goes_with_submitting_for_a_student() {
+        let submit = |extra: &[&str]| {
+            let mut args = vec!["hammer", "submit", "ll", "a.py"];
+            args.extend_from_slice(extra);
+            Cli::try_parse_from(args).map(|c| match c.command {
+                Command::Submit(s) => s.not_an_attempt,
+                _ => unreachable!(),
+            })
+        };
+        assert!(submit(&["--not-an-attempt"]).is_err());
+        assert_eq!(submit(&["--for", "a@ufl.edu"]).ok(), Some(false));
+        assert_eq!(
+            submit(&["--for", "a@ufl.edu", "--not-an-attempt"]).ok(),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn over_limit_goes_with_submitting_for_a_student_that_counts() {
+        let parse = |extra: &[&str]| {
+            let mut args = vec!["hammer", "submit", "ll", "a.py"];
+            args.extend_from_slice(extra);
+            Cli::try_parse_from(args).map(|c| match c.command {
+                Command::Submit(s) => s.over_limit,
+                _ => unreachable!(),
+            })
+        };
+        assert!(parse(&["--over-limit"]).is_err(), "needs --for");
+        assert_eq!(
+            parse(&["--for", "a@ufl.edu", "--over-limit"]).ok(),
+            Some(true)
+        );
+        assert!(
+            parse(&["--for", "a@ufl.edu", "--over-limit", "--not-an-attempt"]).is_err(),
+            "not one of their attempts goes over nothing"
+        );
+    }
 }

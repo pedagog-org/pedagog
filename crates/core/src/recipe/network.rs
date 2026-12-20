@@ -130,14 +130,27 @@ impl std::fmt::Display for EgressTarget {
     }
 }
 
-// e.g. "*.github.com:443", "mirror.internal:80,443", "10.0.0.0/8 (all ports)"
+// e.g. "mirror.internal:80,443", "*.github.com:443 (one label under github.com)",
+// "10.0.0.0/8 (all ports)"
 impl std::fmt::Display for AllowRule {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.ports.is_empty() {
-            return write!(f, "{} (all ports)", self.target);
+        self.target.fmt(f)?;
+        let mut notes = Vec::new();
+        if let EgressTarget::Host(h) = &self.target
+            && let Some(reach) = h.reach()
+        {
+            notes.push(reach);
         }
-        let ports: Vec<String> = self.ports.iter().map(ToString::to_string).collect();
-        write!(f, "{}:{}", self.target, ports.join(","))
+        if self.ports.is_empty() {
+            notes.push("all ports".to_owned());
+        } else {
+            let ports: Vec<String> = self.ports.iter().map(ToString::to_string).collect();
+            write!(f, ":{}", ports.join(","))?;
+        }
+        if !notes.is_empty() {
+            write!(f, " ({})", notes.join("; "))?;
+        }
+        Ok(())
     }
 }
 
@@ -154,19 +167,57 @@ impl std::fmt::Display for NetworkSpec {
     }
 }
 
-/// RFC 1123 hostname, optionally prefixed with a single `*.` wildcard label.
-/// Stored lowercased.
+/// RFC 1123 hostname, optionally prefixed with `*.` or `**.`, meaning what they
+/// mean in Cilium's `toFQDNs.matchPattern`. Stored lowercased.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct HostPattern(String);
+
+/// What a leading wildcard matches; neither form matches the bare domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wildcard {
+    /// `*.example.com`: `a.example.com`, not `a.b.example.com`.
+    OneLabel,
+    /// `**.example.com`: `a.example.com` and `a.b.example.com`.
+    AnyDepth,
+}
 
 impl HostPattern {
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
+    pub fn wildcard(&self) -> Option<Wildcard> {
+        split_wildcard(&self.0).0
+    }
+
     pub fn is_wildcard(&self) -> bool {
-        self.0.starts_with("*.")
+        self.wildcard().is_some()
+    }
+
+    /// The hostname after any wildcard prefix.
+    pub fn domain(&self) -> &str {
+        split_wildcard(&self.0).1
+    }
+
+    /// What a wildcard rule matches, e.g. "one label under github.com"; `None`
+    /// for an exact name.
+    pub fn reach(&self) -> Option<String> {
+        let domain = self.domain();
+        self.wildcard().map(|w| match w {
+            Wildcard::OneLabel => format!("one label under {domain}"),
+            Wildcard::AnyDepth => format!("any depth under {domain}"),
+        })
+    }
+}
+
+fn split_wildcard(s: &str) -> (Option<Wildcard>, &str) {
+    if let Some(rest) = s.strip_prefix("**.") {
+        (Some(Wildcard::AnyDepth), rest)
+    } else if let Some(rest) = s.strip_prefix("*.") {
+        (Some(Wildcard::OneLabel), rest)
+    } else {
+        (None, s)
     }
 }
 
@@ -180,10 +231,13 @@ impl TryFrom<String> for HostPattern {
                 "host {s:?} is an IP address; use `cidr:` instead (e.g. \"{lower}/32\" or \"/128\")"
             ));
         }
-        let name = lower.strip_prefix("*.").unwrap_or(&lower);
+        let (_, name) = split_wildcard(&lower);
         if name.len() > MAX_HOST_LEN || !HOST_RE.is_match(name) {
             return Err(format!(
-                "invalid host {s:?}: expected a hostname like \"mirror.internal\", optionally prefixed with \"*.\""
+                "invalid host {s:?}: expected a hostname like \"github.com\" (exactly that name), \
+                 optionally prefixed with \"*.\" (exactly one label: \"*.github.com\" matches \
+                 \"api.github.com\") or \"**.\" (any depth: \"**.github.com\" also matches \
+                 \"a.b.github.com\"); neither prefix matches the bare domain"
             ));
         }
         Ok(HostPattern(lower))
@@ -278,12 +332,85 @@ mod tests {
     }
 
     #[test]
+    fn host_prefix_sets_the_wildcard_depth() {
+        let one = host("*.GitHub.com").unwrap();
+        assert_eq!(one.as_str(), "*.github.com");
+        assert_eq!(one.wildcard(), Some(Wildcard::OneLabel));
+        assert_eq!(one.domain(), "github.com");
+        assert!(one.is_wildcard());
+
+        let any = host("**.github.com").unwrap();
+        assert_eq!(any.wildcard(), Some(Wildcard::AnyDepth));
+        assert_eq!(any.domain(), "github.com");
+        assert!(any.is_wildcard());
+
+        let exact = host("github.com").unwrap();
+        assert_eq!(exact.wildcard(), None);
+        assert_eq!(exact.domain(), "github.com");
+        assert!(!exact.is_wildcard());
+    }
+
+    #[test]
     fn host_accepts_leading_wildcard_only() {
-        assert!(host("*.github.com").unwrap().is_wildcard());
-        assert!(host("api-*.example.com").is_err());
-        assert!(host("*.*.example.com").is_err());
-        assert!(host("example.*").is_err());
-        assert!(host("*").is_err());
+        for bad in [
+            "api-*.example.com",
+            "*.*.example.com",
+            "**.*.example.com",
+            "*.**.example.com",
+            "**.**.example.com",
+            "***.example.com",
+            "a.**.example.com",
+            "example.*",
+            "example.**",
+            "*",
+            "**",
+            "*.",
+            "**.",
+        ] {
+            assert!(host(bad).is_err(), "{bad} should be refused");
+        }
+    }
+
+    #[test]
+    fn invalid_host_error_explains_each_form() {
+        let err = host("***.example.com").unwrap_err();
+        for part in [
+            "(exactly that name)",
+            "\"*.\" (exactly one label",
+            "\"**.\" (any depth",
+            "bare domain",
+        ] {
+            assert!(err.contains(part), "{err}");
+        }
+    }
+
+    #[test]
+    fn host_length_limit_excludes_the_prefix() {
+        let longest = format!(
+            "{}.{}.co",
+            vec!["a".repeat(62); 3].join("."),
+            "a".repeat(61)
+        );
+        assert_eq!(longest.len(), MAX_HOST_LEN);
+        assert!(host(&longest).is_ok());
+        assert!(host(&format!("**.{longest}")).is_ok());
+        assert!(host(&format!("a{longest}")).is_err());
+    }
+
+    #[test]
+    fn allow_rule_display_says_what_each_form_matches() {
+        let rules = deny_rules(
+            "mode: deny\nallow:\n  - host: '*.github.com'\n    ports: [443]\n  - host: '**.github.com'\n  - host: github.com\n    ports: [443]\n",
+        );
+        let shown: Vec<String> = rules.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            shown,
+            [
+                "*.github.com:443 (one label under github.com)",
+                "**.github.com (any depth under github.com; all ports)",
+                "github.com:443",
+            ]
+        );
     }
 
     #[test]
@@ -313,7 +440,7 @@ mod tests {
         let s = spec("mode: deny\nallow:\n  - host: '*.github.com'\n    ports: [443]\n  - cidr: 10.0.0.0/8\n")
             .unwrap();
         let hosts: Vec<String> = s.host_rules().iter().map(ToString::to_string).collect();
-        assert_eq!(hosts, ["*.github.com:443"]);
+        assert_eq!(hosts, ["*.github.com:443 (one label under github.com)"]);
         assert!(NetworkSpec::Allow.host_rules().is_empty());
     }
 
@@ -325,7 +452,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             s.to_string(),
-            "deny by default; allow *.github.com:80,443, 10.0.0.0/8 (all ports)"
+            "deny by default; allow *.github.com:80,443 (one label under github.com), 10.0.0.0/8 (all ports)"
         );
     }
 }

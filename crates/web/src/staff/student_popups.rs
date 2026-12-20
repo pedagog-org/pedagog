@@ -4,7 +4,9 @@
 
 use crate::components::dropzone::{Dropzone, Takes};
 use leptos::prelude::*;
-use pedagog_core::api::{Activated, Retimed, StaffStudentPage, SubmissionRow, SubmitReply};
+use pedagog_core::api::{
+    Activated, Attempts, Retimed, StaffStudentPage, SubmissionRow, SubmitReply,
+};
 
 use super::make_current::{Tell, TellChoice};
 use super::student::display;
@@ -29,11 +31,31 @@ pub enum CountsAt {
     Chosen(String),
 }
 
-/// The submit query: `?for=…&at=…` and, when sending anyway, `&skip=required,size`.
-/// `email` and a chosen `at` are already encoded.
-pub fn submit_query(email: &str, at: &str, skip: bool) -> String {
+/// The submit query: `?for=…&at=…`, `&skip=required,size` when sending anyway,
+/// `&attempt=false` when it isn't one of their attempts, else
+/// `&over_limit=true` when it goes over them. `email` and a chosen `at` are
+/// already encoded.
+pub fn submit_query(email: &str, at: &str, skip: bool, attempt: bool, over: bool) -> String {
     let skip = if skip { "&skip=required,size" } else { "" };
-    format!("?for={email}&at={at}{skip}")
+    let attempt = match (attempt, over) {
+        (false, _) => "&attempt=false",
+        (true, true) => "&over_limit=true",
+        (true, false) => "",
+    };
+    format!("?for={email}&at={at}{skip}{attempt}")
+}
+
+/// Whether sending is allowed as far as their attempts go: they have one left,
+/// it isn't one of their attempts, or staff chose to go over their limit.
+pub fn limit_ok(limited: bool, attempt: bool, over: bool) -> bool {
+    !limited || !attempt || over
+}
+
+/// "This would be attempt 4 of their 3", when they have none left.
+pub fn over_their_limit(attempts: Option<Attempts>) -> Option<String> {
+    attempts
+        .filter(|a| a.left() == 0)
+        .map(|a| format!("This would be attempt {} of their {}", a.used + 1, a.limit))
 }
 
 /// How late a time is against the deadline, in a few words (`None`: on time).
@@ -133,6 +155,10 @@ fn submit_for(
     let rules = page.rules.clone().unwrap_or_default();
     let files = RwSignal::new_local(Vec::<Picked>::new());
     let anyway = RwSignal::new(false);
+    let attempt = RwSignal::new(true);
+    let over = RwSignal::new(false);
+    let over_text = over_their_limit(page.attempts);
+    let limited = over_text.is_some();
     let at = RwSignal::new(CountsAt::Now);
     let progress = RwSignal::new(None::<f64>);
     let checked = {
@@ -156,6 +182,7 @@ fn submit_for(
         files.with(|f| !f.is_empty())
             && (checked.get().ok() || anyway.get())
             && !working.get()
+            && limit_ok(limited, attempt.get(), over.get())
             && !matches!(at.get(), CountsAt::Chosen(ref v) if crate::time::from_input(v).is_none())
     };
     let email = String::from(js_sys::encode_uri_component(&page.email));
@@ -175,7 +202,13 @@ fn submit_for(
         };
         let url = format!(
             "{path}{}",
-            submit_query(&email, &when, !checked.get_untracked().ok())
+            submit_query(
+                &email,
+                &when,
+                !checked.get_untracked().ok(),
+                attempt.get_untracked(),
+                over.get_untracked(),
+            )
         );
         let list = files.get_untracked();
         let who = who.clone();
@@ -304,6 +337,20 @@ fn submit_for(
                 _ => None,
             }}
         </fieldset>
+        <label class="check small">
+            <input type="checkbox" prop:checked=move || attempt.get() on:change=move |e| attempt.set(event_target_checked(&e))/>
+            <span class="stack"><span>"Count toward their attempts"</span>
+                <span class="hint">"Unticked, it doesn’t use one of their attempts."</span></span>
+        </label>
+        {move || over_text.clone().filter(|_| attempt.get()).map(|text| view! {
+            <div class="alert alert-warn small over-limit"><div class="body stack g-2">
+                <span class="iconline"><Icon name="alert" small=true/>{format!("{text}.")}</span>
+                <label class="check small">
+                    <input type="checkbox" prop:checked=move || over.get() on:change=move |e| over.set(event_target_checked(&e))/>
+                    <span>"Go over their limit"</span>
+                </label>
+            </div></div>
+        })}
         <span class="xs faint">{format!("It counts for {first} as soon as it’s graded.")}</span>
         {move || progress.get().map(|p| view! { <div class="meter" role="progressbar"><span style=format!("width: {:.0}%", p * 100.0)></span></div> })}
     }
@@ -431,10 +478,32 @@ mod tests {
 
     #[test]
     fn the_query_says_for_whom_when_and_what_to_skip() {
-        assert_eq!(submit_query("a%40x", "now", false), "?for=a%40x&at=now");
         assert_eq!(
-            submit_query("a%40x", "last", true),
+            submit_query("a%40x", "now", false, true, false),
+            "?for=a%40x&at=now"
+        );
+        assert_eq!(
+            submit_query("a%40x", "last", true, true, false),
             "?for=a%40x&at=last&skip=required,size"
+        );
+        assert_eq!(
+            submit_query("a%40x", "now", false, false, true),
+            "?for=a%40x&at=now&attempt=false",
+            "not one of their attempts, so not over"
+        );
+        assert_eq!(
+            submit_query("a%40x", "now", false, true, true),
+            "?for=a%40x&at=now&over_limit=true"
+        );
+        assert!(limit_ok(false, true, false), "an attempt left");
+        assert!(!limit_ok(true, true, false), "none left: held back");
+        assert!(limit_ok(true, true, true), "going over");
+        assert!(limit_ok(true, false, false), "not one of their attempts");
+        assert_eq!(over_their_limit(None), None);
+        assert_eq!(over_their_limit(Some(Attempts { used: 2, limit: 3 })), None);
+        assert_eq!(
+            over_their_limit(Some(Attempts { used: 3, limit: 3 })).as_deref(),
+            Some("This would be attempt 4 of their 3")
         );
     }
 
