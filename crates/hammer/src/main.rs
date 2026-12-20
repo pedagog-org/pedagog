@@ -22,7 +22,9 @@ use pedagog_core::recipe::primitives::{Id, Target};
 use pedagog_core::recipe::render::containerfile::Containerfile;
 use pedagog_core::recipe::render::describe::Describe;
 use pedagog_core::recipe::render::{AssignmentFiles, FromSource, Render, RenderOptions};
-use pedagog_core::recipe::resolve::{ResolveError, resolve, resolve_base};
+use pedagog_core::recipe::resolve::{
+    ResolveError, packages_report, packages_warning, resolve, resolve_base, resolve_packages,
+};
 use pedagog_core::recipe::store::RecipeStore;
 
 fn main() -> Result<()> {
@@ -112,9 +114,13 @@ fn run_plan(args: PlanArgs) -> Result<()> {
             if let Some(problem) = renamed.chain(files.problems(&assignment)).next() {
                 return Err(miette!("{problem}"));
             }
-            resolve(&assignment, &store, host_target()?)
+            let spec = resolve(&assignment, &store, host_target()?)
                 .map_err(resolve_report)?
-                .with_files(files)
+                .with_files(files);
+            if let Some(warning) = check_packages(&assignment, &store)? {
+                emit_warning(&warning, "", args.quiet);
+            }
+            spec
         }
         (None, Some(os_str)) => {
             let os_id = Id::try_from(os_str.clone()).map_err(|e| miette!("{}", e))?;
@@ -192,6 +198,14 @@ fn check_every_target(
         .iter()
         .map(|(target, e)| format!("it can't build on {target}: {e}"))
         .collect())
+}
+
+/// The assignment's packages checked against the recipes: every problem with
+/// its help, or the warning for a valid list.
+fn check_packages(assignment: &AssignmentYaml, store: &RecipeStore) -> Result<Option<String>> {
+    let packages = resolve_packages(assignment, store)
+        .map_err(|errs| miette!("{}", packages_report(&errs)))?;
+    Ok(packages_warning(&packages))
 }
 
 fn resolve_report(err: ResolveError) -> Report {
@@ -1150,6 +1164,8 @@ fn run_upload(args: UploadArgs) -> Result<()> {
                 args.quiet,
             );
         }
+        // The instance warns about valid packages itself.
+        check_packages(&assignment, &store)?;
     } else {
         emit_warning(
             "skipping the local resolve check (no recipes configured)",
@@ -1304,6 +1320,53 @@ mod tests {
         assert!(
             none.is_err_and(|e| matches!(*e, ResolveError::MissingTarget { .. })),
             "no target has every file"
+        );
+    }
+
+    fn store_with_a_registry(name: &str) -> RecipeStore {
+        let dir =
+            std::env::temp_dir().join(format!("hammer-registry-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let digest = "sha256:".to_owned() + &"ab".repeat(32);
+        for (rel, src) in [
+            ("os/a.yaml", "id: os-a\nupstream: base:1\nimage: pedagog/a:1\nhooks:\n  build:\n    init: []\n  pkg:\n    install:\n      args: [packages]\n      steps: []\n".to_owned()),
+            ("platforms/workspace.yaml", "platform: workspace\nos: [os-a]\nhooks:\n  build:\n    steps: []\n  entrypoint: [run]\n".to_owned()),
+            ("registries/open-vsx.yaml", format!("id: open-vsx\nnamespace: vscode\ncontract: 1\nprogram: {{ image: \"ghcr.io/x/open-vsx:1@{digest}\" }}\nneeds: {{ platform: workspace }}\ninstall: {{ build: \"i {{file}}\", session: \"i {{file}}\" }}\n")),
+        ] {
+            std::fs::create_dir_all(dir.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(rel), src).unwrap();
+        }
+        let store = RecipeStore::load(std::slice::from_ref(&dir)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        store
+    }
+
+    fn with_packages(packages: &str) -> AssignmentYaml {
+        serde_yaml::from_str(&format!(
+            "id: t\nname: T\nenvironment:\n  os: os-a\n  platform:\n    kind: workspace\n  packages: {packages}\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn plan_warns_that_valid_packages_arent_installed_yet() {
+        let store = store_with_a_registry("valid");
+        let warning =
+            check_packages(&with_packages("[vscode:a.b@1, vscode:c.d@2]"), &store).unwrap();
+        assert_eq!(
+            warning.as_deref(),
+            Some("packages aren't installed yet: a.b, c.d")
+        );
+        assert_eq!(check_packages(&with_packages("[]"), &store).unwrap(), None);
+    }
+
+    #[test]
+    fn plan_shows_every_package_problem_with_its_help() {
+        let store = store_with_a_registry("bad");
+        let err = check_packages(&with_packages("[npm:x@1, vscode:a.b]"), &store).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "package npm:x@1: no registry has namespace \"npm\"\n  help: namespaces: vscode (open-vsx)\npackage vscode:a.b needs an exact version\n  help: write it as vscode:a.b@<version>"
         );
     }
 
