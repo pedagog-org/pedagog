@@ -721,7 +721,32 @@ warning "packages aren't installed yet: <names>" (`hammer plan` shows it too).
 
 ## Container Lifecycle
 
-### Workspace Sessions
+### Workspace Sessions (current)
+
+Behind `PEDAGOG_SESSIONS` (off by default; on in the kind overlay). What's built so far ([plan](plans/2026-12-15-workspace-sessions.md), step 7); the daemon, the `pedagog` command and the pages come later.
+
+- **Store** (migrations 0028–0030):
+  - an **attempt** (`attempts`) is one fresh try: its state (`starting`, `running`, `stopped`, `paused` for staff's Stop for later, `resumable` once they continue it, `ended`), its clock (`ready_at`, the first time its workspace was ready; time added; an end staff set; a Continue's time, given at the next ready) and how it ended;
+  - a **session** (`workspace_sessions`) is one pod's lifetime for an attempt: its host's 4-character code, its pod, when it was ready and stopped (and why: `ended`, `idle`, `stopped`, `restarted`, `lost`, `failed`), the daemon's last heartbeat and token hash, the newest tab's cookie hash and a pending one-time link. At most one live (not stopped) session per attempt, and per host;
+  - **starts wait** in `session_queue`, oldest first;
+  - staff changes (`time_added`, `end_set`, `stopped`, `continued`, `ended`, `restarted`) go in the student's History in the same transaction; an attempt the clock or the student ends is recorded as `ended` too;
+  - a trigger announces every attempt's and session's change as the student's (`what: "session"`) on the live-update channel.
+- **The clock** is the server's alone (`core::clock`): an attempt ends at the earlier of (first ready + the time limit) and the close, plus time added; an end staff set wins. It keeps running while the workspace is stopped, lost or idle; only Stop for later stops it.
+- **The sessions controller** (jobs, `sessions.rs`): every 2 s, or when a start is queued or a session stops, under an advisory lock (one replica):
+  - ends attempts whose end has come (`time` or `close`); their session stops;
+  - stops sessions with no tab for 10 minutes (the daemon's heartbeat; a session that never had one isn't stopped as idle) and those whose pod went away or wasn't ready within 10 minutes; the attempt can be started again;
+  - marks a session ready when its pod is, which starts the attempt's clock on its first;
+  - deletes every session pod that isn't its live session's (its Service and IngressRoute are owned by the pod and go with it; the attempt's volume stays);
+  - admits queued starts while `session-quota` has room (and waits when the API says the quota is exceeded).
+- **A session's objects** (`k8s::sessions`), in `pedagog-sessions`:
+  - the attempt's volume (`ws-attempt-<id>`, 1 GiB by default), mounted at `/home/student/workspace`; a fresh one gets the starter files from an init container;
+  - the pod `ws-<session>`: the build's session image, run as `student` (uid 1000), no privilege escalation, no capabilities, no service account token or service links; the policy's `workspace.resources` (else the namespace's defaults); the runtime params (`PEDAGOG_PARAM_*`), and the api's address (`PEDAGOG_API`, resolved by jobs, since session pods have no DNS) and the session's id;
+  - a Service, and an IngressRoute for `<assignment>-<code>.<domain>` through the `session-auth` ForwardAuth Middleware, with the `ws-tls` certificate.
+- **jobs' settings:** `PEDAGOG_SESSIONS`, `PEDAGOG_SESSION_DOMAIN` (e.g. `ws.localhost:18443`; required when on; the port is for links), `PEDAGOG_SESSION_NAMESPACE`, `PEDAGOG_SESSION_API` (the api's Service, `pedagog-api.pedagog-system.svc:8080`) and `PEDAGOG_SESSION_VOLUME`.
+
+### Workspace Sessions (earlier design)
+
+The rest of this section and the state machine below are the earlier design, kept until the plan's later steps replace them.
 
 1. Student clicks start in the web UI (within the configured window). Provisioning begins immediately; the student is redirected once the container is ready.
 2. The platform mounts the student's persistent NFS volume, injects a session auth token, and starts code-server and the daemon inside the container.
@@ -976,7 +1001,7 @@ In place ahead of sessions themselves (`docs/plans/2026-12-15-workspace-sessions
 - **Hosts:** each session has its own host, `<assignment>-<code>.ws.<hostname>`, so the app's cookie and origin never reach student code. On kind they're `*.ws.localhost` on port 18443: `cargo xtask kind-up` maps it to Traefik's websecure NodePort.
 - **Traefik** has two providers:
   - Ingress, for the api and GlitchTip;
-  - CRDs (IngressRoute, Middleware; Traefik's own, from its release), watching only `pedagog-sessions` and refusing references to other namespaces. Each session's IngressRoute will pass through a ForwardAuth Middleware that asks the api about the host's cookie.
+  - CRDs (IngressRoute, Middleware; Traefik's own, from its release), watching only `pedagog-sessions` and refusing references to other namespaces. Each session's IngressRoute passes through the `session-auth` ForwardAuth Middleware, which asks the api (`/internal/forward-auth`) about the host's cookie.
 - **TLS:** one wildcard certificate (`ws-tls`, cert-manager) in `pedagog-sessions`, which session IngressRoutes name. k3s gets it from Let's Encrypt over DNS-01; kind from a CA made in the cluster.
 - **The `pedagog-sessions` namespace:**
   - a ResourceQuota (eight sessions at the defaults), which the sessions controller admits against;
@@ -1009,7 +1034,7 @@ crates/
   registry/ # the registry contract (`pedagog-registry`): types, `serve`, `Client`; serde only
 ```
 
-The `k8s` crate is the sole holder of `kube`/`k8s-openapi`: its `build` submodule owns Kaniko image builds (used by `jobs` for OS images, and `api` for instructor images later), and `run` (later) will own session/submission pods. Persistent build state lives in `store` (feature-gated sqlx), keeping `core` WASM-shareable.
+The `k8s` crate is the sole holder of `kube`/`k8s-openapi`: its `build` submodule owns Kaniko image builds (used by `jobs` for OS images, and `api` for instructor images later), and `sessions` owns workspace sessions' pods, volumes and routes. Persistent build state lives in `store` (feature-gated sqlx), keeping `core` WASM-shareable.
 
 ---
 

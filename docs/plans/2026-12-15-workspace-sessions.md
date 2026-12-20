@@ -192,7 +192,7 @@ Decided with the user on 2026-12-20.
 
 ## Design
 
-### Store (migrations from 0024)
+### Store (migrations from 0024; 0026 and 0027 went to runtime params and upload warnings, so sessions' start at 0028)
 `0023` is the students' own policies table (renamed from `student_dates` in its open PR).
 
 - **0024 `attempts`:**
@@ -202,14 +202,15 @@ Decided with the user on 2026-12-20.
   - **files:** `volume`, `final_manifest`.
   - A unique index on `(assignment_id, user_id, number)`.
   - `submissions.attempt_id` (nullable; uploads leave it null).
-- **0026 `workspace_sessions`:** a pod's lifetime for an attempt.
+- **0028 `workspace_sessions`:** a pod's lifetime for an attempt.
   - Columns: `id`, `attempt_id`, `host` (the 4-character code), `pod`, `created_at`, `ready_at`, `stopped_at`, `stop_reason`, `last_heartbeat`, `token_hash`, `tab_nonce` (for newest tab wins).
   - At most one live row per attempt.
-- **0027 `session_queue`:** starts waiting for room (`attempt_id`, `queued_at`), admitted like `run_queue`.
-- **0028 `workspace_snapshots`:**
+- **0029 `session_queue`:** starts waiting for room (`attempt_id`, `queued_at`), admitted like `run_queue`.
+- **0030 History kinds for step 7's staff actions:** `time_added`, `end_set`, `stopped`, `continued`, `ended`, `restarted`.
+- **0031 `workspace_snapshots`:**
   - Columns: `id`, `attempt_id`, `kind` (`submit | final | checkpoint`), `manifest` (Garage key), `submission_id`, `created_at`, `deleted_at`, `deleted_by`, `deleted_reason`.
   - File contents live once each in Garage, at `files/sha256/<hex>`.
-- **0029 `submission_history` kinds:** `time_added`, `end_set`, `stopped`, `continued`, `ended`, `reset`, `attempt_allowed`, `restarted`, `viewed`, `files_deleted`, `moved_build`.
+- **0032 `submission_history` kinds:** the rest: `reset`, `attempt_allowed`, `viewed`, `files_deleted`, `moved_build`.
   - `details` carries from → to, the note and the message.
 - **Policy overrides:**
   - `assignments.date_overrides` becomes `policy_overrides`.
@@ -367,7 +368,7 @@ Each merges to main once reviewed and green, behind `PEDAGOG_SESSIONS`; each upd
    - **namespace:** `pedagog-sessions` with its quota, LimitRange, NetworkPolicies and RBAC; `xtask kind-up`;
    - **tests:** a kind e2e routes a test pod through an IngressRoute with ForwardAuth.
 7. **Sessions core** (`feat/sessions-core`):
-   - **store:** 0026 and 0027;
+   - **store:** 0028 and 0029, and 0030 (the History kinds its staff actions use);
    - **jobs:** the controller (queue, pods, volumes, routes, readiness, ends, idle stop via the daemon's heartbeat, newest tab; the api's address in each pod's environment, since session pods have no DNS);
    - **api:** start, mine, end, the one-time link, ForwardAuth, session-scoped tokens for the daemon endpoint (which lives on the api, not jobs: decided 2026-12-20), and the staff time, stop, continue, end and restart actions with History;
    - **events:** session changes on the existing channels;
@@ -377,7 +378,7 @@ Each merges to main once reviewed and green, behind `PEDAGOG_SESSIONS`; each upd
      - kind e2e: start → ready → the clock → + time → the end stops the pod.
 8. **The daemon and its image** (`feat/session-daemon`):
    - **daemon:** `crates/daemon`, the `pedagog/daemon` image and its init copy, the token Secret, the daemon endpoint (on the api) and stream;
-   - **files:** checkpoints, snapshots with dedupe (0028), restore, `~/history`, the final copy and the fallback Job;
+   - **files:** checkpoints, snapshots with dedupe (0031), restore, `~/history`, the final copy and the fallback Job;
    - **tests:** the daemon's tests for the snapshot rules and dedupe; jobs tests for the fallback Job; the kind e2e kills a pod mid-session and refills from the checkpoint.
 9. **The `pedagog` command** (`feat/pedagog-cli`): `submit [--watch] [--end]`, `end`, `attempts`, `results`, `restore [--undo]` through the daemon; tests against a fake daemon.
 10. **The VS Code extension** (`feat/vscode-extension`), by the spike's route:
@@ -386,7 +387,7 @@ Each merges to main once reviewed and green, behind `PEDAGOG_SESSIONS`; each upd
 11. **Workspace submissions, retention and admin delete** (`feat/workspace-submissions`):
     - **jobs:** intake for workspace submits;
     - **retention:** volume and checkpoint deletion;
-    - **admin:** delete with a reason (0029's `files_deleted`);
+    - **admin:** delete with a reason (0032's `files_deleted`);
     - **access:** `view_files` enforced in downloads, history and restore;
     - **tests:** jobs tests for the rebuildable folders and the skipped strip; api tests for `view_files` and admin delete; a kind e2e submits from a workspace and grades it.
 
