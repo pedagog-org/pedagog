@@ -428,7 +428,11 @@ async fn mark_best_you_can_see(
             _ => Graded::Pending,
         };
     }
-    let best = best_you_can_see(&candidates, p.rules_for(Some(owner)).counting());
+    let best = best_you_can_see(
+        &candidates,
+        p.rules_for(Some(owner)).counting(),
+        p.workspace,
+    );
     for r in rows {
         r.best_you_can_see = Some(r.id) == best;
     }

@@ -120,8 +120,9 @@ fn choose<T: Copy>(items: &[(T, &Candidate, Graded)], rule: Counting) -> Option<
 /// Under a rule that picks by score, the submission it would pick on the
 /// scores a student can see (`candidates` graded on those): "best you can
 /// see", while which really counts isn't said. `None` without a score to go by.
-pub fn best_you_can_see(candidates: &[Candidate], rule: Rule) -> Option<i64> {
-    if !rule.highest() {
+/// `workspace`: see [`Rule::by_score`].
+pub fn best_you_can_see(candidates: &[Candidate], rule: Rule, workspace: bool) -> Option<i64> {
+    if !rule.by_score(workspace) {
         return None;
     }
     let id = pick(candidates, rule, None)?;
@@ -185,17 +186,34 @@ mod tests {
             c(3, "3", Graded::Failed),
             c(4, "4", Graded::Pending),
         ];
-        assert_eq!(best_you_can_see(&cs, HIGHEST), Some(2));
+        assert_eq!(best_you_can_see(&cs, HIGHEST, false), Some(2));
         assert_eq!(
-            best_you_can_see(&cs, Rule::LATEST),
+            best_you_can_see(&cs, Rule::LATEST, false),
             None,
             "never under latest"
         );
+        let within = Rule {
+            attempt: Counting::Latest,
+            submission: Counting::Highest,
+        };
+        assert_eq!(
+            best_you_can_see(&cs, within, false),
+            None,
+            "an upload is its own attempt: the latest counts"
+        );
         let tie = [c(1, "1", scored(9.0)), c(2, "2", scored(9.0))];
-        assert_eq!(best_you_can_see(&tie, HIGHEST), Some(2), "ties: the later");
+        assert_eq!(
+            best_you_can_see(&tie, HIGHEST, false),
+            Some(2),
+            "ties: the later"
+        );
         let none = [c(1, "1", Graded::Failed), c(2, "2", Graded::Pending)];
-        assert_eq!(best_you_can_see(&none, HIGHEST), None, "no score to go by");
-        assert_eq!(best_you_can_see(&[], HIGHEST), None);
+        assert_eq!(
+            best_you_can_see(&none, HIGHEST, false),
+            None,
+            "no score to go by"
+        );
+        assert_eq!(best_you_can_see(&[], HIGHEST, false), None);
     }
 
     #[test]
