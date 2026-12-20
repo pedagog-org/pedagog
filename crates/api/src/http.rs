@@ -18,7 +18,9 @@ use serde::Deserialize;
 use crate::auth::{COOKIE_NAME, CurrentUser, Login, open_session};
 use crate::error::{ApiError, internal, refused, unauthorized};
 use crate::state::AppState;
-use crate::{assignments, courses, members, notices, policy, results, submissions, users};
+use crate::{
+    assignments, courses, members, notices, policy, results, sessions, submissions, users,
+};
 use pedagog_core::api::{Me, MyCourse};
 
 /// The service: the REST api under `/api`, and the web UI (when its files are
@@ -30,7 +32,12 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
         .as_deref()
         .map(crate::web::router)
         .transpose()?;
-    let app = Router::new().nest("/api", api(state));
+    let app = Router::new()
+        .route(
+            "/internal/forward-auth",
+            get(crate::sessions::forward_auth).with_state(state.clone()),
+        )
+        .nest("/api", api(state));
     Ok(match web {
         Some(web) => app.fallback_service(web),
         None => app,
@@ -187,6 +194,30 @@ fn api(state: AppState) -> Router {
             "/courses/{course}/members/{query}",
             get(members::show).put(members::add).delete(members::remove),
         )
+        .route(
+            "/courses/{course}/assignments/{assignment}/sessions",
+            post(sessions::start),
+        )
+        .route(
+            "/courses/{course}/assignments/{assignment}/sessions/mine",
+            get(sessions::mine),
+        )
+        .route("/courses/{course}/sessions/{id}/open", post(sessions::open))
+        .route(
+            "/courses/{course}/sessions/{id}/end",
+            post(sessions::end_either),
+        )
+        .route("/courses/{course}/sessions/{id}/time", post(sessions::time))
+        .route("/courses/{course}/sessions/{id}/stop", post(sessions::stop))
+        .route(
+            "/courses/{course}/sessions/{id}/continue",
+            post(sessions::resume),
+        )
+        .route(
+            "/courses/{course}/sessions/{id}/restart",
+            post(sessions::restart),
+        )
+        .route("/session/heartbeat", post(sessions::heartbeat))
         .fallback(|| async { refused(StatusCode::NOT_FOUND, "no such api endpoint") })
         .layer(axum::middleware::from_fn(crate::auth::require_web_header))
         .with_state(state)

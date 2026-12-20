@@ -20,6 +20,7 @@ mod notices;
 mod policy;
 mod results;
 mod roster;
+mod sessions;
 mod state;
 mod student;
 mod student_policy;

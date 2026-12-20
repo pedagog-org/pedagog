@@ -1,0 +1,1391 @@
+//! Workspace sessions: students start, follow, open and end them; staff
+//! change their time, stop them for later, continue, end and restart them
+//! (each in the student's History); the daemon reports heartbeats with its
+//! session's token; and Traefik asks ForwardAuth about every request to a
+//! session's host. All of it is off (404, or 401 for ForwardAuth) unless
+//! `PEDAGOG_SESSIONS` turns sessions on.
+//!
+//! A session's host gets its own cookie from a one-time link: the link's
+//! request (`?pedagog_link=…`) is answered by ForwardAuth with the cookie and
+//! a redirect to the same page without the link. Each link makes its tab the
+//! newest; older tabs' cookies stop getting in. The app's sign-in cookie
+//! never reaches a session host.
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::header::{COOKIE, LOCATION, SET_COOKIE};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use pedagog_core::api::{
+    ContinueSession, Heartbeat, MySession, SessionLink, SessionView, StaffMessage, StartSession,
+    StartingView, TimeChange, TimeChanged,
+};
+use pedagog_core::clock::{SHORTEST_NOTICE, from_millis, millis};
+use pedagog_core::recipe::policy::Acceptance;
+use pedagog_store::PlatformKind;
+use pedagog_store::db::assignments as builds_db;
+use pedagog_store::db::sessions::{
+    self as db, AttemptState, Change, Context, EndedHow, Grant, Start, Started,
+};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+use crate::assignments::find;
+use crate::auth::{CurrentUser, hash_token, new_token};
+use crate::config::SessionHosts;
+use crate::courses::{Need, require};
+use crate::error::{ApiError, internal, refused, unauthorized};
+use crate::state::AppState;
+
+/// A session host's cookie.
+pub const TAB_COOKIE: &str = "pedagog_ws";
+/// The one-time link's query parameter.
+const LINK_PARAM: &str = "pedagog_link";
+/// How long a one-time link works.
+const LINK_SECS: i64 = 60;
+
+fn hosts(state: &AppState) -> Result<&SessionHosts, ApiError> {
+    state
+        .config
+        .sessions
+        .as_ref()
+        .ok_or_else(|| refused(StatusCode::NOT_FOUND, "workspace sessions are off"))
+}
+
+fn now_ms() -> i64 {
+    millis(OffsetDateTime::now_utc())
+}
+
+fn rfc3339(ms: i64) -> Option<String> {
+    from_millis(ms).format(&Rfc3339).ok()
+}
+
+fn parse_time(what: &str, text: &str) -> Result<i64, ApiError> {
+    OffsetDateTime::parse(text.trim(), &Rfc3339)
+        .map(millis)
+        .map_err(|_| {
+            refused(
+                StatusCode::BAD_REQUEST,
+                format!("{what}: {text:?} isn't a time like 2026-12-01T10:30:00-05:00"),
+            )
+        })
+}
+
+/// A random code for a session's host: 4 of `a-z0-9`.
+fn host_code() -> Result<String, ApiError> {
+    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut bytes = [0u8; 4];
+    getrandom::fill(&mut bytes).map_err(|e| internal("picking a host", e))?;
+    // 256 isn't a multiple of 36: a slight bias, harmless in a host name.
+    Ok(bytes
+        .iter()
+        .map(|b| ALPHABET[usize::from(*b) % ALPHABET.len()] as char)
+        .collect())
+}
+
+/// When `c`'s attempt ends (ms), once its clock has started (or an end is set).
+fn ends_ms(c: &Context) -> Result<Option<i64>, ApiError> {
+    if c.attempt.ready_ms.is_none() && c.attempt.end_override_ms.is_none() {
+        return Ok(None);
+    }
+    c.ending(now_ms())
+        .map(|e| e.map(|(end, _)| end))
+        .map_err(|e| internal("reading the clock", e))
+}
+
+async fn view(
+    state: &AppState,
+    hosts: &SessionHosts,
+    c: &Context,
+) -> Result<SessionView, ApiError> {
+    let s = c
+        .session
+        .as_ref()
+        .ok_or_else(|| internal("reading the session", "an attempt without one"))?;
+    let session = match (s.stopped_ms, s.pod.as_ref(), s.ready_ms) {
+        (Some(_), _, _) => "stopped",
+        (None, None, _) => "queued",
+        (None, Some(_), None) => "starting",
+        (None, Some(_), Some(_)) => "ready",
+    };
+    let queue_position = if session == "queued" {
+        db::queue_position(&state.pool, c.attempt.id)
+            .await
+            .map_err(|e| internal("reading the queue", e))?
+    } else {
+        None
+    };
+    Ok(SessionView {
+        id: s.id,
+        attempt: c.attempt.number,
+        state: c.attempt.state.to_string(),
+        session: session.to_owned(),
+        queue_position,
+        ends_at: ends_ms(c)?.and_then(rfc3339),
+        host: hosts.host(&c.slug, &s.host),
+        stop_reason: s.stop_reason.map(|r| r.to_string()),
+        ended_how: c.attempt.ended_how.map(|h| h.to_string()),
+        message: c.attempt.message.clone(),
+    })
+}
+
+/// What starting a fresh attempt now would give `user`.
+fn starting(p: &crate::policy::Policy, user: i64) -> StartingView {
+    let s = p
+        .clock_for(Some(user))
+        .starting_at(OffsetDateTime::now_utc());
+    StartingView {
+        get_minutes: s.get.map(|d| d.whole_minutes()),
+        limit_minutes: s.limit.map(|d| d.whole_minutes()),
+        short: s.short(),
+    }
+}
+
+/// `POST …/assignments/{a}/sessions`: start a fresh attempt's workspace, or
+/// continue the open one's.
+pub async fn start(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path((course, slug)): Path<(String, String)>,
+    body: Option<Json<StartSession>>,
+) -> Result<Response, ApiError> {
+    let hosts = hosts(&state)?;
+    let access = require(&state, &course, &current, Need::Member).await?;
+    let a = find(&state, &access.course.id, &slug).await?;
+    let build = match a.current_build_id {
+        Some(b) => builds_db::build_by_id(&state.pool, b)
+            .await
+            .map_err(|e| internal("reading the build", e))?,
+        None => None,
+    }
+    .ok_or_else(|| refused(StatusCode::CONFLICT, format!("{slug} has no build yet")))?;
+    let workspace = build
+        .settings
+        .as_ref()
+        .is_some_and(|s| s.platform == PlatformKind::Workspace);
+    if !workspace {
+        return Err(refused(
+            StatusCode::CONFLICT,
+            format!("{slug} isn't a workspace assignment: submit files to it instead"),
+        ));
+    }
+    if build.session_image_ref.is_none() {
+        return Err(refused(
+            StatusCode::CONFLICT,
+            format!("{slug}'s build has no session image: its instructor needs to upload it again"),
+        ));
+    }
+    let p = crate::policy::policy_of(&state, &a).await?;
+    let me = current.user.id;
+    if let Acceptance::Closed(why) = p.dates_for(Some(me)).acceptance(OffsetDateTime::now_utc()) {
+        return Err(refused(
+            StatusCode::CONFLICT,
+            format!("you can't start {slug}: {why}"),
+        ));
+    }
+    let open = db::latest(&state.pool, a.id, me)
+        .await
+        .map_err(|e| internal("reading your attempts", e))?
+        .is_some_and(|c| c.attempt.state != AttemptState::Ended);
+    let confirmed = body.is_some_and(|b| b.confirm_short);
+    let fresh = starting(&p, me);
+    if !open && fresh.short && !confirmed {
+        return Err(refused(
+            StatusCode::CONFLICT,
+            format!(
+                "the assignment closes before your time limit is up: you'd get {} of your {} \
+                 minutes; start with confirm_short to go ahead",
+                fresh.get_minutes.unwrap_or(0),
+                fresh.limit_minutes.unwrap_or(0)
+            ),
+        ));
+    }
+    let attempts = p.rules_for(Some(me)).attempts;
+    let mut session = None;
+    for _ in 0..5 {
+        let code = host_code()?;
+        let s = Start {
+            assignment_id: a.id,
+            user_id: me,
+            build_id: build.id,
+            host: &code,
+            attempts,
+        };
+        match db::start(&state.pool, &s)
+            .await
+            .map_err(|e| internal("starting your workspace", e))?
+        {
+            Ok(Started::HostTaken) => continue,
+            Ok(started) => {
+                session = started.session();
+                break;
+            }
+            Err(why) => return Err(refused(StatusCode::CONFLICT, why.0)),
+        }
+    }
+    let id = session.ok_or_else(|| internal("picking a host", "every code was taken"))?;
+    let c = context(&state, id).await?;
+    tracing::info!(user = me, session = id, "session started");
+    Ok((StatusCode::CREATED, Json(view(&state, hosts, &c).await?)).into_response())
+}
+
+/// `GET …/assignments/{a}/sessions/mine`.
+pub async fn mine(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path((course, slug)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let hosts = hosts(&state)?;
+    let access = require(&state, &course, &current, Need::Member).await?;
+    let a = find(&state, &access.course.id, &slug).await?;
+    let latest = db::latest(&state.pool, a.id, current.user.id)
+        .await
+        .map_err(|e| internal("reading your attempts", e))?;
+    let session = match &latest {
+        Some(c) => Some(view(&state, hosts, c).await?),
+        None => None,
+    };
+    let open = latest
+        .as_ref()
+        .is_some_and(|c| c.attempt.state != AttemptState::Ended);
+    let starting = if open {
+        None
+    } else {
+        let p = crate::policy::policy_of(&state, &a).await?;
+        Some(starting(&p, current.user.id))
+    };
+    Ok(Json(MySession { session, starting }).into_response())
+}
+
+async fn context(state: &AppState, id: i64) -> Result<Context, ApiError> {
+    db::session(&state.pool, id)
+        .await
+        .map_err(|e| internal("reading the session", e))?
+        .ok_or_else(|| refused(StatusCode::NOT_FOUND, format!("no session {id}")))
+}
+
+/// Session `id` of `course`, if the caller may `need` it: its student, or
+/// staff (`Need::See` or `Need::Manage`).
+async fn session_for(
+    state: &AppState,
+    current: &CurrentUser,
+    course: &str,
+    id: i64,
+    need: Need,
+) -> Result<Context, ApiError> {
+    let c = context(state, id).await?;
+    if c.course_id != course {
+        return Err(refused(StatusCode::NOT_FOUND, format!("no session {id}")));
+    }
+    let own = c.attempt.user_id == current.user.id;
+    match need {
+        Need::Member if own => {
+            require(state, course, current, Need::Member).await?;
+        }
+        Need::Member => {
+            require(state, course, current, Need::See).await?;
+        }
+        Need::See | Need::Manage => {
+            require(state, course, current, need).await?;
+        }
+    }
+    Ok(c)
+}
+
+/// `POST …/sessions/{id}/end`: the student ends their attempt (their
+/// workspace is kept; nothing is submitted for them).
+pub async fn end(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path((course, id)): Path<(String, i64)>,
+) -> Result<Response, ApiError> {
+    let hosts = hosts(&state)?;
+    let c = session_for(&state, &current, &course, id, Need::Member).await?;
+    if c.attempt.user_id != current.user.id {
+        return Err(refused(
+            StatusCode::FORBIDDEN,
+            "only its student ends a session this way; staff use …/end",
+        ));
+    }
+    let details = serde_json::json!({ "how": EndedHow::Student.to_string() }).to_string();
+    let ended = db::end(
+        &state.pool,
+        c.attempt.id,
+        EndedHow::Student,
+        None,
+        Change {
+            actor: None,
+            details: &details,
+        },
+    )
+    .await
+    .map_err(|e| internal("ending your session", e))?;
+    if !ended {
+        return Err(refused(
+            StatusCode::CONFLICT,
+            "this attempt has already ended",
+        ));
+    }
+    let c = context(&state, id).await?;
+    Ok(Json(view(&state, hosts, &c).await?).into_response())
+}
+
+/// `POST …/sessions/{id}/open`: a one-time link to the student's ready
+/// workspace. Opening it makes its tab the newest.
+pub async fn open(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path((course, id)): Path<(String, i64)>,
+) -> Result<Response, ApiError> {
+    let hosts = hosts(&state)?;
+    let c = session_for(&state, &current, &course, id, Need::Member).await?;
+    if c.attempt.user_id != current.user.id {
+        return Err(refused(
+            StatusCode::FORBIDDEN,
+            "only its student opens a workspace",
+        ));
+    }
+    let s = c
+        .session
+        .as_ref()
+        .ok_or_else(|| internal("reading the session", "none"))?;
+    let token = new_token().map_err(|e| internal("making a link", e))?;
+    let issued = db::issue_link(&state.pool, s.id, &hash_token(&token), LINK_SECS)
+        .await
+        .map_err(|e| internal("making a link", e))?;
+    if !issued {
+        return Err(refused(
+            StatusCode::CONFLICT,
+            "the workspace isn't ready (or has stopped)",
+        ));
+    }
+    Ok(Json(SessionLink {
+        url: format!("{}/?{LINK_PARAM}={token}", hosts.origin(&c.slug, &s.host)),
+        expires_at: rfc3339(now_ms() + LINK_SECS * 1000).unwrap_or_default(),
+    })
+    .into_response())
+}
+
+fn open_attempt(c: &Context) -> Result<(), ApiError> {
+    if c.attempt.state == AttemptState::Ended {
+        Err(refused(StatusCode::CONFLICT, "this attempt has ended"))
+    } else {
+        Ok(())
+    }
+}
+
+/// `POST …/sessions/{id}/time` (staff): add time (instructors and graders),
+/// take it away or set the end (instructors; no sooner than 2 minutes from
+/// now). The new end may pass the close; the reply says so.
+pub async fn time(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path((course, id)): Path<(String, i64)>,
+    Json(body): Json<TimeChange>,
+) -> Result<Response, ApiError> {
+    let hosts = hosts(&state)?;
+    let need = match (body.add_minutes, &body.set_end) {
+        (Some(m), None) if m > 0 => Need::See,
+        (Some(m), None) if m < 0 => Need::Manage,
+        (None, Some(_)) => Need::Manage,
+        _ => {
+            return Err(refused(
+                StatusCode::BAD_REQUEST,
+                "give add_minutes (not 0) or set_end",
+            ));
+        }
+    };
+    let c = session_for(&state, &current, &course, id, need).await?;
+    open_attempt(&c)?;
+    let clock = c.clock().map_err(|e| internal("reading the clock", e))?;
+    let before = c
+        .ending(now_ms())
+        .map_err(|e| internal("reading the clock", e))?
+        .map(|(end, _)| end);
+    let soonest = now_ms() + SHORTEST_NOTICE.whole_milliseconds() as i64;
+    let after = match (body.add_minutes, &body.set_end) {
+        (Some(m), _) => before.map(|b| b + m * 60_000),
+        (_, Some(at)) => Some(parse_time("set_end", at)?),
+        _ => None,
+    };
+    let paused = c.attempt.state == AttemptState::Paused;
+    if let Some(end) = after
+        && end < soonest
+        && !paused
+    {
+        return Err(refused(
+            StatusCode::CONFLICT,
+            "that would end it less than 2 minutes from now; set an end at least 2 minutes away",
+        ));
+    }
+    if body.add_minutes.is_some_and(|m| m < 0) && before.is_none() {
+        return Err(refused(
+            StatusCode::CONFLICT,
+            "this attempt has no end to bring forward; set one instead",
+        ));
+    }
+    let note = body
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
+    let details = serde_json::json!({
+        "minutes": body.add_minutes,
+        "from": before.and_then(rfc3339),
+        "to": after.and_then(rfc3339),
+        "note": note,
+    })
+    .to_string();
+    let change = Change {
+        actor: Some(current.user.id),
+        details: &details,
+    };
+    let done = match (body.add_minutes, after) {
+        (Some(m), _) => {
+            let minutes = i32::try_from(m)
+                .map_err(|_| refused(StatusCode::BAD_REQUEST, "that's too many minutes"))?;
+            db::add_time(&state.pool, c.attempt.id, minutes, change).await
+        }
+        (None, Some(at)) => db::set_end(&state.pool, c.attempt.id, at, change).await,
+        (None, None) => Ok(false),
+    }
+    .map_err(|e| internal("changing the time", e))?;
+    if !done {
+        return Err(refused(StatusCode::CONFLICT, "this attempt has ended"));
+    }
+    let c = context(&state, id).await?;
+    let passes_close =
+        matches!((ends_ms(&c)?, clock.close), (Some(end), Some(close)) if end > millis(close));
+    tracing::info!(
+        by = current.user.id,
+        session = id,
+        ?body,
+        "session time changed"
+    );
+    Ok(Json(TimeChanged {
+        session: view(&state, hosts, &c).await?,
+        passes_close,
+    })
+    .into_response())
+}
+
+fn message(body: Option<Json<StaffMessage>>) -> Option<String> {
+    body.and_then(|b| b.0.message)
+        .map(|m| m.trim().to_owned())
+        .filter(|m| !m.is_empty())
+}
+
+/// `POST …/sessions/{id}/stop` (instructors): stop for later. The workspace
+/// closes and the clock stops, keeping what's left for a Continue.
+pub async fn stop(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path((course, id)): Path<(String, i64)>,
+    body: Option<Json<StaffMessage>>,
+) -> Result<Response, ApiError> {
+    let hosts = hosts(&state)?;
+    let c = session_for(&state, &current, &course, id, Need::Manage).await?;
+    open_attempt(&c)?;
+    let now = now_ms();
+    let left = ends_ms(&c)?.map(|end| (end - now).max(0));
+    let message = message(body);
+    let details = serde_json::json!({ "left_ms": left, "message": message }).to_string();
+    let done = db::stop_for_later(
+        &state.pool,
+        c.attempt.id,
+        left,
+        message.as_deref(),
+        Change {
+            actor: Some(current.user.id),
+            details: &details,
+        },
+    )
+    .await
+    .map_err(|e| internal("stopping the session", e))?;
+    if !done {
+        return Err(refused(
+            StatusCode::CONFLICT,
+            "it's already stopped for later",
+        ));
+    }
+    let c = context(&state, id).await?;
+    Ok(Json(view(&state, hosts, &c).await?).into_response())
+}
+
+/// `POST …/sessions/{id}/continue` (instructors): let a stopped-for-later
+/// attempt start again, with what was left, N minutes, or until a time.
+pub async fn resume(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path((course, id)): Path<(String, i64)>,
+    body: Option<Json<ContinueSession>>,
+) -> Result<Response, ApiError> {
+    let hosts = hosts(&state)?;
+    let c = session_for(&state, &current, &course, id, Need::Manage).await?;
+    if c.attempt.state != AttemptState::Paused {
+        return Err(refused(
+            StatusCode::CONFLICT,
+            "only an attempt stopped for later can continue",
+        ));
+    }
+    let body = body.map(|b| b.0).unwrap_or_default();
+    let grant = match (body.minutes, &body.until) {
+        (Some(m), None) if m > 0 => Some(Grant::Ms(m * 60_000)),
+        (None, Some(at)) => {
+            let at = parse_time("until", at)?;
+            if at <= now_ms() {
+                return Err(refused(StatusCode::CONFLICT, "until must be in the future"));
+            }
+            Some(Grant::Until(at))
+        }
+        (None, None) => c.attempt.paused_remaining_ms.map(Grant::Ms),
+        _ => {
+            return Err(refused(
+                StatusCode::BAD_REQUEST,
+                "give minutes (more than 0) or until, or neither for the time that was left",
+            ));
+        }
+    };
+    let details = serde_json::json!({
+        "ms": match grant { Some(Grant::Ms(ms)) => Some(ms), _ => None },
+        "until": match grant { Some(Grant::Until(at)) => rfc3339(at), _ => None },
+    })
+    .to_string();
+    let done = db::resume(
+        &state.pool,
+        c.attempt.id,
+        grant,
+        Change {
+            actor: Some(current.user.id),
+            details: &details,
+        },
+    )
+    .await
+    .map_err(|e| internal("continuing the session", e))?;
+    if !done {
+        return Err(refused(StatusCode::CONFLICT, "it isn't stopped for later"));
+    }
+    let c = context(&state, id).await?;
+    Ok(Json(view(&state, hosts, &c).await?).into_response())
+}
+
+/// `POST …/sessions/{id}/end` for staff (instructors): end the attempt,
+/// with a message for the student.
+pub async fn staff_end(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path((course, id)): Path<(String, i64)>,
+    body: Option<Json<StaffMessage>>,
+) -> Result<Response, ApiError> {
+    let hosts = hosts(&state)?;
+    let c = session_for(&state, &current, &course, id, Need::Manage).await?;
+    open_attempt(&c)?;
+    let message = message(body);
+    let details =
+        serde_json::json!({ "how": EndedHow::Staff.to_string(), "message": message }).to_string();
+    let done = db::end(
+        &state.pool,
+        c.attempt.id,
+        EndedHow::Staff,
+        message.as_deref(),
+        Change {
+            actor: Some(current.user.id),
+            details: &details,
+        },
+    )
+    .await
+    .map_err(|e| internal("ending the session", e))?;
+    if !done {
+        return Err(refused(
+            StatusCode::CONFLICT,
+            "this attempt has already ended",
+        ));
+    }
+    let c = context(&state, id).await?;
+    Ok(Json(view(&state, hosts, &c).await?).into_response())
+}
+
+/// `POST …/sessions/{id}/end`: the student's own, or staff's.
+pub async fn end_either(
+    state: State<AppState>,
+    current: CurrentUser,
+    path: Path<(String, i64)>,
+    body: Option<Json<StaffMessage>>,
+) -> Result<Response, ApiError> {
+    let own = context(&state, path.1)
+        .await
+        .is_ok_and(|c| c.attempt.user_id == current.user.id);
+    if own {
+        end(state, current, path).await
+    } else {
+        staff_end(state, current, path, body).await
+    }
+}
+
+/// `POST …/sessions/{id}/restart` (instructors): a new pod on the same
+/// volume and host; the clock runs on.
+pub async fn restart(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path((course, id)): Path<(String, i64)>,
+) -> Result<Response, ApiError> {
+    let hosts = hosts(&state)?;
+    let c = session_for(&state, &current, &course, id, Need::Manage).await?;
+    open_attempt(&c)?;
+    let restarted = db::restart(
+        &state.pool,
+        c.attempt.id,
+        Change {
+            actor: Some(current.user.id),
+            details: "{}",
+        },
+    )
+    .await
+    .map_err(|e| internal("restarting the session", e))?
+    .ok_or_else(|| refused(StatusCode::CONFLICT, "its workspace isn't running"))?;
+    let c = context(&state, restarted).await?;
+    Ok((StatusCode::CREATED, Json(view(&state, hosts, &c).await?)).into_response())
+}
+
+/// The daemon's token, from `Authorization: Bearer`.
+fn daemon_token(headers: &HeaderMap) -> Result<String, ApiError> {
+    headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(|t| t.trim().to_owned())
+        .ok_or_else(|| unauthorized("a session's token is needed"))
+}
+
+/// `POST /api/session/heartbeat` (the daemon, with its session's token).
+pub async fn heartbeat(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Heartbeat>,
+) -> Result<Response, ApiError> {
+    hosts(&state)?;
+    let token = daemon_token(&headers)?;
+    let at = parse_time("last_tab", &body.last_tab)?;
+    let live = db::heartbeat(&state.pool, &hash_token(&token), at)
+        .await
+        .map_err(|e| internal("recording the heartbeat", e))?;
+    if !live {
+        return Err(unauthorized(
+            "this session has stopped, or the token isn't one",
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// Why ForwardAuth turned a request away (said to the browser).
+fn denied(why: &str) -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; charset=utf-8",
+        )],
+        format!("{why}\n"),
+    )
+        .into_response()
+}
+
+fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok())
+}
+
+fn tab_cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == TAB_COOKIE)
+        .map(|(_, value)| value.to_owned())
+}
+
+/// The one-time link in `uri`, and `uri` without it.
+fn take_link(uri: &str) -> Option<(String, String)> {
+    let (path, query) = uri.split_once('?')?;
+    let mut link = None;
+    let rest: Vec<&str> = query
+        .split('&')
+        .filter(|pair| {
+            match pair
+                .strip_prefix(LINK_PARAM)
+                .and_then(|p| p.strip_prefix('='))
+            {
+                Some(value) => {
+                    link = Some(value.to_owned());
+                    false
+                }
+                None => true,
+            }
+        })
+        .collect();
+    let path = if path.is_empty() { "/" } else { path };
+    let without = if rest.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{path}?{}", rest.join("&"))
+    };
+    Some((link?, without))
+}
+
+/// `GET /internal/forward-auth` (Traefik, for every request to a session's
+/// host): 200 lets it through. A request with a one-time link gets the
+/// host's cookie and a redirect without the link.
+pub async fn forward_auth(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match check(&state, &headers).await {
+        Ok(response) => response,
+        Err(e) => {
+            tracing::warn!(error = %e.error, "forward-auth failed");
+            denied("something went wrong on our side; open the workspace again from Pedagog")
+        }
+    }
+}
+
+async fn check(state: &AppState, headers: &HeaderMap) -> Result<Response, ApiError> {
+    let Some(hosts) = state.config.sessions.as_ref() else {
+        return Ok(denied("workspace sessions are off"));
+    };
+    let Some((slug, code)) = header(headers, "x-forwarded-host").and_then(|h| hosts.parse_host(h))
+    else {
+        return Ok(denied("this isn't a workspace's address"));
+    };
+    let live = db::by_host(&state.pool, &code)
+        .await
+        .map_err(|e| internal("reading the session", e))?
+        .filter(|c| c.slug == slug);
+    let Some(c) = live else {
+        return Ok(denied(
+            "this workspace has stopped; open it again from Pedagog",
+        ));
+    };
+    let uri = header(headers, "x-forwarded-uri").unwrap_or("/");
+    if let Some((link, without)) = take_link(uri) {
+        let tab = new_token().map_err(|e| internal("making a cookie", e))?;
+        let redeemed = db::redeem_link(&state.pool, &code, &hash_token(&link), &hash_token(&tab))
+            .await
+            .map_err(|e| internal("using the link", e))?;
+        if !redeemed {
+            return Ok(denied(
+                "this link was used already or has expired; open the workspace again from Pedagog",
+            ));
+        }
+        let cookie = format!("{TAB_COOKIE}={tab}; Path=/; HttpOnly; Secure; SameSite=Lax");
+        return Ok((
+            StatusCode::FOUND,
+            [(LOCATION, without), (SET_COOKIE, cookie)],
+        )
+            .into_response());
+    }
+    let Some(s) = c.session.as_ref() else {
+        return Ok(denied("this workspace has stopped"));
+    };
+    let newest = match (tab_cookie(headers), &s.tab_nonce) {
+        (Some(cookie), Some(nonce)) => hash_token(&cookie) == *nonce,
+        _ => false,
+    };
+    if !newest {
+        return Ok(denied(
+            "this tab isn't the workspace's newest; use the newest tab, or open it again from Pedagog",
+        ));
+    }
+    if s.ready_ms.is_none() || c.attempt.state != AttemptState::Running {
+        return Ok(denied("this workspace isn't running"));
+    }
+    let ended = c
+        .ending(now_ms())
+        .map_err(|e| internal("reading the clock", e))?
+        .is_some_and(|(end, _)| end <= now_ms());
+    if ended {
+        return Ok(denied("this attempt's time is up"));
+    }
+    Ok(StatusCode::OK.into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use pedagog_store::db::accounts;
+    use pedagog_store::db::sessions as store;
+    use sqlx::PgPool;
+
+    use crate::testing::{get, json, login, post, serve_sessions};
+
+    const LAB: &str = "/courses/cop3502-f26/assignments/lab";
+
+    /// [`crate::testing::course`], with `lab`: a workspace assignment with a
+    /// session image, open now, closing in `close_minutes`, timed at
+    /// `limit` minutes.
+    async fn lab(pool: &PgPool, close_minutes: i64, limit: i64) -> sqlx::Result<i64> {
+        use pedagog_store::db::assignments::*;
+        use pedagog_store::{BuildSettings, Isolation, ValidationStatus};
+        crate::testing::course(pool).await?;
+        let a = upsert_assignment(pool, "cop3502-f26", "lab", "Lab").await?;
+        let up = record_upload(pool, a.id, "tree-lab", "k-lab", 1).await?;
+        let settings = BuildSettings {
+            platform: PlatformKind::Workspace,
+            isolation: Isolation::Process,
+            egress: r#"{"mode":"deny"}"#.into(),
+            submission: "{}".into(),
+        };
+        let close = (OffsetDateTime::now_utc() + time::Duration::minutes(close_minutes))
+            .format(&Rfc3339)
+            .unwrap();
+        let policy = serde_json::json!({
+            "dates": {"open": "always", "due": close},
+            "attempts": 2,
+            "workspace": {"time_limit": format!("{limit}m")},
+        })
+        .to_string();
+        let b = start_build(
+            pool,
+            &NewBuild {
+                assignment_id: a.id,
+                upload_id: up.id,
+                image_hash: "h-lab",
+                image_ref: "r-lab",
+                session_image_ref: Some("r-lab-session"),
+                settings: &settings,
+                policy: &policy,
+                runtime_params: "[]",
+                uploaded_by: None,
+                rebuild_of: None,
+            },
+        )
+        .await?;
+        finish_build(pool, b, true, None).await?;
+        finish_validation(pool, b, ValidationStatus::Skipped, None, &[]).await?;
+        Ok(a.id)
+    }
+
+    /// What the controller does: admit the next start and mark it ready.
+    async fn ready(pool: &PgPool) -> sqlx::Result<()> {
+        let mut tx = pool.begin().await?;
+        let next = store::claim_next(&mut tx).await?.expect("a start waiting");
+        let s = next.context.session.unwrap().id;
+        store::admitted(&mut tx, s, &format!("ws-{s}"), "vol").await?;
+        tx.commit().await?;
+        store::mark_ready(pool, s).await?;
+        Ok(())
+    }
+
+    /// Traefik asking about a request to `host` for `uri`, with `cookie`.
+    async fn ask(
+        url: &str,
+        host: &str,
+        uri: &str,
+        cookie: Option<&str>,
+    ) -> (u16, Option<String>, Option<String>) {
+        let base = url.trim_end_matches("/api");
+        let mut req = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
+            .get(format!("{base}/internal/forward-auth"))
+            .header("x-forwarded-host", host)
+            .header("x-forwarded-uri", uri)
+            .header("x-forwarded-proto", "https");
+        if let Some(c) = cookie {
+            req = req.header("cookie", format!("{TAB_COOKIE}={c}"));
+        }
+        let r = req.send().await.unwrap();
+        let h = |n: &str| r.headers().get(n).map(|v| v.to_str().unwrap().to_owned());
+        let (location, cookie) = (h("location"), h("set-cookie"));
+        (r.status().as_u16(), location, cookie)
+    }
+
+    /// Open a one-time link and follow it as Traefik would: the tab's cookie.
+    async fn open_tab(url: &str, id: i64, token: &str) -> (String, String) {
+        let link = json(
+            post(
+                &format!("{url}/courses/cop3502-f26/sessions/{id}/open"),
+                serde_json::json!({}),
+                Some(token),
+            )
+            .await,
+        )
+        .await;
+        let full = link["url"].as_str().unwrap().to_owned();
+        let rest = full.strip_prefix("https://").unwrap();
+        let (host, uri) = rest.split_once('/').unwrap();
+        let (status, location, cookie) = ask(url, host, &format!("/{uri}"), None).await;
+        assert_eq!((status, location.as_deref()), (302, Some("/")), "{full}");
+        let cookie = cookie.unwrap();
+        assert!(
+            cookie.contains("HttpOnly") && cookie.contains("Secure"),
+            "{cookie}"
+        );
+        let value = cookie
+            .split(';')
+            .next()
+            .unwrap()
+            .split_once('=')
+            .unwrap()
+            .1
+            .to_owned();
+        (host.to_owned(), value)
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn sessions_are_off_unless_turned_on(pool: PgPool) -> sqlx::Result<()> {
+        lab(&pool, 120, 60).await?;
+        let (url, outbox) = crate::testing::serve(pool).await;
+        let alice = login(&url, &outbox, "alice@ufl.edu").await;
+        let r = post(
+            &format!("{url}{LAB}/sessions"),
+            serde_json::json!({}),
+            Some(&alice),
+        )
+        .await;
+        assert_eq!(r.status(), 404);
+        assert_eq!(ask(&url, "lab-aaaa.ws.localhost", "/", None).await.0, 401);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn a_start_waits_then_opens_in_the_newest_tab(pool: PgPool) -> sqlx::Result<()> {
+        lab(&pool, 120, 60).await?;
+        let (url, outbox) = serve_sessions(pool.clone()).await;
+        let alice = login(&url, &outbox, "alice@ufl.edu").await;
+        let bob = login(&url, &outbox, "bob@ufl.edu").await;
+
+        let started = post(
+            &format!("{url}{LAB}/sessions"),
+            serde_json::json!({}),
+            Some(&alice),
+        )
+        .await;
+        assert_eq!(started.status(), 201);
+        let s: SessionView = serde_json::from_value(json(started).await).unwrap();
+        assert_eq!(
+            (s.session.as_str(), s.queue_position, s.attempt),
+            ("queued", Some(1), 1)
+        );
+        assert!(
+            s.host.starts_with("lab-") && s.host.ends_with(".ws.localhost"),
+            "{}",
+            s.host
+        );
+        assert_eq!(s.ends_at, None, "the clock starts when it's ready");
+        let again = json(
+            post(
+                &format!("{url}{LAB}/sessions"),
+                serde_json::json!({}),
+                Some(&alice),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(again["id"], s.id, "starting twice is harmless");
+        let early = post(
+            &format!("{url}/courses/cop3502-f26/sessions/{}/open", s.id),
+            serde_json::json!({}),
+            Some(&alice),
+        )
+        .await;
+        assert_eq!(early.status(), 409, "not ready yet");
+
+        ready(&pool).await?;
+        let mine: MySession = serde_json::from_value(
+            json(get(&format!("{url}{LAB}/sessions/mine"), &alice).await).await,
+        )
+        .unwrap();
+        let me = mine.session.unwrap();
+        assert_eq!(
+            (me.session.as_str(), me.state.as_str()),
+            ("ready", "running")
+        );
+        let ends = OffsetDateTime::parse(&me.ends_at.unwrap(), &Rfc3339).unwrap();
+        let left = ends - OffsetDateTime::now_utc();
+        assert!((59..=60).contains(&left.whole_minutes()), "{left}");
+        assert_eq!(mine.starting, None, "an attempt is open");
+
+        // Bob can't open Alice's workspace.
+        let theirs = post(
+            &format!("{url}/courses/cop3502-f26/sessions/{}/open", s.id),
+            serde_json::json!({}),
+            Some(&bob),
+        )
+        .await;
+        assert_eq!(theirs.status(), 403);
+
+        let (host, first) = open_tab(&url, s.id, &alice).await;
+        assert_eq!(ask(&url, &host, "/", Some(&first)).await.0, 200);
+        assert_eq!(ask(&url, &host, "/", Some("a-guess")).await.0, 401);
+        assert_eq!(ask(&url, &host, "/", None).await.0, 401);
+        let wrong_slug = host.replacen("lab-", "linked-list-", 1);
+        assert_eq!(ask(&url, &wrong_slug, "/", Some(&first)).await.0, 401);
+
+        // A link works once.
+        let link = json(
+            post(
+                &format!("{url}/courses/cop3502-f26/sessions/{}/open", s.id),
+                serde_json::json!({}),
+                Some(&alice),
+            )
+            .await,
+        )
+        .await;
+        let uri = format!(
+            "/{}",
+            link["url"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("https://")
+                .unwrap()
+                .split_once('/')
+                .unwrap()
+                .1
+        );
+        assert_eq!(ask(&url, &host, &uri, None).await.0, 302);
+        assert_eq!(ask(&url, &host, &uri, None).await.0, 401, "used");
+
+        // The newest tab wins; the older one is turned away.
+        let (_, second) = open_tab(&url, s.id, &alice).await;
+        assert_eq!(ask(&url, &host, "/", Some(&second)).await.0, 200);
+        assert_eq!(
+            ask(&url, &host, "/", Some(&first)).await.0,
+            401,
+            "an older tab"
+        );
+
+        // Wrong user: Bob's own cookie doesn't open Alice's host.
+        post(
+            &format!("{url}{LAB}/sessions"),
+            serde_json::json!({}),
+            Some(&bob),
+        )
+        .await;
+        ready(&pool).await?;
+        let bobs = json(get(&format!("{url}{LAB}/sessions/mine"), &bob).await).await;
+        let (bob_host, bob_tab) =
+            open_tab(&url, bobs["session"]["id"].as_i64().unwrap(), &bob).await;
+        assert_eq!(ask(&url, &bob_host, "/", Some(&bob_tab)).await.0, 200);
+        assert_eq!(
+            ask(&url, &host, "/", Some(&bob_tab)).await.0,
+            401,
+            "wrong user"
+        );
+
+        // Ended: turned away, and the attempt is over.
+        let ended = json(
+            post(
+                &format!("{url}/courses/cop3502-f26/sessions/{}/end", s.id),
+                serde_json::json!({}),
+                Some(&alice),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            (ended["state"].as_str(), ended["ended_how"].as_str()),
+            (Some("ended"), Some("student"))
+        );
+        assert_eq!(ask(&url, &host, "/", Some(&second)).await.0, 401, "ended");
+        let mine = json(get(&format!("{url}{LAB}/sessions/mine"), &alice).await).await;
+        assert_eq!(
+            mine["starting"]["limit_minutes"], 60,
+            "a fresh attempt next"
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn a_session_past_its_end_is_turned_away(pool: PgPool) -> sqlx::Result<()> {
+        lab(&pool, 120, 60).await?;
+        let (url, outbox) = serve_sessions(pool.clone()).await;
+        let alice = login(&url, &outbox, "alice@ufl.edu").await;
+        let s = json(
+            post(
+                &format!("{url}{LAB}/sessions"),
+                serde_json::json!({}),
+                Some(&alice),
+            )
+            .await,
+        )
+        .await;
+        let id = s["id"].as_i64().unwrap();
+        ready(&pool).await?;
+        let (host, tab) = open_tab(&url, id, &alice).await;
+        assert_eq!(ask(&url, &host, "/", Some(&tab)).await.0, 200);
+        // Its end passes before the controller's next tick.
+        let attempt = store::session(&pool, id).await?.unwrap().attempt.id;
+        store::set_end(&pool, attempt, now_ms() - 1_000, Change::default()).await?;
+        assert_eq!(ask(&url, &host, "/", Some(&tab)).await.0, 401);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn a_short_start_is_confirmed_first(pool: PgPool) -> sqlx::Result<()> {
+        lab(&pool, 30, 60).await?;
+        let (url, outbox) = serve_sessions(pool.clone()).await;
+        let alice = login(&url, &outbox, "alice@ufl.edu").await;
+        let mine = json(get(&format!("{url}{LAB}/sessions/mine"), &alice).await).await;
+        assert_eq!(mine["session"], serde_json::Value::Null);
+        assert_eq!(mine["starting"]["short"], true);
+        assert_eq!(mine["starting"]["limit_minutes"], 60);
+        assert!(mine["starting"]["get_minutes"].as_i64().unwrap() <= 30);
+        let r = post(
+            &format!("{url}{LAB}/sessions"),
+            serde_json::json!({}),
+            Some(&alice),
+        )
+        .await;
+        assert_eq!(r.status(), 409);
+        assert!(r.text().await.unwrap().contains("of your 60 minutes"));
+        let r = post(
+            &format!("{url}{LAB}/sessions"),
+            serde_json::json!({"confirm_short": true}),
+            Some(&alice),
+        )
+        .await;
+        assert_eq!(r.status(), 201);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn staff_change_the_time_and_history_says_so(pool: PgPool) -> sqlx::Result<()> {
+        let a = lab(&pool, 120, 60).await?;
+        let (url, outbox) = serve_sessions(pool.clone()).await;
+        let alice = login(&url, &outbox, "alice@ufl.edu").await;
+        let ta = login(&url, &outbox, "ta@ufl.edu").await;
+        let prof = login(&url, &outbox, "prof@ufl.edu").await;
+        let s = json(
+            post(
+                &format!("{url}{LAB}/sessions"),
+                serde_json::json!({}),
+                Some(&alice),
+            )
+            .await,
+        )
+        .await;
+        let id = s["id"].as_i64().unwrap();
+        ready(&pool).await?;
+        let at = |id: i64, what: &str| format!("{url}/courses/cop3502-f26/sessions/{id}/{what}");
+        let end_of = |v: &serde_json::Value| {
+            OffsetDateTime::parse(v["session"]["ends_at"].as_str().unwrap(), &Rfc3339).unwrap()
+        };
+
+        // Graders add time; it may pass the close (here, it does at 90 more).
+        let plus = post(
+            &at(id, "time"),
+            serde_json::json!({"add_minutes": 10, "note": "fire alarm"}),
+            Some(&ta),
+        )
+        .await;
+        assert_eq!(plus.status(), 200);
+        let plus = json(plus).await;
+        assert_eq!(plus["passes_close"], false);
+        let past = json(
+            post(
+                &at(id, "time"),
+                serde_json::json!({"add_minutes": 90}),
+                Some(&ta),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(past["passes_close"], true, "{past}");
+        assert_eq!((end_of(&past) - end_of(&plus)).whole_minutes(), 90);
+
+        // Taking time away is the instructor's, and never under 2 minutes.
+        let minus = post(
+            &at(id, "time"),
+            serde_json::json!({"add_minutes": -5}),
+            Some(&ta),
+        )
+        .await;
+        assert_eq!(minus.status(), 403);
+        let minus = json(
+            post(
+                &at(id, "time"),
+                serde_json::json!({"add_minutes": -5}),
+                Some(&prof),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!((end_of(&past) - end_of(&minus)).whole_minutes(), 5);
+        let too_soon = post(
+            &at(id, "time"),
+            serde_json::json!({"add_minutes": -1000}),
+            Some(&prof),
+        )
+        .await;
+        assert_eq!(too_soon.status(), 409);
+        let set = (OffsetDateTime::now_utc() + time::Duration::minutes(45))
+            .replace_nanosecond(0)
+            .unwrap();
+        let set_end = json(
+            post(
+                &at(id, "time"),
+                serde_json::json!({"set_end": set.format(&Rfc3339).unwrap()}),
+                Some(&prof),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(end_of(&set_end), set);
+        let nothing = post(&at(id, "time"), serde_json::json!({}), Some(&prof)).await;
+        assert_eq!(nothing.status(), 400);
+        let theirs = post(
+            &at(id, "time"),
+            serde_json::json!({"add_minutes": 5}),
+            Some(&alice),
+        )
+        .await;
+        assert_eq!(theirs.status(), 403, "students don't add their own time");
+
+        // Stop for later keeps what's left; Continue gives it back.
+        let stopped = json(
+            post(
+                &at(id, "stop"),
+                serde_json::json!({"message": "fire drill"}),
+                Some(&prof),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            (stopped["state"].as_str(), stopped["session"].as_str()),
+            (Some("paused"), Some("stopped"))
+        );
+        assert_eq!(stopped["message"], "fire drill");
+        let refused = post(
+            &format!("{url}{LAB}/sessions"),
+            serde_json::json!({}),
+            Some(&alice),
+        )
+        .await;
+        assert_eq!(refused.status(), 409, "waits for staff");
+        let resumed =
+            json(post(&at(id, "continue"), serde_json::json!({}), Some(&prof)).await).await;
+        assert_eq!(resumed["state"], "resumable");
+        let next = json(
+            post(
+                &format!("{url}{LAB}/sessions"),
+                serde_json::json!({}),
+                Some(&alice),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(next["attempt"], 1, "the same attempt");
+        let next_id = next["id"].as_i64().unwrap();
+        ready(&pool).await?;
+        let running = json(get(&format!("{url}{LAB}/sessions/mine"), &alice).await).await;
+        let left = OffsetDateTime::parse(running["session"]["ends_at"].as_str().unwrap(), &Rfc3339)
+            .unwrap()
+            - OffsetDateTime::now_utc();
+        assert!(
+            (44..=45).contains(&left.whole_minutes()),
+            "what was left: {left}"
+        );
+
+        let restarted = post(&at(next_id, "restart"), serde_json::json!({}), Some(&prof)).await;
+        assert_eq!(restarted.status(), 201);
+        let restarted = json(restarted).await;
+        assert_eq!(
+            (restarted["session"].as_str(), restarted["host"].as_str()),
+            (Some("queued"), running["session"]["host"].as_str())
+        );
+        let by_ta = post(&at(next_id, "end"), serde_json::json!({}), Some(&ta)).await;
+        assert_eq!(by_ta.status(), 403, "graders don't end attempts");
+        let ended = json(
+            post(
+                &at(next_id, "end"),
+                serde_json::json!({"message": "see me"}),
+                Some(&prof),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            (ended["ended_how"].as_str(), ended["message"].as_str()),
+            (Some("staff"), Some("see me"))
+        );
+
+        let alice_id = accounts::upsert_user(&pool, "alice@ufl.edu", "").await?.id;
+        let history = pedagog_store::db::history::for_student(&pool, a, alice_id).await?;
+        let kinds: Vec<String> = history.iter().rev().map(|h| h.kind.to_string()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "time_added",
+                "time_added",
+                "time_added",
+                "end_set",
+                "stopped",
+                "continued",
+                "restarted",
+                "ended"
+            ]
+        );
+        assert_eq!(history.last().unwrap().actor.as_deref(), Some("ta@ufl.edu"));
+        assert!(history.last().unwrap().details.contains("fire alarm"));
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn the_daemon_beats_with_its_sessions_token(pool: PgPool) -> sqlx::Result<()> {
+        lab(&pool, 120, 60).await?;
+        let (url, outbox) = serve_sessions(pool.clone()).await;
+        let alice = login(&url, &outbox, "alice@ufl.edu").await;
+        let s = json(
+            post(
+                &format!("{url}{LAB}/sessions"),
+                serde_json::json!({}),
+                Some(&alice),
+            )
+            .await,
+        )
+        .await;
+        let id = s["id"].as_i64().unwrap();
+        ready(&pool).await?;
+        store::set_token(&pool, id, &hash_token("daemon-token")).await?;
+        let beat = |token: &'static str| {
+            let url = url.clone();
+            async move {
+                post(
+                    &format!("{url}/session/heartbeat"),
+                    serde_json::json!({"last_tab": "2026-12-20T10:00:00Z"}),
+                    Some(token),
+                )
+                .await
+                .status()
+            }
+        };
+        assert_eq!(beat("daemon-token").await, 204);
+        assert_eq!(beat("someone-else").await, 401);
+        // A sign-in token isn't a session's.
+        let r = post(
+            &format!("{url}/session/heartbeat"),
+            serde_json::json!({"last_tab": "2026-12-20T10:00:00Z"}),
+            Some(&alice),
+        )
+        .await;
+        assert_eq!(r.status(), 401);
+        let c = store::session(&pool, id).await?.unwrap();
+        assert!(c.session.unwrap().heartbeat_ms.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn the_link_comes_off_the_uri() {
+        assert_eq!(
+            take_link("/?pedagog_link=abc"),
+            Some(("abc".into(), "/".into()))
+        );
+        assert_eq!(
+            take_link("/x?folder=/w&pedagog_link=abc"),
+            Some(("abc".into(), "/x?folder=/w".into()))
+        );
+        assert_eq!(take_link("/?folder=/w"), None);
+        assert_eq!(take_link("/"), None);
+    }
+}
