@@ -22,6 +22,14 @@ _Avoid_: Rerun, re-evaluate
 Said of results graded on a build that isn't the assignment's current build, even when that build's files are identical. Outdated results still count until the submission is regraded.
 _Avoid_: Stale, old results
 
+**Score-only test**:
+A test whose score students see while its details (checks, output and errors) stay hidden, for now or until a date.
+_Avoid_: Partially hidden test
+
+**Hidden test**:
+A test whose score students can't see yet. Until it shows, it isn't part of the score they see.
+_Avoid_: Secret test, private test
+
 ### Submissions
 
 **Counting submission**:
