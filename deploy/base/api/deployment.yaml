@@ -6,6 +6,10 @@ metadata:
   namespace: pedagog-system
 spec:
   replicas: 1
+  # Upgrades stop the old version before the new one starts (and migrates), so
+  # old and new never serve on the same schema.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: pedagog-api
