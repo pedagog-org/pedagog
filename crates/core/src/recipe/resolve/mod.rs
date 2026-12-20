@@ -1125,4 +1125,151 @@ mod tests {
             }
         }
     }
+
+    // ---- The workspace platform's start-up script (real recipe) -------------
+
+    /// The scripts the workspace platform writes (`pedagog-start`, then
+    /// `pedagog-shell`), saved to a fresh scratch folder with a stub
+    /// `code-server` that prints its arguments, one per line.
+    fn start_up_scripts() -> Option<PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        let store = load_store()?;
+        let ImageSpec::Full { plan, runtime, .. } =
+            resolve(&assignment(""), &store, Target::LinuxArm64).unwrap()
+        else {
+            panic!("expected Full")
+        };
+        assert_eq!(runtime.entrypoint[0], "/usr/local/bin/pedagog-start");
+        let names: Vec<&str> = runtime.params.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["file_uploads", "file_downloads", "terminal"]);
+        let step = plan
+            .platform
+            .steps
+            .iter()
+            .find(|s| s.name.as_deref() == Some("Write the start-up script"))
+            .expect("the workspace platform writes a start-up script");
+        let text = &step.commands[0].0;
+        let between = |tag: &str| {
+            let open = format!("<< '{tag}'\n");
+            let from = text.find(&open).unwrap() + open.len();
+            let to = from + text[from..].find(&format!("\n{tag}\n")).unwrap();
+            format!("{}\n", &text[from..to])
+        };
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "pedagog-start-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("pedagog-start"), between("START")).unwrap();
+        std::fs::write(dir.join("pedagog-shell"), between("SHELL")).unwrap();
+        let stub = dir.join("bin/code-server");
+        std::fs::write(&stub, "#!/bin/sh\nfor a in \"$@\"; do echo \"$a\"; done\n").unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Some(dir)
+    }
+
+    /// Runs one of the scripts with `sh`, given only these runtime params.
+    fn run_script(
+        dir: &std::path::Path,
+        script: &str,
+        params: &[(&str, &str)],
+        args: &[&str],
+    ) -> std::process::Output {
+        let path = format!(
+            "{}:{}",
+            dir.join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        std::process::Command::new("sh")
+            .arg(dir.join(script))
+            .args(args)
+            .env_clear()
+            .env("PATH", path)
+            .envs(params.iter().copied())
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn the_start_up_script_passes_code_server_the_flags_for_each_combination() {
+        let Some(dir) = start_up_scripts() else {
+            return;
+        };
+        let args = ["--bind-addr", "0.0.0.0:8080", "/home/student/workspace"];
+        for uploads in ["true", "false"] {
+            for downloads in ["true", "false"] {
+                for terminal in ["true", "false"] {
+                    let params = [
+                        ("PEDAGOG_PARAM_FILE_UPLOADS", uploads),
+                        ("PEDAGOG_PARAM_FILE_DOWNLOADS", downloads),
+                        ("PEDAGOG_PARAM_TERMINAL", terminal),
+                    ];
+                    let out = run_script(&dir, "pedagog-start", &params, &args);
+                    let mut want = Vec::new();
+                    if downloads == "false" {
+                        want.push("--disable-file-downloads");
+                    }
+                    if uploads == "false" {
+                        want.push("--disable-file-uploads");
+                    }
+                    want.extend(args);
+                    let got = String::from_utf8_lossy(&out.stdout);
+                    assert!(out.status.success(), "{params:?}: {out:?}");
+                    assert_eq!(got.lines().collect::<Vec<_>>(), want, "{params:?}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_start_up_script_refuses_a_missing_or_unreadable_param() {
+        let Some(dir) = start_up_scripts() else {
+            return;
+        };
+        let all = [
+            ("PEDAGOG_PARAM_FILE_UPLOADS", "true"),
+            ("PEDAGOG_PARAM_FILE_DOWNLOADS", "true"),
+            ("PEDAGOG_PARAM_TERMINAL", "true"),
+        ];
+        let missing = run_script(&dir, "pedagog-start", &all[..2], &["x"]);
+        assert_eq!(missing.status.code(), Some(64));
+        assert!(missing.stdout.is_empty(), "code-server never starts");
+        assert_eq!(
+            String::from_utf8_lossy(&missing.stderr),
+            "pedagog-start: PEDAGOG_PARAM_TERMINAL is ''; expected true or false\n"
+        );
+        let mut yes = all;
+        yes[0].1 = "yes";
+        let unreadable = run_script(&dir, "pedagog-start", &yes, &["x"]);
+        assert_eq!(unreadable.status.code(), Some(64));
+        assert!(unreadable.stdout.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_students_shell_runs_only_while_the_terminal_is_on() {
+        let Some(dir) = start_up_scripts() else {
+            return;
+        };
+        let on = run_script(
+            &dir,
+            "pedagog-shell",
+            &[("PEDAGOG_PARAM_TERMINAL", "true")],
+            &["-c", "echo a shell"],
+        );
+        assert_eq!(String::from_utf8_lossy(&on.stdout), "a shell\n");
+        for off in [&[("PEDAGOG_PARAM_TERMINAL", "false")][..], &[]] {
+            let out = run_script(&dir, "pedagog-shell", off, &["-c", "echo a shell"]);
+            assert_eq!(out.status.code(), Some(1), "{off:?}");
+            assert!(out.stdout.is_empty(), "{off:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr),
+                "The terminal is turned off for this assignment.\n"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
