@@ -1447,7 +1447,7 @@ mod tests {
         for (rel, src) in [
             ("os/a.yaml", "id: os-a\nupstream: base:1\nimage: pedagog/a:1\nhooks:\n  build:\n    init: []\n  pkg:\n    install:\n      args: [packages]\n      steps: []\n".to_owned()),
             ("platforms/workspace.yaml", "platform: workspace\nos: [os-a]\nhooks:\n  build:\n    steps: []\n  entrypoint: [run]\n".to_owned()),
-            ("registries/open-vsx.yaml", format!("id: open-vsx\nnamespace: vscode\ncontract: 1\nprogram: {{ image: \"ghcr.io/x/open-vsx:1@{digest}\" }}\nneeds: {{ platform: workspace }}\ninstall: {{ build: \"i {{file}}\", session: \"i {{file}}\" }}\n")),
+            ("registries/open-vsx.yaml", format!("id: open-vsx\nnamespace: vscode\ncontract: 1\ninterface: {{ image: \"ghcr.io/x/open-vsx:1@{digest}\" }}\nneeds: {{ platform: workspace }}\ninstall: {{ build: \"i {{file}}\", session: \"i {{file}}\" }}\n")),
         ] {
             std::fs::create_dir_all(dir.join(rel).parent().unwrap()).unwrap();
             std::fs::write(dir.join(rel), src).unwrap();

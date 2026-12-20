@@ -683,7 +683,7 @@ warning "packages aren't installed yet: <names>" (`hammer plan` shows it too).
   `open-vsx`). Ids and versions are the registry's own text; versions are compared as
   semver where they read as one (`1.2` → `1.2.0`).
 - **`recipes/registries/<id>.yaml`:** `namespace`, `contract` (refused unless Pedagog
-  speaks it, saying whether to update Pedagog or the program), `program` (`image`
+  speaks it, saying whether to update Pedagog or the interface), `interface` (`image`
   pinned by digest, `build` from a Containerfile in the recipes, or both), `network`
   hosts (host rules as in `environment.network`: `example.com`, `*.example.com` for one
   label, `**.example.com` for any depth), `needs` (`platform:` kind, `toolchain:` id), `context.requires` templates

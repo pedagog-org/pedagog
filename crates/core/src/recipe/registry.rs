@@ -13,8 +13,8 @@ use super::submission::RelPath;
 /// The registry contracts this Pedagog speaks (`pedagog-registry`'s modules).
 pub const CONTRACTS: [u32; 1] = [1];
 
-/// `recipes/registries/<id>.yaml`: a registry, the program that answers for
-/// it, and how its packages install.
+/// `recipes/registries/<id>.yaml`: a registry, the interface that answers
+/// for it, and how its packages install.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegistryRecipe {
@@ -22,8 +22,8 @@ pub struct RegistryRecipe {
     /// What package references start with (`vscode:`).
     pub namespace: Namespace,
     pub contract: u32,
-    pub program: Program,
-    /// The hosts the program and fetched installs reach, as host rules
+    pub interface: Interface,
+    /// The hosts the interface and fetched installs reach, as host rules
     /// (`*.` one label, `**.` any depth).
     #[serde(default)]
     pub network: Vec<HostPattern>,
@@ -34,19 +34,19 @@ pub struct RegistryRecipe {
     pub install: Install,
 }
 
-/// Where the program comes from: at least one of the two.
+/// Where the interface comes from: at least one of the two.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Program {
+pub struct Interface {
     #[serde(default)]
     pub image: Option<PinnedImage>,
     #[serde(default)]
-    pub build: Option<ProgramBuild>,
+    pub build: Option<InterfaceBuild>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ProgramBuild {
+pub struct InterfaceBuild {
     /// Paths inside the recipes.
     pub containerfile: RelPath,
     pub context: RelPath,
@@ -127,8 +127,8 @@ impl RegistryRecipe {
         if !CONTRACTS.contains(&self.contract) {
             problems.push(contract_problem(self.contract));
         }
-        if self.program.image.is_none() && self.program.build.is_none() {
-            problems.push("program needs an `image`, a `build`, or both".to_owned());
+        if self.interface.image.is_none() && self.interface.build.is_none() {
+            problems.push("interface needs an `image`, a `build`, or both".to_owned());
         }
         for (key, template) in &self.context.requires {
             problems.extend(self.check_template(&format!("context.requires.{key}"), template, &[]));
@@ -204,9 +204,9 @@ fn contract_problem(contract: u32) -> String {
     let supported = CONTRACTS.map(|c| c.to_string()).join(", ");
     let newest = CONTRACTS.iter().max().copied().unwrap_or_default();
     let update = if contract > newest {
-        "update Pedagog, or use a registry program built for a contract it supports"
+        "update Pedagog, or use a registry interface built for a contract it supports"
     } else {
-        "update the registry program to a newer contract"
+        "update the registry interface to a newer contract"
     };
     format!("contract {contract} isn't supported (this Pedagog speaks {supported}): {update}")
 }
@@ -227,7 +227,7 @@ mod tests {
 id: open-vsx
 namespace: vscode
 contract: 1
-program:
+interface:
   image: ghcr.io/pedagog-org/registry-open-vsx:1.2.0@{DIGEST}
   build:
     containerfile: registries/open-vsx/Containerfile
@@ -246,7 +246,7 @@ install:
 id: pypi
 namespace: pypi
 contract: 1
-program:
+interface:
   build: { containerfile: registries/pypi/Containerfile, context: registries/pypi }
 needs: { toolchain: python }
 context: { requires: { python: \"{toolchain.python}\" } }
@@ -259,14 +259,14 @@ install:
     fn the_plans_example_reads() {
         let r = recipe(&open_vsx());
         assert!(r.problems().is_empty(), "{:?}", r.problems());
-        let image = r.program.image.as_ref().unwrap();
+        let image = r.interface.image.as_ref().unwrap();
         assert_eq!(image.repository, "ghcr.io/pedagog-org/registry-open-vsx");
         assert_eq!(image.tag.as_deref(), Some("1.2.0"));
         assert_eq!(image.digest, DIGEST);
         assert_eq!(r.network[0].as_str(), "open-vsx.org");
         assert_eq!(r.needs.platform, Some(PlatformKind::Workspace));
         assert_eq!(
-            r.program.build.as_ref().unwrap().context.as_str(),
+            r.interface.build.as_ref().unwrap().context.as_str(),
             "registries/open-vsx"
         );
     }
@@ -299,7 +299,7 @@ install:
     }
 
     #[test]
-    fn problems_name_the_contract_the_program_and_unknown_template_roots() {
+    fn problems_name_the_contract_the_interface_and_unknown_template_roots() {
         let yaml = open_vsx()
             .replace("contract: 1", "contract: 2")
             .replace("needs: { platform: workspace }", "")
@@ -308,8 +308,8 @@ install:
                 "--install-extension {path}\n",
             );
         let mut r = recipe(&yaml);
-        r.program.image = None;
-        r.program.build = None;
+        r.interface.image = None;
+        r.interface.build = None;
         let problems = r.problems();
         assert!(
             problems[0]
@@ -334,7 +334,7 @@ install:
             "{problems:?}"
         );
         assert_eq!(problems.len(), 5, "{problems:?}");
-        assert!(contract_problem(0).contains("update the registry program"));
+        assert!(contract_problem(0).contains("update the registry interface"));
     }
 
     #[test]
