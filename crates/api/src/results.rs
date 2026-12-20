@@ -581,6 +581,10 @@ pub async fn mine(
             .and_then(|r| r.run_error_for_students().map(str::to_owned)),
         results: view,
         counts_hidden,
+        deadline: p
+            .dates_for(mine)
+            .end()
+            .and_then(|t| t.to_offset(time::UtcOffset::UTC).format(&Rfc3339).ok()),
     })
     .into_response())
 }
@@ -1682,6 +1686,15 @@ mod tests {
         policy(r#"{"which_attempt_counts": "highest", "dates": {"due": "2020-01-01T00:00:00Z"}}"#)
             .await?;
         assert!(!hidden().await, "after the end");
+        let mine = serde_json::from_value::<MyResults>(
+            json(get(&format!("{url}{BASE}/my-results"), &alice).await).await,
+        )
+        .unwrap();
+        assert_eq!(
+            mine.deadline.as_deref(),
+            Some("2020-01-01T00:00:00Z"),
+            "their deadline, for hammer to print"
+        );
 
         // Stress on release: the end isn't enough.
         validation(Some(scores_visible_but_stress("after_publish"))).await?;

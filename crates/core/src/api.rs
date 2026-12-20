@@ -398,6 +398,9 @@ pub struct MyResults {
     /// and saying which would tell them about tests hidden from them.
     #[serde(default)]
     pub counts_hidden: bool,
+    /// Their deadline (RFC 3339, UTC), for "after the deadline".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<String>,
 }
 
 #[cfg(test)]

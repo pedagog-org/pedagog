@@ -982,6 +982,7 @@ mod browser {
                 .then(|| "linked_list.py, line 2: SyntaxError: expected ':'".into()),
             results,
             counts_hidden: false,
+            deadline: None,
         }
     }
 

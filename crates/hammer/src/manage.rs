@@ -1187,6 +1187,15 @@ pub fn results_staff(v: &serde_json::Value) -> Vec<String> {
 
 /// `results show` for a student: what they may see now.
 pub fn results_mine(v: &serde_json::Value) -> Vec<String> {
+    // No hover in a terminal: the deadline's date goes inline.
+    let dated = |text: &str| match v["deadline"].as_str() {
+        Some(_) => text.replacen(
+            "the deadline",
+            &format!("the deadline ({})", when(&v["deadline"])),
+            1,
+        ),
+        None => text.to_owned(),
+    };
     let mut head = format!("#{}", v["submission"]);
     if v["counts"].as_bool() == Some(true) {
         head.push_str(" (counts)");
@@ -1225,14 +1234,14 @@ pub fn results_mine(v: &serde_json::Value) -> Vec<String> {
                 str_of(t, "status"),
                 format!("{}/{}", num(&t["score"]), num(&t["max"])),
             ];
-            row.extend(withheld.map(|w| w.said().to_owned()));
+            row.extend(withheld.map(|w| dated(w.said())));
             row
         })
         .collect();
     lines.extend(table(&rows));
     let hidden: Vec<pedagog_core::view::HiddenGroup> =
         serde_json::from_value(r["hidden"].clone()).unwrap_or_default();
-    lines.extend(hidden.iter().flat_map(|g| g.lines()));
+    lines.extend(hidden.iter().flat_map(|g| g.lines()).map(|l| dated(&l)));
     for t in &tests {
         let mut detail = Vec::new();
         for item in t["feedback"].as_array().into_iter().flatten() {
@@ -1801,6 +1810,7 @@ mod tests {
         );
 
         let mine = json!({"submission": 133, "counts": true, "late": "2 hours", "status": "graded",
+            "deadline": "2026-10-24T03:59:00Z",
             "results": {"score": 2.0, "total": 2.0, "hidden_until": ["release"], "hidden_never": true,
               "hidden": [{"until": "release", "tests": 2, "parts": 1, "points": 6.0, "extra_credit": 2.0,
                           "named": [{"name": "handles empty list", "points": 2.0}]},
@@ -1818,7 +1828,7 @@ mod tests {
             [
                 "#133 (counts), late by 2 hours: 2/2 on the tests shown",
                 "Test 4  fail  0/2  score only",
-                "pop     pass  1/1  details after the deadline",
+                "pop     pass  1/1  details after the deadline (2026-10-24 03:59 UTC)",
                 "push    pass  2/2",
                 "handles empty list · 2 points · results when released",
                 "2 hidden tests and 1 hidden part · 6 points, plus up to 2 extra credit · results when released",
