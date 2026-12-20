@@ -15,7 +15,7 @@ const SKIPPED_DIRS: [&str; 3] = [".git", ".hg", ".svn"];
 const SUBMIT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// jobs' reply to an accepted submission: ids and the receipt.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Submitted {
     pub submission_id: i64,
     pub run_id: i64,
@@ -37,6 +37,9 @@ pub struct Submitted {
     pub staff: bool,
     pub late: Option<String>,
     pub due: Option<String>,
+    /// The owner's attempts left after this one, when they're limited.
+    #[serde(default)]
+    pub attempts: Option<pedagog_core::api::Attempts>,
 }
 
 /// The files to send, by the name jobs sees: paths relative to a directory
@@ -262,6 +265,23 @@ pub fn outcome(run: &Run) -> (bool, Vec<String>) {
     (true, lines)
 }
 
+/// A refusal, with the flag that gets past it when staff send for a student
+/// (`for_`): --skip-rules for the rules, --over-limit or --not-an-attempt
+/// past their attempts.
+pub fn hinted(error: &str, for_: bool, skip_rules: bool) -> String {
+    let skippable = error.contains("missing required files") || error.contains("the limit is");
+    if for_ && !skip_rules && skippable {
+        format!("{error}\n  (staff can send it anyway with --skip-rules)")
+    } else if for_ && error.contains("has no attempts left") {
+        format!(
+            "{error}\n  (send it over their limit with --over-limit, or as not one of their \
+             attempts with --not-an-attempt)"
+        )
+    } else {
+        error.to_owned()
+    }
+}
+
 /// The receipt as lines for the terminal.
 pub fn describe(s: &Submitted) -> Vec<String> {
     let mut lines = vec![format!(
@@ -287,6 +307,12 @@ pub fn describe(s: &Submitted) -> Vec<String> {
             .map(|d| format!(" (due {d})"))
             .unwrap_or_default();
         lines.push(format!("late by {late}{due}"));
+    }
+    if let Some(a) = s.attempts {
+        lines.push(match a.left() {
+            0 => "no attempts left".to_owned(),
+            _ => a.said(),
+        });
     }
     if let Some(archive) = &s.unpacked {
         lines.push(format!("unpacked {archive}"));
@@ -387,6 +413,23 @@ mod tests {
     }
 
     #[test]
+    fn refusals_name_the_flag_that_gets_past_them() {
+        let over = "a@ufl.edu has no attempts left at Linked List: this would be attempt 4 of their 3. \
+                    Send it over their limit (over_limit=true), or as not one of their attempts (attempt=false)";
+        let said = hinted(over, true, false);
+        assert!(
+            said.contains("--over-limit") && said.contains("--not-an-attempt"),
+            "{said}"
+        );
+        assert_eq!(hinted(over, false, false), over, "not sending for anyone");
+        assert!(hinted("missing required files: a.py", true, false).contains("--skip-rules"));
+        assert_eq!(
+            hinted("missing required files: a.py", true, true),
+            "missing required files: a.py"
+        );
+    }
+
+    #[test]
     fn the_receipt_mentions_what_was_dropped() {
         let s = Submitted {
             submission_id: 4,
@@ -404,6 +447,7 @@ mod tests {
             staff: false,
             late: Some("2 hours 14 minutes".into()),
             due: Some("2026-09-08T23:59:00-04:00".into()),
+            attempts: Some(pedagog_core::api::Attempts { used: 2, limit: 3 }),
         };
         let text = describe(&s).join("\n");
         assert!(
@@ -421,5 +465,22 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("dropped 1 OS file(s)"), "{text}");
+        assert!(text.contains("1 of 3 attempts left"), "{text}");
+
+        let left = |attempts| {
+            describe(&Submitted {
+                attempts,
+                ..s.clone()
+            })
+            .into_iter()
+            .filter(|l| l.contains("attempts left"))
+            .collect::<Vec<_>>()
+        };
+        use pedagog_core::api::Attempts;
+        assert_eq!(
+            left(Some(Attempts { used: 3, limit: 3 })),
+            ["no attempts left"]
+        );
+        assert!(left(None).is_empty(), "unlimited: nothing");
     }
 }

@@ -10,7 +10,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use pedagog_core::api::{FitWarning, PolicyShown, Released, Setting, Unreleased};
+use pedagog_core::api::{Attempts, FitWarning, PolicyShown, Released, Setting, Unreleased};
 use pedagog_core::clock::Clock;
 use pedagog_core::recipe::platform::PlatformKind;
 use pedagog_core::recipe::policy::{
@@ -18,6 +18,7 @@ use pedagog_core::recipe::policy::{
     Rules, spoken, workspace_key,
 };
 use pedagog_core::results::Results;
+use pedagog_core::view::which_counts_said;
 use pedagog_store::db::assignments as db;
 use pedagog_store::{Assignment, CourseRole};
 use serde::Deserialize;
@@ -40,6 +41,9 @@ pub struct Policy {
     pub released_at: Option<String>,
     /// The current build's validation results, to list tests from.
     pub tests: Option<Results>,
+    /// Without them, some graded run's results on the current build: the
+    /// same tests, to read their score visibility from.
+    pub graded: Option<Results>,
     /// Students' own policies, by user id: edits over the course's.
     pub students: HashMap<i64, PolicyEdits>,
 }
@@ -60,6 +64,35 @@ impl Policy {
     pub fn rules_for(&self, user: Option<i64>) -> Rules {
         let own = user.and_then(|u| self.students.get(&u));
         Rules::of(&self.file, &self.course, own)
+    }
+
+    /// `user`'s attempts at an upload assignment, `used` of their limit
+    /// (`None`: unlimited, or a workspace assignment).
+    pub fn attempts_for(&self, user: i64, used: i64) -> Option<Attempts> {
+        if self.workspace {
+            return None;
+        }
+        Attempts::of(self.rules_for(Some(user)).attempts, used)
+    }
+
+    /// Whether `user`'s counting picks by score (`which_attempt_counts: highest`; in a
+    /// workspace also `which_submission_counts`).
+    pub fn highest_for(&self, user: Option<i64>) -> bool {
+        self.rules_for(user).counting().by_score(self.workspace)
+    }
+
+    /// Whether the student `user` may be told which submission counts: under
+    /// highest, once results are released, or before that once every score
+    /// they're graded on is visible to them (read from the validation results,
+    /// else a graded run's, else unknown), as which counts would otherwise
+    /// tell them about the hidden tests.
+    pub fn which_counts_shown(&self, user: Option<i64>) -> bool {
+        !self.highest_for(user)
+            || which_counts_said(
+                self.tests.as_ref().or(self.graded.as_ref()),
+                self.dates_for(user).ended(OffsetDateTime::now_utc()),
+                self.released_at.is_some(),
+            )
     }
 
     /// `user`'s clock: their window and time limit.
@@ -122,6 +155,13 @@ pub async fn policy_of(state: &AppState, a: &Assignment) -> Result<Policy, ApiEr
         .as_ref()
         .and_then(|b| b.results.as_deref())
         .and_then(|r| serde_json::from_str::<Results>(r).ok());
+    let graded = match (&tests, build.as_ref()) {
+        (None, Some(b)) => pedagog_store::db::submissions::graded_results_on(&state.pool, b.id)
+            .await
+            .map_err(|e| internal("reading a graded run", e))?
+            .and_then(|r| serde_json::from_str::<Results>(&r).ok()),
+        _ => None,
+    };
     let workspace = file.workspace.is_some()
         || build
             .as_ref()
@@ -148,6 +188,7 @@ pub async fn policy_of(state: &AppState, a: &Assignment) -> Result<Policy, ApiEr
         workspace,
         released_at: course.released_at,
         tests,
+        graded,
         students,
     })
 }

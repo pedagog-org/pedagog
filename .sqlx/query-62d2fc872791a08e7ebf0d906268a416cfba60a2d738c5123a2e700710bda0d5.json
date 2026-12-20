@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT b.policy::text AS \"file?\", a.policy_overrides::text AS \"course!\"\n             FROM assignments a LEFT JOIN assignment_builds b ON b.id = a.current_build_id\n            WHERE a.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "file?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "course!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "62d2fc872791a08e7ebf0d906268a416cfba60a2d738c5123a2e700710bda0d5"
+}

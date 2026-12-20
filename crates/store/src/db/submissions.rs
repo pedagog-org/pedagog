@@ -5,8 +5,12 @@
 //! transaction. Writes that finish a run only apply to runs still grading, so
 //! a late Job can't overwrite a run reconcile already ended.
 
+use std::collections::HashMap;
 use std::str::FromStr;
 
+use pedagog_core::counting::{Candidate, Graded, out_of_attempts, pick};
+use pedagog_core::recipe::limits::Counting as Rule;
+use pedagog_core::recipe::policy::Rules;
 use sqlx::{PgConnection, PgPool};
 
 use crate::db::history::{self, HistoryKind, Value};
@@ -55,6 +59,9 @@ pub struct NewSubmission<'a> {
     /// Sent for the student (`submitted_by`): make it count even when its
     /// counted time isn't their latest.
     pub activate: bool,
+    /// It uses one of the owner's attempts (staff sending one for them may
+    /// say it doesn't).
+    pub attempt: bool,
 }
 
 /// Ids of an accepted submission and its first grading run.
@@ -64,16 +71,34 @@ pub struct Accepted {
     pub run_id: i64,
 }
 
-/// Record a submission and queue its first grading run.
-pub async fn record_submission(pool: &PgPool, s: &NewSubmission<'_>) -> sqlx::Result<Accepted> {
+/// Why a submission wasn't recorded, for the student.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused(pub String);
+
+/// Record a submission and queue its first grading run. A student's own is
+/// refused once they've used every attempt (each upload is one).
+pub async fn record_submission(
+    pool: &PgPool,
+    s: &NewSubmission<'_>,
+) -> sqlx::Result<Result<Accepted, Refused>> {
     let mut tx = pool.begin().await?;
+    if s.submitted_by.is_none() && !s.staff {
+        crate::db::lock(
+            &mut tx,
+            &format!("attempts:{}:{}", s.assignment_id, s.user_id),
+        )
+        .await?;
+        if let Some(why) = attempts_used_up(&mut tx, s.assignment_id, s.user_id).await? {
+            return Ok(Err(Refused(why)));
+        }
+    }
     let ended = active_activation(&mut tx, s.assignment_id, s.user_id).await?;
     let row = sqlx::query!(
         r#"INSERT INTO submissions
              (assignment_id, user_id, submitted_by, staff, counted_at,
-              build_id, source, tree_hash, object_key, size_bytes, receipt)
+              build_id, source, tree_hash, object_key, size_bytes, receipt, counts_as_attempt)
            VALUES ($1, $2, $3, $4, COALESCE($5::text::timestamptz, now()),
-                   $6, $7, $8, $9, $10, $11::text::jsonb)
+                   $6, $7, $8, $9, $10, $11::text::jsonb, $12)
            RETURNING id, to_char(counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "counted_at!""#,
         s.assignment_id,
         s.user_id,
@@ -85,7 +110,8 @@ pub async fn record_submission(pool: &PgPool, s: &NewSubmission<'_>) -> sqlx::Re
         s.tree_hash,
         s.object_key,
         s.size_bytes,
-        s.receipt
+        s.receipt,
+        s.attempt
     )
     .fetch_one(&mut *tx)
     .await?;
@@ -141,10 +167,246 @@ pub async fn record_submission(pool: &PgPool, s: &NewSubmission<'_>) -> sqlx::Re
     .await?;
     crate::db::queue::wake(&mut *tx).await?;
     tx.commit().await?;
-    Ok(Accepted {
+    Ok(Ok(Accepted {
         submission_id,
         run_id,
+    }))
+}
+
+/// Why `user` can't send another submission, if they've used every attempt
+/// (their own limit, then the course's, then the file's).
+async fn attempts_used_up(
+    conn: &mut PgConnection,
+    assignment_id: i64,
+    user: i64,
+) -> sqlx::Result<Option<String>> {
+    let rules = rules(conn, assignment_id, Some(user)).await?;
+    let used = used_attempts(conn, assignment_id, user).await?;
+    Ok(out_of_attempts(rules.of(Some(user)).attempts, used))
+}
+
+async fn used_attempts(
+    conn: &mut PgConnection,
+    assignment_id: i64,
+    user: i64,
+) -> sqlx::Result<i64> {
+    sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM submissions
+            WHERE assignment_id = $1 AND user_id = $2 AND counts_as_attempt"#,
+        assignment_id,
+        user
+    )
+    .fetch_one(conn)
+    .await
+}
+
+/// How many of `user`'s submissions used one of their attempts.
+pub async fn attempts_used(pool: &PgPool, assignment_id: i64, user: i64) -> sqlx::Result<i64> {
+    let mut conn = pool.acquire().await?;
+    used_attempts(&mut conn, assignment_id, user).await
+}
+
+/// Why `user` can't send another submission (see [`record_submission`]),
+/// asked before their files are taken in.
+pub async fn used_every_attempt(
+    pool: &PgPool,
+    assignment_id: i64,
+    user: i64,
+) -> sqlx::Result<Option<String>> {
+    let mut conn = pool.acquire().await?;
+    attempts_used_up(&mut conn, assignment_id, user).await
+}
+
+/// The rules in effect for an assignment's students: the course's (over the
+/// current build's file), and each student's own over them.
+pub(crate) struct RulesByUser {
+    course: Rules,
+    own: HashMap<i64, Rules>,
+}
+
+impl RulesByUser {
+    pub(crate) fn of(&self, user: Option<i64>) -> &Rules {
+        user.and_then(|u| self.own.get(&u)).unwrap_or(&self.course)
+    }
+}
+
+/// The rules for an assignment's students (`user`'s own alone, if given).
+pub(crate) async fn rules(
+    conn: &mut PgConnection,
+    assignment_id: i64,
+    user: Option<i64>,
+) -> sqlx::Result<RulesByUser> {
+    let row = sqlx::query!(
+        r#"SELECT b.policy::text AS "file?", a.policy_overrides::text AS "course!"
+             FROM assignments a LEFT JOIN assignment_builds b ON b.id = a.current_build_id
+            WHERE a.id = $1"#,
+        assignment_id
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    let own = sqlx::query!(
+        r#"SELECT user_id, policy::text AS "policy!" FROM student_policies
+            WHERE assignment_id = $1 AND ($2::int8 IS NULL OR user_id = $2)"#,
+        assignment_id,
+        user
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let of = |own: Option<&str>| {
+        Rules::of_json(row.file.as_deref(), &row.course, own)
+            .map_err(|e| sqlx::Error::Decode(e.into()))
+    };
+    Ok(RulesByUser {
+        course: of(None)?,
+        own: own
+            .iter()
+            .map(|o| Ok((o.user_id, of(Some(&o.policy))?)))
+            .collect::<sqlx::Result<_>>()?,
     })
+}
+
+/// A submission as counting compares it, with its owner.
+struct Owned {
+    owner: String,
+    user_id: Option<i64>,
+    candidate: Candidate,
+}
+
+/// An assignment's submissions (`user`'s alone, if given), each with its
+/// latest finished run's score.
+async fn candidates(
+    conn: &mut PgConnection,
+    assignment_id: i64,
+    user: Option<i64>,
+) -> sqlx::Result<Vec<Owned>> {
+    let rows = sqlx::query!(
+        r#"SELECT s.id, s.user_id, s.attempt_id,
+                  COALESCE('u' || s.user_id, 's' || s.student_id) AS "owner!",
+                  to_char(s.counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "counted_at!",
+                  r.status AS "status?", r.score AS "score?", r.total AS "total?"
+             FROM submissions s
+             LEFT JOIN LATERAL (SELECT g.status, g.score, g.total FROM grading_runs g
+                                 WHERE g.submission_id = s.id AND g.status IN ('graded', 'error')
+                                 ORDER BY g.id DESC LIMIT 1) r ON true
+            WHERE s.assignment_id = $1 AND ($2::int8 IS NULL OR s.user_id = $2)
+            ORDER BY s.id"#,
+        assignment_id,
+        user
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| Owned {
+            owner: r.owner,
+            user_id: r.user_id,
+            candidate: Candidate {
+                id: r.id,
+                attempt: r.attempt_id,
+                counted_at: r.counted_at,
+                graded: match r.status.as_deref() {
+                    None => Graded::Pending,
+                    Some("graded") => Graded::Scored {
+                        score: r.score.unwrap_or(0.0),
+                        total: r.total.unwrap_or(0.0),
+                    },
+                    Some(_) => Graded::Failed,
+                },
+            },
+        })
+        .collect())
+}
+
+/// Activations still in effect (nothing newer has arrived since), by user:
+/// the submission and who activated it.
+async fn activations(
+    conn: &mut PgConnection,
+    assignment_id: i64,
+    user: Option<i64>,
+) -> sqlx::Result<HashMap<i64, (i64, Option<String>)>> {
+    let rows = sqlx::query!(
+        r#"SELECT a.user_id, a.submission_id, b.email AS "email?"
+             FROM submission_activations a LEFT JOIN users b ON b.id = a.activated_by
+            WHERE a.assignment_id = $1 AND ($2::int8 IS NULL OR a.user_id = $2)
+              AND NOT EXISTS (SELECT 1 FROM submissions s
+                               WHERE s.assignment_id = a.assignment_id AND s.user_id = a.user_id
+                                 AND s.created_at > a.activated_at)"#,
+        assignment_id,
+        user
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| (r.user_id, (r.submission_id, r.email)))
+        .collect())
+}
+
+/// What counts for one owner, and of what.
+struct Pick {
+    user_id: Option<i64>,
+    counting: i64,
+    activated_by: Option<String>,
+    rules: Rules,
+    submissions: Vec<Candidate>,
+}
+
+/// What counts for each owner (`user` alone, if given).
+async fn picks(
+    conn: &mut PgConnection,
+    assignment_id: i64,
+    user: Option<i64>,
+) -> sqlx::Result<Vec<Pick>> {
+    let rules = rules(conn, assignment_id, user).await?;
+    let active = activations(conn, assignment_id, user).await?;
+    let mut owners: Vec<(String, Option<i64>, Vec<Candidate>)> = Vec::new();
+    for o in candidates(conn, assignment_id, user).await? {
+        match owners.iter_mut().find(|(k, ..)| *k == o.owner) {
+            Some((.., cs)) => cs.push(o.candidate),
+            None => owners.push((o.owner, o.user_id, vec![o.candidate])),
+        }
+    }
+    Ok(owners
+        .into_iter()
+        .filter_map(|(_, user_id, submissions)| {
+            let rules = rules.of(user_id).clone();
+            let activation = user_id.and_then(|u| active.get(&u));
+            let counting = pick(&submissions, rules.counting(), activation.map(|a| a.0))?;
+            Some(Pick {
+                user_id,
+                counting,
+                activated_by: activation
+                    .filter(|a| a.0 == counting)
+                    .map(|a| a.1.clone().unwrap_or_default()),
+                rules,
+                submissions,
+            })
+        })
+        .collect())
+}
+
+/// What a regrade of an assignment covers: each owner's counting submission
+/// and, under `highest`, every other one with a finished run, so they
+/// compare on one build.
+pub(crate) async fn regrade_scope(
+    conn: &mut PgConnection,
+    assignment_id: i64,
+) -> sqlx::Result<Vec<i64>> {
+    let mut ids = Vec::new();
+    for p in picks(conn, assignment_id, None).await? {
+        ids.push(p.counting);
+        let workspace = p.submissions.iter().any(|c| c.attempt.is_some());
+        if p.rules.counting().by_score(workspace) {
+            ids.extend(
+                p.submissions
+                    .iter()
+                    .filter(|c| c.id != p.counting && c.graded != Graded::Pending)
+                    .map(|c| c.id),
+            );
+        }
+    }
+    ids.sort_unstable();
+    Ok(ids)
 }
 
 /// The submission an activation makes count for `user`, while nothing newer
@@ -177,20 +439,11 @@ async fn make_count(
     by: i64,
     via: &str,
 ) -> sqlx::Result<bool> {
-    let counting = match active_activation(conn, assignment_id, user).await? {
-        Some(active) => active,
-        None => {
-            sqlx::query_scalar!(
-                "SELECT id FROM submissions WHERE assignment_id = $1 AND user_id = $2
-                  ORDER BY counted_at DESC, id DESC LIMIT 1",
-                assignment_id,
-                user
-            )
-            .fetch_one(&mut *conn)
-            .await?
-        }
-    };
-    if counting == submission {
+    let counting = picks(conn, assignment_id, Some(user))
+        .await?
+        .first()
+        .map(|p| p.counting);
+    if counting == Some(submission) {
         return Ok(false);
     }
     upsert_activation(conn, assignment_id, user, submission, by).await?;
@@ -435,45 +688,17 @@ pub async fn submissions_for_user(
 pub struct Counting {
     pub user_id: i64,
     pub submission_id: i64,
-    /// Staff made it count (rather than it being the latest), and who.
+    /// Staff made it count (rather than the rule), and who.
     pub activated_by: Option<String>,
+    /// The student's `which_attempt_counts`: what picks it unless activated.
+    pub rule: Rule,
 }
 
 /// The submission that counts for each user with one: the activated one,
-/// unless something newer has arrived since; otherwise the latest by counted
-/// time.
+/// unless something newer has arrived since; otherwise the rule's pick (the
+/// latest by counted time, or the highest score).
 pub async fn counting(pool: &PgPool, assignment_id: i64) -> sqlx::Result<Vec<Counting>> {
-    let rows = sqlx::query!(
-        r#"WITH latest AS (
-               SELECT DISTINCT ON (user_id) user_id, id
-                 FROM submissions WHERE assignment_id = $1 AND user_id IS NOT NULL
-                ORDER BY user_id, counted_at DESC, id DESC),
-           active AS (
-               SELECT a.user_id, a.submission_id, b.email
-                 FROM submission_activations a LEFT JOIN users b ON b.id = a.activated_by
-                WHERE a.assignment_id = $1
-                  AND NOT EXISTS (SELECT 1 FROM submissions s
-                                   WHERE s.assignment_id = a.assignment_id AND s.user_id = a.user_id
-                                     AND s.created_at > a.activated_at))
-           SELECT l.user_id AS "user_id!", COALESCE(ac.submission_id, l.id) AS "submission_id!",
-                  ac.submission_id IS NOT NULL AS "activated!", ac.email AS "activated_by?"
-             FROM latest l LEFT JOIN active ac ON ac.user_id = l.user_id"#,
-        assignment_id
-    )
-    .fetch_all(pool)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|r| Counting {
-            user_id: r.user_id,
-            submission_id: r.submission_id,
-            activated_by: if r.activated {
-                r.activated_by.or(Some(String::new()))
-            } else {
-                None
-            },
-        })
-        .collect())
+    counting_of(pool, assignment_id, None).await
 }
 
 /// What counts for one user (see [`counting`]).
@@ -482,10 +707,27 @@ pub async fn counting_for(
     assignment_id: i64,
     user: i64,
 ) -> sqlx::Result<Option<Counting>> {
-    Ok(counting(pool, assignment_id)
+    Ok(counting_of(pool, assignment_id, Some(user)).await?.pop())
+}
+
+async fn counting_of(
+    pool: &PgPool,
+    assignment_id: i64,
+    user: Option<i64>,
+) -> sqlx::Result<Vec<Counting>> {
+    let mut conn = pool.acquire().await?;
+    Ok(picks(&mut conn, assignment_id, user)
         .await?
         .into_iter()
-        .find(|c| c.user_id == user))
+        .filter_map(|p| {
+            Some(Counting {
+                user_id: p.user_id?,
+                submission_id: p.counting,
+                activated_by: p.activated_by,
+                rule: p.rules.which_attempt_counts,
+            })
+        })
+        .collect())
 }
 
 /// Make `submission` count for its owner (`by` is the staff member).
@@ -508,7 +750,7 @@ pub async fn activate(pool: &PgPool, submission: &Submission, by: i64) -> sqlx::
     tx.commit().await
 }
 
-/// Back to the latest counting (`by` asked). Returns false if nothing was activated.
+/// Back to the rule's pick (`by` asked). Returns false if nothing was activated.
 pub async fn deactivate(
     pool: &PgPool,
     assignment_id: i64,
@@ -687,6 +929,19 @@ pub async fn submissions_by_id(pool: &PgPool, ids: &[i64]) -> sqlx::Result<Vec<S
         .into_iter()
         .map(Submission::try_from)
         .collect()
+}
+
+/// The results of some graded run on `build` (JSON text), when its
+/// validation left none: the same tests, so the same visibility.
+pub async fn graded_results_on(pool: &PgPool, build: i64) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar!(
+        r#"SELECT results::text AS "results!" FROM grading_runs
+            WHERE build_id = $1 AND status = 'graded' AND results IS NOT NULL
+            ORDER BY id DESC LIMIT 1"#,
+        build
+    )
+    .fetch_optional(pool)
+    .await
 }
 
 /// Each submission's latest run (the one shown).
@@ -1011,6 +1266,11 @@ pub(crate) mod tests {
     use crate::db::queue::claim_next;
     use crate::{QueuedRun, ValidationStatus};
 
+    /// [`record_submission`], expected to be taken.
+    pub(crate) async fn record(pool: &PgPool, s: &NewSubmission<'_>) -> sqlx::Result<Accepted> {
+        Ok(record_submission(pool, s).await?.expect("taken"))
+    }
+
     /// An assignment with a current (validated) build; returns the build.
     /// Grade `run` (queued) with a score of `score` out of 10.
     async fn graded(pool: &PgPool, run: i64, score: f64) -> sqlx::Result<()> {
@@ -1183,7 +1443,7 @@ pub(crate) mod tests {
         let mine = submit(&pool, "s1", build).await?;
         let s = get_submission(&pool, mine.submission_id).await?.unwrap();
         let ta = crate::db::accounts::upsert_user(&pool, "ta@ufl.edu", "").await?;
-        let sent = record_submission(
+        let sent = record(
             &pool,
             &NewSubmission {
                 assignment_id: s.assignment_id,
@@ -1198,6 +1458,7 @@ pub(crate) mod tests {
                 size_bytes: 1,
                 receipt: "{}",
                 activate: true,
+                attempt: true,
             },
         )
         .await?;
@@ -1290,7 +1551,7 @@ pub(crate) mod tests {
         )
         .fetch_one(pool)
         .await?;
-        record_submission(
+        record(
             pool,
             &NewSubmission {
                 assignment_id: assignment,
@@ -1305,6 +1566,7 @@ pub(crate) mod tests {
                 size_bytes: 10,
                 receipt: r#"{"files": ["linked_list.py"]}"#,
                 activate: false,
+                attempt: true,
             },
         )
         .await
@@ -1368,10 +1630,11 @@ pub(crate) mod tests {
             size_bytes: 1,
             receipt: "{}",
             activate: false,
+            attempt: true,
         };
-        let own = record_submission(&pool, &new(None, None)).await?;
+        let own = record(&pool, &new(None, None)).await?;
         // A fix on her behalf, counted before her own.
-        let fix = record_submission(
+        let fix = record(
             &pool,
             &new(Some(prof.id), Some("2026-09-08T23:41:00-04:00")),
         )
@@ -1398,7 +1661,7 @@ pub(crate) mod tests {
         assert_ne!(f.counted_at, f.created_at);
         // Counted to the microsecond: "at their last time" ties exactly, and the
         // later submission comes first.
-        let again = record_submission(
+        let again = record(
             &pool,
             &NewSubmission {
                 counted_at: Some(mine[0].counted_at.as_str()),
@@ -1452,9 +1715,10 @@ pub(crate) mod tests {
             size_bytes: 1,
             receipt: "{}",
             activate: false,
+            attempt: true,
         };
-        let first = record_submission(&pool, &new()).await?;
-        let second = record_submission(&pool, &new()).await?;
+        let first = record(&pool, &new()).await?;
+        let second = record(&pool, &new()).await?;
         let counts = |pool: PgPool| async move { counting_for(&pool, a, alice.id).await };
         assert_eq!(
             counts(pool.clone()).await?.unwrap().submission_id,
@@ -1474,7 +1738,7 @@ pub(crate) mod tests {
         );
 
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        let third = record_submission(&pool, &new()).await?;
+        let third = record(&pool, &new()).await?;
         let c = counts(pool.clone()).await?.unwrap();
         assert_eq!(
             (c.submission_id, c.activated_by),
@@ -1494,6 +1758,442 @@ pub(crate) mod tests {
                 .len(),
             2
         );
+        Ok(())
+    }
+
+    /// Set the course's policy edits of `build`'s assignment.
+    async fn course_policy(pool: &PgPool, build: i64, json: &str) -> sqlx::Result<i64> {
+        sqlx::query_scalar!(
+            "UPDATE assignments SET policy_overrides = $2::text::jsonb
+              WHERE id = (SELECT assignment_id FROM assignment_builds WHERE id = $1)
+             RETURNING id",
+            build,
+            json
+        )
+        .fetch_one(pool)
+        .await
+    }
+
+    async fn counts(pool: &PgPool, a: i64, student: &str) -> sqlx::Result<Counting> {
+        let user = crate::db::accounts::user_by_email(pool, &format!("{student}@ufl.edu"))
+            .await?
+            .unwrap();
+        Ok(counting_for(pool, a, user.id).await?.unwrap())
+    }
+
+    #[sqlx::test]
+    async fn latest_counts_the_last_and_highest_the_best_score(pool: PgPool) -> sqlx::Result<()> {
+        let build = current_build(&pool, "ll", "img-a").await?;
+        let a = course_policy(&pool, build, "{}").await?;
+        let first = submit(&pool, "s1", build).await?;
+        graded(&pool, first.run_id, 9.0).await?;
+        let second = submit(&pool, "s1", build).await?;
+        graded(&pool, second.run_id, 4.0).await?;
+        let c = counts(&pool, a, "s1").await?;
+        assert_eq!(
+            (c.submission_id, c.rule),
+            (second.submission_id, Rule::Latest)
+        );
+
+        course_policy(&pool, build, r#"{"which_attempt_counts": "highest"}"#).await?;
+        let c = counts(&pool, a, "s1").await?;
+        assert_eq!(
+            (c.submission_id, c.rule, c.activated_by),
+            (first.submission_id, Rule::Highest, None)
+        );
+
+        // A student's own rule is over the course's.
+        let s1 = crate::db::accounts::user_by_email(&pool, "s1@ufl.edu")
+            .await?
+            .unwrap();
+        let prof = crate::db::accounts::upsert_user(&pool, "prof@ufl.edu", "").await?;
+        crate::db::policies::set(
+            &pool,
+            a,
+            s1.id,
+            r#"{"which_attempt_counts": "latest"}"#,
+            "",
+            prof.id,
+        )
+        .await?;
+        assert_eq!(
+            counts(&pool, a, "s1").await?.submission_id,
+            second.submission_id
+        );
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn under_highest_a_tie_goes_to_the_later_and_one_being_graded_waits(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let build = current_build(&pool, "ll", "img-a").await?;
+        let a = course_policy(&pool, build, r#"{"which_attempt_counts": "highest"}"#).await?;
+        let first = submit(&pool, "s1", build).await?;
+        graded(&pool, first.run_id, 7.0).await?;
+        let second = submit(&pool, "s1", build).await?;
+        assert_eq!(
+            counts(&pool, a, "s1").await?.submission_id,
+            first.submission_id,
+            "the second doesn't count until it's graded"
+        );
+        graded(&pool, second.run_id, 7.0).await?;
+        let third = submit(&pool, "s1", build).await?;
+        graded(&pool, third.run_id, 6.0).await?;
+        assert_eq!(
+            counts(&pool, a, "s1").await?.submission_id,
+            second.submission_id,
+            "7 and 7: the later"
+        );
+        Ok(())
+    }
+
+    /// How long the counting reads take for a large class: 300 students × 20
+    /// submissions, runs graded, errored, queued, grading and regraded. Run
+    /// with `cargo test -p pedagog-store --all-features -- --ignored
+    /// --nocapture counting_reads_for_a_large_class`.
+    #[sqlx::test]
+    #[ignore = "a measurement, not a check"]
+    async fn counting_reads_for_a_large_class(pool: PgPool) -> sqlx::Result<()> {
+        use crate::db::assignments::outdated_count;
+        use std::time::{Duration, Instant};
+
+        let build = current_build(&pool, "ll", "img-a").await?;
+        let a = course_policy(&pool, build, r#"{"which_attempt_counts": "highest"}"#).await?;
+        sqlx::query(
+            "INSERT INTO users (email, given_name, family_name)
+             SELECT 's' || n || '@ufl.edu', 'S', 'N' || n FROM generate_series(1, 300) n",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO submissions (assignment_id, user_id, build_id, source, tree_hash,
+                                      object_key, size_bytes, counted_at)
+             SELECT $1, u.id, $2, 'upload', 't', 'k', 1, now() - (k || ' minutes')::interval
+               FROM users u, generate_series(1, 20) k WHERE u.email LIKE 's%@ufl.edu'",
+        )
+        .bind(a)
+        .bind(build)
+        .execute(&pool)
+        .await?;
+        // Mixed states by id: graded, couldn't be graded, queued, grading.
+        sqlx::query(
+            "INSERT INTO grading_runs (submission_id, build_id, reason, status, score, total)
+             SELECT s.id, $2, 'submission',
+                    CASE WHEN s.id % 10 < 7 THEN 'graded' WHEN s.id % 10 < 9 THEN 'error'
+                         WHEN s.id % 20 = 9 THEN 'queued' ELSE 'grading' END,
+                    CASE WHEN s.id % 10 < 7 THEN (s.id * 7) % 11 END,
+                    CASE WHEN s.id % 10 < 7 THEN 10 END
+               FROM submissions s WHERE s.assignment_id = $1",
+        )
+        .bind(a)
+        .bind(build)
+        .execute(&pool)
+        .await?;
+        // A fifth graded again: a second, newer run.
+        sqlx::query(
+            "INSERT INTO grading_runs (submission_id, build_id, reason, status, score, total)
+             SELECT s.id, $2, 'submission', 'graded', (s.id * 3) % 11, 10
+               FROM submissions s WHERE s.assignment_id = $1 AND s.id % 5 = 0",
+        )
+        .bind(a)
+        .bind(build)
+        .execute(&pool)
+        .await?;
+        sqlx::query("ANALYZE").execute(&pool).await?;
+        let one = crate::db::accounts::user_by_email(&pool, "s150@ufl.edu")
+            .await?
+            .unwrap();
+
+        async fn median<F: std::future::Future<Output = sqlx::Result<usize>>>(
+            mut f: impl FnMut() -> F,
+        ) -> sqlx::Result<(Duration, usize)> {
+            let mut times = Vec::new();
+            let mut n = 0;
+            for _ in 0..7 {
+                let t = Instant::now();
+                n = f().await?;
+                times.push(t.elapsed());
+            }
+            times.sort();
+            Ok((times[3], n))
+        }
+        let all = median(|| async { Ok(counting(&pool, a).await?.len()) }).await?;
+        let mine =
+            median(|| async { Ok(usize::from(counting_for(&pool, a, one.id).await?.is_some())) })
+                .await?;
+        current_build(&pool, "ll", "img-b").await?;
+        let outdated =
+            median(|| async { Ok(usize::try_from(outdated_count(&pool, a).await?).unwrap()) })
+                .await?;
+        println!("counting (the class, {} students): {:?}", all.1, all.0);
+        println!("counting_for (one student): {:?}", mine.0);
+        println!(
+            "outdated_count (regrade scope, {} runs): {:?}",
+            outdated.1, outdated.0
+        );
+        assert_eq!(all.1, 300);
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn under_highest_with_nothing_graded_yet_the_latest_counts(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let build = current_build(&pool, "ll", "img-a").await?;
+        let a = course_policy(&pool, build, r#"{"which_attempt_counts": "highest"}"#).await?;
+        submit(&pool, "s1", build).await?;
+        let second = submit(&pool, "s1", build).await?;
+        let mut conn = pool.acquire().await?;
+        start_grading(&mut conn, second.run_id, "job", Isolation::Process).await?;
+        let c = counts(&pool, a, "s1").await?;
+        assert_eq!(
+            (c.submission_id, c.rule),
+            (second.submission_id, Rule::Highest),
+            "queued and grading: the latest stands until one finishes"
+        );
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn under_highest_one_that_couldnt_be_graded_counts_as_zero(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let build = current_build(&pool, "ll", "img-a").await?;
+        let a = course_policy(&pool, build, r#"{"which_attempt_counts": "highest"}"#).await?;
+        let first = submit(&pool, "s1", build).await?;
+        graded(&pool, first.run_id, 0.0).await?;
+        let second = submit(&pool, "s1", build).await?;
+        abandon_run(&pool, second.run_id, "no plan").await?;
+        assert_eq!(
+            counts(&pool, a, "s1").await?.submission_id,
+            second.submission_id,
+            "0 and 0: the later"
+        );
+        let third = submit(&pool, "s1", build).await?;
+        graded(&pool, third.run_id, 1.0).await?;
+        let fourth = submit(&pool, "s1", build).await?;
+        abandon_run(&pool, fourth.run_id, "no plan").await?;
+        assert_eq!(
+            counts(&pool, a, "s1").await?.submission_id,
+            third.submission_id
+        );
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn under_highest_an_activation_lasts_until_a_newer_arrival(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let build = current_build(&pool, "ll", "img-a").await?;
+        let a = course_policy(&pool, build, r#"{"which_attempt_counts": "highest"}"#).await?;
+        let best = submit(&pool, "s1", build).await?;
+        graded(&pool, best.run_id, 9.0).await?;
+        let low = submit(&pool, "s1", build).await?;
+        graded(&pool, low.run_id, 2.0).await?;
+        let ta = crate::db::accounts::upsert_user(&pool, "ta@ufl.edu", "").await?;
+        activate(
+            &pool,
+            &get_submission(&pool, low.submission_id).await?.unwrap(),
+            ta.id,
+        )
+        .await?;
+        let c = counts(&pool, a, "s1").await?;
+        assert_eq!(
+            (c.submission_id, c.activated_by.as_deref()),
+            (low.submission_id, Some("ta@ufl.edu"))
+        );
+
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let newer = submit(&pool, "s1", build).await?;
+        graded(&pool, newer.run_id, 5.0).await?;
+        let c = counts(&pool, a, "s1").await?;
+        assert_eq!(
+            (c.submission_id, c.activated_by),
+            (best.submission_id, None),
+            "the rule picks again across all of them"
+        );
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn sent_for_a_student_under_highest_it_counts_by_activation(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let build = current_build(&pool, "ll", "img-a").await?;
+        let a = course_policy(&pool, build, r#"{"which_attempt_counts": "highest"}"#).await?;
+        let own = submit(&pool, "s1", build).await?;
+        graded(&pool, own.run_id, 9.0).await?;
+        let s1 = crate::db::accounts::user_by_email(&pool, "s1@ufl.edu")
+            .await?
+            .unwrap();
+        let ta = crate::db::accounts::upsert_user(&pool, "ta@ufl.edu", "").await?;
+        let sent = record(
+            &pool,
+            &NewSubmission {
+                assignment_id: a,
+                user_id: s1.id,
+                submitted_by: Some(ta.id),
+                staff: false,
+                counted_at: None,
+                build_id: build,
+                source: SubmissionSource::Upload,
+                tree_hash: "t2",
+                object_key: "k2",
+                size_bytes: 1,
+                receipt: "{}",
+                activate: true,
+                attempt: true,
+            },
+        )
+        .await?;
+        let c = counts(&pool, a, "s1").await?;
+        assert_eq!(
+            (c.submission_id, c.activated_by.as_deref()),
+            (sent.submission_id, Some("ta@ufl.edu"))
+        );
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn a_students_own_upload_past_their_attempts_is_refused(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let build = current_build(&pool, "ll", "img-a").await?;
+        let a = course_policy(&pool, build, r#"{"attempts": 2}"#).await?;
+        submit(&pool, "s1", build).await?;
+        submit(&pool, "s1", build).await?;
+        let s1 = crate::db::accounts::user_by_email(&pool, "s1@ufl.edu")
+            .await?
+            .unwrap();
+        let own = NewSubmission {
+            assignment_id: a,
+            user_id: s1.id,
+            submitted_by: None,
+            staff: false,
+            counted_at: None,
+            build_id: build,
+            source: SubmissionSource::Upload,
+            tree_hash: "t",
+            object_key: "k",
+            size_bytes: 1,
+            receipt: "{}",
+            activate: false,
+            attempt: true,
+        };
+        let refused = Refused("you've used all 2 of your attempts".into());
+        assert_eq!(record_submission(&pool, &own).await?, Err(refused.clone()));
+        assert_eq!(
+            used_every_attempt(&pool, a, s1.id).await?,
+            Some(refused.0.clone())
+        );
+        assert_eq!(submissions_for_user(&pool, a, s1.id).await?.len(), 2);
+        assert!(
+            used_every_attempt(
+                &pool,
+                a,
+                crate::db::accounts::upsert_user(&pool, "s2@ufl.edu", "")
+                    .await?
+                    .id
+            )
+            .await?
+            .is_none(),
+            "another student has theirs"
+        );
+
+        // Staff sending one for them isn't refused; it's an attempt too.
+        let ta = crate::db::accounts::upsert_user(&pool, "ta@ufl.edu", "").await?;
+        let sent = NewSubmission {
+            submitted_by: Some(ta.id),
+            ..own.clone()
+        };
+        assert!(record_submission(&pool, &sent).await?.is_ok());
+        assert_eq!(attempts_used(&pool, a, s1.id).await?, 3);
+        // One staff say isn't an attempt: taken, and it uses none.
+        let not_one = NewSubmission {
+            attempt: false,
+            ..sent.clone()
+        };
+        assert!(record_submission(&pool, &not_one).await?.is_ok());
+        assert_eq!(attempts_used(&pool, a, s1.id).await?, 3);
+
+        // Their own limit is over the course's.
+        crate::db::policies::set(&pool, a, s1.id, r#"{"attempts": 4}"#, "extra", ta.id).await?;
+        assert!(record_submission(&pool, &own).await?.is_ok(), "the 4th");
+        assert_eq!(
+            record_submission(&pool, &own).await?,
+            Err(Refused("you've used all 4 of your attempts".into()))
+        );
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn an_upload_ignores_the_within_attempt_rule(pool: PgPool) -> sqlx::Result<()> {
+        use crate::db::assignments::outdated_count;
+
+        let build = current_build(&pool, "ll", "img-a").await?;
+        let a = course_policy(
+            &pool,
+            build,
+            r#"{"which_attempt_counts": "latest", "workspace": {"which_submission_counts": "highest"}}"#,
+        )
+        .await?;
+        let best = submit(&pool, "s1", build).await?;
+        graded(&pool, best.run_id, 9.0).await?;
+        let latest = submit(&pool, "s1", build).await?;
+        graded(&pool, latest.run_id, 2.0).await?;
+        assert_eq!(
+            counts(&pool, a, "s1").await?.submission_id,
+            latest.submission_id
+        );
+        current_build(&pool, "ll", "img-a").await?;
+        assert_eq!(outdated_count(&pool, a).await?, 1, "only what counts");
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn under_highest_a_regrade_covers_every_graded_submission(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        use crate::db::assignments::{outdated_count, regrade_outdated};
+
+        let old = current_build(&pool, "ll", "img-a").await?;
+        let a = course_policy(&pool, old, r#"{"which_attempt_counts": "highest"}"#).await?;
+        for score in [3.0, 8.0, 5.0] {
+            let s = submit(&pool, "s1", old).await?;
+            graded(&pool, s.run_id, score).await?;
+        }
+        let other = submit(&pool, "s2", old).await?;
+        graded(&pool, other.run_id, 1.0).await?;
+        let grading = submit(&pool, "s2", old).await?;
+
+        current_build(&pool, "ll", "img-a").await?;
+        assert_eq!(
+            outdated_count(&pool, a).await?,
+            4,
+            "s1's three and s2's graded one, not the one still grading"
+        );
+        let prof = crate::db::accounts::upsert_user(&pool, "prof@ufl.edu", "").await?;
+        assert_eq!(
+            regrade_outdated(&pool, a, Notify::Never, prof.id).await?,
+            Some(4)
+        );
+        assert_eq!(
+            runs_for_submission(&pool, grading.submission_id)
+                .await?
+                .len(),
+            1
+        );
+
+        // Under latest, only what counts.
+        let b = current_build(&pool, "hw", "img-b").await?;
+        let latest = course_policy(&pool, b, "{}").await?;
+        for score in [3.0, 8.0] {
+            let s = submit(&pool, "s1", b).await?;
+            graded(&pool, s.run_id, score).await?;
+        }
+        current_build(&pool, "hw", "img-b").await?;
+        assert_eq!(outdated_count(&pool, latest).await?, 1);
         Ok(())
     }
 
@@ -1620,6 +2320,21 @@ pub(crate) mod tests {
         .id;
         assert_eq!(batch_notify(&pool, batch).await?, Some(Notify::Changed));
         assert_eq!(batch_notify(&pool, batch + 1).await?, None);
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn a_builds_graded_results_come_from_a_graded_run(pool: PgPool) -> sqlx::Result<()> {
+        let build = current_build(&pool, "ll", "img-a").await?;
+        let failed = submit(&pool, "s1", build).await?;
+        abandon_run(&pool, failed.run_id, "no plan").await?;
+        assert_eq!(graded_results_on(&pool, build).await?, None, "errors don't");
+        let ok = submit(&pool, "s2", build).await?;
+        graded(&pool, ok.run_id, 4.0).await?;
+        assert_eq!(
+            graded_results_on(&pool, build).await?.as_deref(),
+            Some("{}")
+        );
         Ok(())
     }
 

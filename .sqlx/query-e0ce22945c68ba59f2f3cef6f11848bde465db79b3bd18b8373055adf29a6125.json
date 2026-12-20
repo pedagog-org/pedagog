@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.user_id, a.submission_id, b.email AS \"email?\"\n             FROM submission_activations a LEFT JOIN users b ON b.id = a.activated_by\n            WHERE a.assignment_id = $1 AND ($2::int8 IS NULL OR a.user_id = $2)\n              AND NOT EXISTS (SELECT 1 FROM submissions s\n                               WHERE s.assignment_id = a.assignment_id AND s.user_id = a.user_id\n                                 AND s.created_at > a.activated_at)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "submission_activations",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "submission_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "submission_activations",
+            "name": "submission_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "email?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "email"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "e0ce22945c68ba59f2f3cef6f11848bde465db79b3bd18b8373055adf29a6125"
+}
