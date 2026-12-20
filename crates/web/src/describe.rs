@@ -42,10 +42,6 @@ pub fn points(n: f64) -> String {
     }
 }
 
-pub fn score(s: Shown) -> String {
-    format!("{}/{}", points(s.score), points(s.total))
-}
-
 /// The window, short: `Open`, `Open, late`, `Opens Mon, Oct 26`, `Closed`.
 pub fn window_badge(window: Window, m: &Moments) -> Badge {
     match window {
@@ -124,18 +120,18 @@ fn run_badge(m: &Mine) -> Badge {
     match (m.status, m.shown) {
         (RunState::Queued | RunState::Grading, _) => badge("b-info", "●", "Grading"),
         (RunState::Error, _) => badge("b-fail", "✕", "Couldn’t be graded"),
-        (RunState::Graded, Some(s)) => graded(s, format!("{} on the tests shown", score(s))),
+        (RunState::Graded, Some(s)) => graded(s, s.said()),
         (RunState::Graded, None) => badge("", "", "Graded"),
     }
 }
 
-/// A run's state, for history rows (`9/10 shown`).
+/// A run's state, for history rows (`9 / 10`, or `8 / 8 now · 10 points total`).
 pub fn history_badge(status: Option<RunState>, shown: Option<Shown>) -> Badge {
     match (status, shown) {
         (None | Some(RunState::Queued), _) => badge("b-info", "●", "Queued"),
         (Some(RunState::Grading), _) => badge("b-info", "●", "Grading"),
         (Some(RunState::Error), _) => badge("b-fail", "✕", "Couldn’t be graded"),
-        (Some(RunState::Graded), Some(s)) => graded(s, format!("{} shown", score(s))),
+        (Some(RunState::Graded), Some(s)) => graded(s, s.said()),
         (Some(RunState::Graded), None) => badge("", "", "Graded"),
     }
 }
@@ -260,10 +256,27 @@ mod tests {
                 Some(Shown {
                     score: 9.0,
                     total: 10.0,
+                    points_total: None,
                 }),
             ),
         );
-        assert_eq!(mine_badge(&graded).text, "9/10 on the tests shown");
+        assert_eq!(mine_badge(&graded).text, "9 / 10", "nothing hidden");
+        let some_hidden = assignment(
+            Window::Open,
+            mine(
+                RunState::Graded,
+                Some(Shown {
+                    score: 8.0,
+                    total: 8.0,
+                    points_total: Some(10.0),
+                }),
+            ),
+        );
+        assert_eq!(
+            mine_badge(&some_hidden).text,
+            "8 / 8 now · 10 points total",
+            "while some points are hidden"
+        );
         assert_eq!(
             mine_badge(&assignment(Window::Open, mine(RunState::Queued, None))).text,
             "Grading"
@@ -277,11 +290,12 @@ mod tests {
             Some(Shown {
                 score: 7.5,
                 total: 10.0,
+                points_total: Some(12.0),
             }),
         );
         assert_eq!(
             (partial.text.as_str(), partial.class),
-            ("7.5/10 shown", ""),
+            ("7.5 / 10 now · 12 points total", ""),
             "neutral below full marks"
         );
         let full = history_badge(
@@ -289,6 +303,7 @@ mod tests {
             Some(Shown {
                 score: 3.0,
                 total: 3.0,
+                points_total: None,
             }),
         );
         assert_eq!((full.class, full.glyph), ("b-pass", "✓"));
@@ -297,6 +312,7 @@ mod tests {
             Some(Shown {
                 score: 0.0,
                 total: 0.0,
+                points_total: None,
             }),
         );
         assert_eq!(none.class, "", "nothing shown yet isn't full marks");

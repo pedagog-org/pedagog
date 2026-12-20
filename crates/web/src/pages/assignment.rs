@@ -1009,6 +1009,7 @@ mod browser {
             total: 6.0,
             hidden_until: vec!["the deadline".into(), "release".into()],
             hidden_never: true,
+            points_total: None,
             hidden: vec![
                 hidden(Until::Deadline, 1, 0, 2.0, 0.0),
                 HiddenGroup {
@@ -1049,6 +1050,56 @@ mod browser {
         assert_eq!(all(&page, "details.test").len(), 2);
         assert_eq!(all(&page, "details.test[open]").len(), 1, "the failing one");
         assert_eq!(all(&page, ".badge.b-accent").len(), 1, "it counts");
+        assert_eq!(
+            text(&page, ".score .of"),
+            "/ 6",
+            "nothing worth points hidden"
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn the_score_says_the_real_total_while_points_are_hidden() {
+        let before = outcome(mine(
+            RunState::Graded,
+            Some(StudentView {
+                points_total: Some(17.0),
+                ..graded()
+            }),
+        ));
+        assert_eq!(text(&before, ".score .big"), "5");
+        assert_eq!(text(&before, ".score .of"), "/ 6 now · 17 points total");
+
+        // Released, nothing hidden: just the score.
+        let after = outcome(mine(
+            RunState::Graded,
+            Some(StudentView {
+                score: 14.0,
+                total: 17.0,
+                points_total: None,
+                hidden: vec![],
+                hidden_until: vec![],
+                hidden_never: false,
+                ..graded()
+            }),
+        ));
+        assert_eq!(text(&after, ".score .of"), "/ 17");
+
+        let row = |points_total| SubmissionRow {
+            shown: Some(pedagog_core::api::Shown {
+                score: 5.0,
+                total: 6.0,
+                points_total,
+            }),
+            ..super::tests::row(1, true)
+        };
+        let list = history(vec![row(Some(17.0))]);
+        assert!(
+            list.inner_html().contains("5 / 6 now · 17 points total"),
+            "the list row too"
+        );
+        let released = history(vec![row(None)]);
+        assert!(released.inner_html().contains("5 / 6"));
+        assert!(!released.inner_html().contains("now ·"));
     }
 
     #[wasm_bindgen_test]

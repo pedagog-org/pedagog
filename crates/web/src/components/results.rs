@@ -195,7 +195,10 @@ pub fn Results(view: StudentView, deadline: Option<String>) -> impl IntoView {
     let label = format!("{} of {} points", points(view.score), points(view.total));
     view! {
         <div class="card card-pad stack g-3">
-            <div class="score"><span class="big">{points(view.score)}</span><span class="of">{format!("/ {} on the tests shown", points(view.total))}</span></div>
+            <div class="score"><span class="big">{points(view.score)}</span><span class="of">{match view.points_total {
+                Some(all) => format!("/ {} now · {} point{} total", points(view.total), points(all), if (all - 1.0).abs() < f64::EPSILON { "" } else { "s" }),
+                None => format!("/ {}", points(view.total)),
+            }}</span></div>
             <div class="meter" role="img" aria-label=label><span style=format!("width: {pct:.0}%")></span></div>
             <span class="small muted">{format!("{passed} of {tests} tests shown passed")}</span>
         </div>
