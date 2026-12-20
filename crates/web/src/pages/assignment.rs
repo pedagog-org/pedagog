@@ -7,7 +7,8 @@ use leptos::prelude::*;
 use leptos_router::components::A;
 use leptos_router::hooks::{use_params_map, use_query_map};
 use pedagog_core::api::{
-    MyResults, RunState, StudentAssignmentPage, SubmissionRow, SubmitReply, SubmitRules, Window,
+    Attempts, MyResults, RunState, StudentAssignmentPage, SubmissionRow, SubmitReply, SubmitRules,
+    Window,
 };
 
 use crate::api::Problem;
@@ -308,6 +309,22 @@ fn grading_note(at: &str, counts: bool, counts_hidden: bool) -> String {
     format!("Your results appear here when grading finishes; no need to reload. {which}")
 }
 
+/// "2 of 3 attempts left", while some are (nothing when unlimited).
+fn attempts_left(attempts: Option<Attempts>) -> Option<String> {
+    attempts.filter(|a| a.left() > 0).map(Attempts::said)
+}
+
+/// Why the submit control is off when the window is open but every attempt
+/// is used ("You've used all 3 of your attempts.").
+fn used_up(attempts: Option<Attempts>, window: Window) -> Option<String> {
+    if !matches!(window, Window::Open | Window::OpenLate) {
+        return None;
+    }
+    attempts
+        .and_then(Attempts::used_up)
+        .map(|why| format!("{}.", capitalized(&why)))
+}
+
 /// Which submission counts, beside the submission rules.
 fn which_counts(highest: bool) -> &'static str {
     if highest {
@@ -523,6 +540,9 @@ fn Submit(
         }
     };
     let rules_line = format!("{} {}", rules_sentence(&rules), which_counts(page.highest));
+    let attempts = page.assignment.attempts;
+    let used_up = used_up(attempts, window);
+    let left = attempts_left(attempts);
     let on_files = Callback::new(add);
     view! {
         <aside class="card submit-col" style="flex: 1 1 340px; max-width: 100%" aria-labelledby="sub-h">
@@ -530,6 +550,15 @@ fn Submit(
             <div class="card-pad stack g-4">
                 {move || if let Some(r) = receipt.get() {
                     view! { <Receipt reply=r again=move || { receipt.set(None); expanded.set(true); }/> }.into_any()
+                } else if let Some(why) = used_up.clone() {
+                    view! {
+                        <div class="stack g-3">
+                            <p class="strong attempts-left">"No attempts left"</p>
+                            <p class="small muted">{why}</p>
+                            <button class="btn btn-block" type="button" disabled=true>"Choose files to submit"</button>
+                        </div>
+                    }
+                    .into_any()
                 } else if !accepting {
                     let why = if window == Window::Upcoming || window == Window::NoDates || window == Window::Closed {
                         format!("Submissions aren’t open: {closed_why}.")
@@ -540,6 +569,7 @@ fn Submit(
                 } else if compact() {
                     view! {
                         <div class="stack g-3">
+                            {left.clone().map(|l| view! { <p class="small strong attempts-left">{l}</p> })}
                             <p class="small muted">{rules_line.clone()}</p>
                             <button class="btn btn-block" type="button" on:click=move |_| expanded.set(true)>
                                 <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>
@@ -553,6 +583,7 @@ fn Submit(
                         <div class="stack g-3">
                             <Dropzone title="Drop your files or folder here" hint="or one .zip / .tar.gz archive"
                                 takes=Takes::FilesOrFolder on_files=on_files/>
+                            {left.clone().map(|l| view! { <p class="small strong attempts-left">{l}</p> })}
                             <p class="small muted">{rules_line.clone()}</p>
                         </div>
                     }
@@ -709,7 +740,9 @@ fn Receipt(reply: SubmitReply, again: impl Fn() + 'static) -> impl IntoView {
             })}
             {(r.junk > 0).then(|| view! { <p class="small muted">{format!("Dropped {} file{} of clutter (.DS_Store, __MACOSX/ and the like).", r.junk, if r.junk == 1 { "" } else { "s" })}</p> })}
             <p class="small muted">{notes.join(" · ")}</p>
-            <button class="btn btn-block" type="button" on:click=move |_| again()>"Submit again"</button>
+            {reply.attempts.map(|a| view! { <p class="small strong attempts-left">{a.said()}</p> })}
+            <button class="btn btn-block" type="button" disabled=reply.attempts.is_some_and(|a| a.left() == 0)
+                on:click=move |_| again()>"Submit again"</button>
         </div>
     }
 }
@@ -717,6 +750,21 @@ fn Receipt(reply: SubmitReply, again: impl Fn() + 'static) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attempts_left_and_used_up_by_state() {
+        let a = |used| Some(Attempts { used, limit: 3 });
+        assert_eq!(attempts_left(None), None, "unlimited: nothing");
+        assert_eq!(attempts_left(a(1)).as_deref(), Some("2 of 3 attempts left"));
+        assert_eq!(attempts_left(a(3)), None);
+        assert_eq!(used_up(a(2), Window::Open), None);
+        assert_eq!(
+            used_up(a(3), Window::OpenLate).as_deref(),
+            Some("You've used all 3 of your attempts.")
+        );
+        assert_eq!(used_up(a(3), Window::Closed), None, "the window says why");
+        assert_eq!(used_up(None, Window::Open), None);
+    }
 
     #[test]
     fn which_counts_is_said_by_the_rule_unless_it_is_hidden() {
@@ -1043,6 +1091,7 @@ mod browser {
     fn the_receipt_lists_what_was_kept_and_ignored() {
         let page = mount(|| {
             let reply = SubmitReply {
+                attempts: None,
                 submitted: Submitted {
                     submission_id: 7,
                     run_id: 9,
@@ -1072,5 +1121,49 @@ mod browser {
         assert_eq!(all(&page, ".filelist li").len(), 3);
         assert_eq!(all(&page, ".filelist li.is-ignored").len(), 1);
         assert!(page.inner_html().contains("wrapping folder hw3/ removed"));
+    }
+
+    fn open_page(attempts: Option<Attempts>) -> StudentAssignmentPage {
+        StudentAssignmentPage {
+            assignment: pedagog_core::api::StudentAssignment {
+                slug: "ll".into(),
+                name: "Linked List".into(),
+                dates: pedagog_core::api::DatesView::default(),
+                window: Window::Open,
+                status: "open".into(),
+                accepting: attempts.is_none_or(|a| a.left() > 0),
+                mine: None,
+                attempts,
+            },
+            rules: Some(SubmitRules::default()),
+            highest: false,
+        }
+    }
+
+    fn submit_card(attempts: Option<Attempts>) -> web_sys::HtmlElement {
+        mount(move || {
+            view! {
+                <Submit page=open_page(attempts) receipt=RwSignal::new(None)
+                    base=Signal::derive(|| "/courses/c/assignments/ll".to_owned()) refresh=|| {}/>
+            }
+        })
+    }
+
+    #[wasm_bindgen_test]
+    fn attempts_left_show_beside_the_submit_control_when_limited() {
+        let unlimited = submit_card(None);
+        assert!(all(&unlimited, ".attempts-left").is_empty());
+
+        let some = submit_card(Some(Attempts { used: 1, limit: 3 }));
+        assert_eq!(text(&some, ".attempts-left"), "2 of 3 attempts left");
+
+        let none = submit_card(Some(Attempts { used: 3, limit: 3 }));
+        assert_eq!(text(&none, ".attempts-left"), "No attempts left");
+        assert!(
+            none.inner_html()
+                .contains("You've used all 3 of your attempts.")
+        );
+        let button = &all(&none, "button.btn-block")[0];
+        assert!(button.has_attribute("disabled"));
     }
 }
