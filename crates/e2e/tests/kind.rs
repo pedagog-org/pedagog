@@ -353,23 +353,26 @@ fn build_resumes_after_restart(e: &Env) -> Result<String> {
         "deploy/pedagog-jobs",
         "--timeout=180s",
     ]))?;
-    // The rollout ends when the new pod is ready (it listens); the checks after
-    // this one reach it through its Service, so wait for that to route to it.
-    let routed = || {
-        ok(&mut kubectl(&[
-            "-n",
-            "pedagog-builds",
-            "get",
-            "endpointslices",
-            "-l",
-            "kubernetes.io/service-name=pedagog-jobs",
-            "-o",
-            "jsonpath={.items[*].endpoints[?(@.conditions.ready==true)].addresses[*]}",
-        ]))
-        .is_ok_and(|ips| !ips.trim().is_empty())
+    // The rollout ends when the new pod is ready, but the node routes jobs'
+    // Service to it a moment later, and until then the api's calls are refused.
+    // The checks after this one need the api to reach jobs, so wait for that.
+    let session = std::fs::read_to_string(e.prof.dir().join("pedagog/session.json"))
+        .map_err(|x| x.to_string())?;
+    let token: serde_json::Value = serde_json::from_str(&session).map_err(|x| x.to_string())?;
+    let log = format!(
+        "http://localhost:{}/api/courses/{}/assignments/{EXAMPLE_ID}/builds/{second}/log?phase=build&tail=1",
+        pedagog_e2e::API_PORT,
+        e.course
+    );
+    let reached = || {
+        reqwest::blocking::Client::new()
+            .get(&log)
+            .bearer_auth(token["token"].as_str().unwrap_or_default())
+            .send()
+            .is_ok_and(|r| r.status() != reqwest::StatusCode::BAD_GATEWAY)
     };
-    require(wait_for(Duration::from_secs(60), routed), || {
-        "jobs' Service has no ready endpoint after the restart".into()
+    require(wait_for(Duration::from_secs(60), reached), || {
+        "the api can't reach jobs after the restart".into()
     })?;
     let finished = || {
         sql(&format!("SELECT validation_status FROM assignment_builds WHERE id = {second} AND finished_at IS NOT NULL"))
