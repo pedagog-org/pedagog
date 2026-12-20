@@ -7,7 +7,10 @@ use std::time::{Duration, Instant};
 
 use pedagog_e2e::{API_PORT, Forward, MAILPIT_PORT, Persona, Result, answers, kubectl, ok, root};
 
-use crate::{Task, build_hammer, kind, kind_deploy, load, restart, run, shown, wait_os_builds};
+use crate::{
+    Task, build_hammer, build_image, keep_build_cache, kind, kind_deploy, load_image, restart, run,
+    shown, wait_os_builds,
+};
 
 const COURSE: &str = "review";
 const REVIEWER: &str = "reviewer@kind.local";
@@ -290,33 +293,97 @@ fn submodule(dir: &Path) -> Result<()> {
     .map(drop)
 }
 
+/// An image a review can build: its Containerfile, target and tag.
+struct Image {
+    containerfile: &'static str,
+    target: Option<&'static str>,
+    tag: &'static str,
+    archive: &'static str,
+}
+
+const API: Image = Image {
+    containerfile: "crates/api/Containerfile",
+    target: None,
+    tag: "localhost/pedagog/api:dev",
+    archive: "api-image.tar",
+};
+const JOBS: Image = Image {
+    containerfile: "crates/jobs/Containerfile",
+    target: None,
+    tag: "localhost/pedagog/jobs:dev",
+    archive: "jobs-image.tar",
+};
+const JOBS_INIT: Image = Image {
+    containerfile: "crates/jobs/Containerfile",
+    target: Some("init"),
+    tag: "localhost/pedagog/jobs-init:dev",
+    archive: "jobs-init-image.tar",
+};
+
+/// Build the api and jobs images side by side (jobs-init after jobs: it
+/// reuses jobs' build stage), then load them into the node.
 fn images(dir: &Path, api: bool, jobs: bool) -> Result<()> {
+    if !api && !jobs {
+        return Ok(());
+    }
+    keep_build_cache();
+    let logs = root().join("target/review/logs");
+    std::fs::create_dir_all(&logs).map_err(|e| e.to_string())?;
+    println!(
+        "building{}{} (logs in {})",
+        if api { " api" } else { "" },
+        if jobs { " jobs" } else { "" },
+        logs.strip_prefix(root()).unwrap_or(&logs).display()
+    );
+    let built = std::thread::scope(|s| {
+        let api = api.then(|| s.spawn(|| build_logged(dir, &API, &logs.join("api.log"))));
+        let jobs = jobs.then(|| {
+            s.spawn(|| {
+                build_logged(dir, &JOBS, &logs.join("jobs.log"))?;
+                build_logged(dir, &JOBS_INIT, &logs.join("jobs-init.log"))
+            })
+        });
+        [api, jobs]
+            .into_iter()
+            .flatten()
+            .map(|t| t.join().unwrap_or_else(|_| Err("a build panicked".into())))
+            .collect::<Result<Vec<()>>>()
+    });
+    built?;
+    let mut load = Vec::new();
     if jobs {
-        load(
-            dir,
-            "crates/jobs/Containerfile",
-            None,
-            "localhost/pedagog/jobs:dev",
-            "jobs-image.tar",
-        )?;
-        load(
-            dir,
-            "crates/jobs/Containerfile",
-            Some("init"),
-            "localhost/pedagog/jobs-init:dev",
-            "jobs-init-image.tar",
-        )?;
+        load.extend([&JOBS, &JOBS_INIT]);
     }
     if api {
-        load(
-            dir,
-            "crates/api/Containerfile",
-            None,
-            "localhost/pedagog/api:dev",
-            "api-image.tar",
-        )?;
+        load.push(&API);
+    }
+    for image in load {
+        load_image(image.tag, image.archive)?;
     }
     Ok(())
+}
+
+/// Build `image` with its output in `log`; on failure, the log's end.
+fn build_logged(dir: &Path, image: &Image, log: &Path) -> Result<()> {
+    let file = std::fs::File::create(log).map_err(|e| e.to_string())?;
+    let err = file.try_clone().map_err(|e| e.to_string())?;
+    let status = build_image(dir, image.containerfile, image.target, image.tag)
+        .stdout(file)
+        .stderr(err)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if status.success() {
+        return Ok(());
+    }
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let tail: Vec<&str> = text.lines().rev().take(30).collect();
+    let tail: Vec<&str> = tail.into_iter().rev().collect();
+    Err(format!(
+        "building {} failed ({status}); the end of {}:\n{}",
+        image.tag,
+        log.display(),
+        tail.join("\n")
+    ))
 }
 
 /// Start the app database over if the pull request adds a migration, or if it
