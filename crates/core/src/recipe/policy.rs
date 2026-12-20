@@ -13,6 +13,7 @@ use super::limits::{
     Counting, Length, Limit, NewAttempt, Resources, TimeLimitEdit, ViewFiles, Warnings,
 };
 use super::platform::PlatformKind;
+use super::runtime::ParamEdits;
 use crate::results::Visibility;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -206,6 +207,9 @@ pub struct WorkspaceEdits {
     pub warnings: Option<Warnings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_files: Option<ViewFiles>,
+    /// The workspace platform's runtime params, by name.
+    #[serde(default, skip_serializing_if = "ParamEdits::is_empty")]
+    pub params: ParamEdits,
 }
 
 impl WorkspaceEdits {
@@ -1033,6 +1037,25 @@ mod tests {
         assert!(
             serde_json::from_str::<PolicyEdits>(r#"{"due":"none"}"#).is_err(),
             "dates sit in their group"
+        );
+    }
+
+    #[test]
+    fn runtime_param_edits_sit_in_the_workspace_group() {
+        use crate::recipe::runtime::RuntimeValue;
+        let mut e = PolicyEdits::default();
+        e.workspace
+            .params
+            .insert("file_uploads".into(), RuntimeValue::Bool(true));
+        let json = serde_json::to_string(&e).unwrap();
+        assert_eq!(
+            json,
+            r#"{"dates":{},"workspace":{"params":{"file_uploads":true}}}"#
+        );
+        assert_eq!(serde_json::from_str::<PolicyEdits>(&json).unwrap(), e);
+        assert!(
+            e.has_workspace(),
+            "refused on an assignment without a session"
         );
     }
 

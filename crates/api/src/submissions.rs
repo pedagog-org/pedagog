@@ -545,6 +545,7 @@ mod tests {
                 image_ref: "r",
                 settings: &settings,
                 policy,
+                runtime_params: "[]",
                 uploaded_by: None,
                 rebuild_of: None,
             },

@@ -272,6 +272,15 @@ impl ImageSpec {
         }
         self
     }
+
+    /// The runtime params a session's start-up script reads (none for a
+    /// base image).
+    pub fn runtime_params(&self) -> &[crate::recipe::runtime::RuntimeParam] {
+        match self {
+            ImageSpec::Full { runtime, .. } => &runtime.params,
+            ImageSpec::Base { .. } => &[],
+        }
+    }
 }
 
 impl RenderOptions {

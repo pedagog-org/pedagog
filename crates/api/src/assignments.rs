@@ -601,6 +601,7 @@ mod tests {
                 image_ref: "reg/pedagog/assignments/cop3502-f26/linked-list:h",
                 settings: &settings,
                 policy: "{}",
+                runtime_params: "[]",
                 uploaded_by: None,
                 rebuild_of: None,
             },
@@ -703,6 +704,7 @@ mod tests {
             image_ref: image,
             settings: &settings,
             policy: "{}",
+            runtime_params: "[]",
             uploaded_by: Some(prof.id),
             rebuild_of: None,
         };

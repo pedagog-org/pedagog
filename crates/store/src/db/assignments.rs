@@ -32,7 +32,8 @@ macro_rules! select_builds {
                       validation_status, results::text AS "results?", validation_problems,
                       error, finished_at IS NOT NULL AS "finished!", platform, isolation,
                       egress::text AS "egress?", submission::text AS "submission?",
-                      policy::text AS "policy?", uploaded_by,
+                      policy::text AS "policy?", runtime_params::text AS "runtime_params?",
+                      uploaded_by,
                       (SELECT u.email FROM users u WHERE u.id = uploaded_by) AS uploaded_by_email,
                       rebuild_of,
                       to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "started_at!",
@@ -272,6 +273,9 @@ pub struct NewBuild<'a> {
     pub settings: &'a BuildSettings,
     /// The file's `assignment:` policy as JSON text.
     pub policy: &'a str,
+    /// The platform's runtime params (declarations and the file's values) as
+    /// a JSON array.
+    pub runtime_params: &'a str,
     /// Who started it (an upload, or making an old build current).
     pub uploaded_by: Option<i64>,
     /// The build whose upload this builds again (its image was cleaned up).
@@ -279,7 +283,7 @@ pub struct NewBuild<'a> {
 }
 
 /// Open a build attempt (`build_status = running`, validation pending), with
-/// the settings its test runs need and the file's policy.
+/// the settings its test runs need, the file's policy and its runtime params.
 ///
 /// Fails with a unique violation if the assignment already has an attempt in
 /// flight; supersede it first.
@@ -287,9 +291,10 @@ pub async fn start_build<'e>(db: impl sqlx::PgExecutor<'e>, b: &NewBuild<'_>) ->
     let row = sqlx::query!(
         "INSERT INTO assignment_builds
            (assignment_id, upload_id, image_hash, image_ref, build_status,
-            platform, isolation, egress, submission, policy, uploaded_by, rebuild_of)
+            platform, isolation, egress, submission, policy, runtime_params, uploaded_by,
+            rebuild_of)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text::jsonb, $9::text::jsonb, $10::text::jsonb,
-                 $11, $12)
+                 $11::text::jsonb, $12, $13)
          RETURNING id",
         b.assignment_id,
         b.upload_id,
@@ -301,6 +306,7 @@ pub async fn start_build<'e>(db: impl sqlx::PgExecutor<'e>, b: &NewBuild<'_>) ->
         b.settings.egress,
         b.settings.submission,
         b.policy,
+        b.runtime_params,
         b.uploaded_by,
         b.rebuild_of
     )
@@ -966,6 +972,7 @@ struct BuildRow {
     egress: Option<String>,
     submission: Option<String>,
     policy: Option<String>,
+    runtime_params: Option<String>,
     uploaded_by: Option<i64>,
     uploaded_by_email: Option<String>,
     rebuild_of: Option<i64>,
@@ -1010,6 +1017,7 @@ impl TryFrom<BuildRow> for AssignmentBuild {
                 _ => None,
             },
             policy: row.policy,
+            runtime_params: row.runtime_params,
             uploaded_by: row.uploaded_by,
             uploaded_by_email: row.uploaded_by_email,
             rebuild_of: row.rebuild_of,
