@@ -529,6 +529,45 @@ The daemon binary is copied into the image from the compiled Rust artifact at bu
 
 Built images are stored in the cluster's internal registry, tagged by their image hash; each submission records the build it was graded against. The nightly registry cleanup (see Disk) keeps what's in use and removes the rest. Sessions, when they arrive, will count as in use too. The instructor layer is rebuilt if the assignment is updated (subject to the update rules above).
 
+### Package Registries: the Contract
+
+Packages (VS Code extensions, later Python libraries) come from **registries** (Open VSX,
+PyPI), each a small program Pedagog calls through a versioned Rust contract
+([plan](plans/2026-12-19-packages-and-registries.md)). Only the contract exists so far:
+`crates/registry` (`pedagog-registry`), small (serde only) because registry programs in
+`recipes` depend on it.
+
+- **One module per contract version** (`v1`, later `v2`). Each has the types, the
+  `Registry` trait, `serve` and `Client`. New optional fields and new target or signal
+  names don't change the number (unknown names are kept as `Other`); anything that
+  breaks an older peer does.
+- **Four operations:** `versions` (what exists: pre-release, licence, targets, what it
+  requires), `lock` (from what's wanted and the context, the exact files, dependencies
+  included), `verify` (does a downloaded file match its provenance) and `signals` (what
+  the registry says: deprecated, delisted, a replacement). Errors are `NotFound`,
+  `Incompatible`, `Unavailable { why, retry_after }` (seconds) and `Invalid`; a
+  signature that doesn't match is an answer (`Verified::Mismatch`), not an error.
+- **Targets** are Pedagog's (`linux-arm64`, `linux-x64`, `any`); the registry maps each
+  to its own variant and names it on the file. Toolchain and platform versions
+  (`python: 3.12`, `vscode: 1.127.0`) go in the context's `requires`, not the target.
+  `core`'s ingredient `Target` is to adopt this one.
+- **Provenance** is optional: a `kind`, the signing `key`, the `signature` when it's a
+  file apart (URL, sha256, size), and opaque `data` only the registry reads. Pedagog
+  stores it and passes it back to `verify`.
+- **A program** is `fn main() { pedagog_registry::v1::serve(MyRegistry::new()) }`: one
+  request on stdin, one answer on stdout (JSON, which nobody writes by hand), logs on
+  stderr. Both carry `contract: 1`; another number is an error naming both. It exits 0
+  whenever it answered, errors included, so a non-zero exit is a crash.
+- **`Client`** runs a program per call through a `Runner`: a process (`<program>
+  <operation>`, for tests and local use) or a container (`<engine> run --rm -i <image>
+  <operation>`, the engine from `PEDAGOG_ENGINE`, default podman). `verify` passes the
+  file's and the signature's paths; the container runner mounts their folders read-only
+  under `/pedagog/verify/<role>` and rewrites the paths. Crashes, unreadable answers and
+  another contract come back as `CallError`s, with the end of the program's log.
+- **Not yet:** fencing (only the registry's hosts, a time limit) and a client for an
+  instance's always-on registries through the api. That client will need its own way to
+  upload the files `verify` reads, since a Deployment can't mount the caller's folders.
+
 ---
 
 ## Container Lifecycle
@@ -799,6 +838,7 @@ crates/
   hammer/   # thin CLI over core: `plan` (inspect) + `vend` (ingredients); build-time only
   web/      # Leptos frontend
   k8s/      # the only crate touching kube/k8s-openapi; `build` (Kaniko) + `run` (later)
+  registry/ # the registry contract (`pedagog-registry`): types, `serve`, `Client`; serde only
 ```
 
 The `k8s` crate is the sole holder of `kube`/`k8s-openapi`: its `build` submodule owns Kaniko image builds (used by `jobs` for OS images, and `api` for instructor images later), and `run` (later) will own session/submission pods. Persistent build state lives in `store` (feature-gated sqlx), keeping `core` WASM-shareable.
