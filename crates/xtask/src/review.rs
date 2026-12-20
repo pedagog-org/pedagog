@@ -571,9 +571,15 @@ const JOBS_INIT: Image = Image {
     archive: "jobs-init-image.tar",
 };
 
-/// Build the api and jobs images side by side (jobs-init after jobs: it
-/// reuses jobs' build stage), then load them into the node.
+/// Build the api and jobs images, then load them into the node.
 fn images(dir: &Path, api: bool, jobs: bool) -> Result<()> {
+    build_images(dir, api, jobs)?;
+    load_images(api, jobs)
+}
+
+/// Build the api and jobs images side by side (jobs-init after jobs: it
+/// reuses jobs' build stage) as `<repo>:dev`.
+pub(crate) fn build_images(dir: &Path, api: bool, jobs: bool) -> Result<()> {
     if !api && !jobs {
         return Ok(());
     }
@@ -601,6 +607,11 @@ fn images(dir: &Path, api: bool, jobs: bool) -> Result<()> {
             .collect::<Result<Vec<()>>>()
     });
     built?;
+    Ok(())
+}
+
+/// Load the images [`build_images`] built into the node.
+pub(crate) fn load_images(api: bool, jobs: bool) -> Result<()> {
     let mut load = Vec::new();
     if jobs {
         load.extend([&JOBS, &JOBS_INIT]);

@@ -3,6 +3,7 @@
 //! script. `just` recipes call these.
 
 mod review;
+mod upgrade;
 
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
@@ -51,6 +52,10 @@ enum Task {
     },
     /// Apply the kind overlay, then let the node pull from the in-cluster registry.
     KindDeploy,
+    /// Upgrade kind to this checkout as production upgrades: build the images,
+    /// stop api and jobs, load the images, apply the overlay, start both (the
+    /// first to start migrates).
+    KindUpgrade,
     /// Make someone an admin on kind.
     KindAddAdmin { email: String },
     /// Port-forward the api, Mailpit and GlitchTip until interrupted.
@@ -297,6 +302,7 @@ fn run(task: Task) -> Result<()> {
             Ok(())
         }
         Task::KindDeploy => kind_deploy(&root()),
+        Task::KindUpgrade => upgrade::kind_upgrade(),
         Task::KindAddAdmin { email } => shown(&mut kubectl(&[
             "-n",
             "pedagog-system",
@@ -739,15 +745,10 @@ fn keep_build_cache() {
 /// Restart a deployment onto the image just loaded and wait for it, if it's
 /// deployed yet (before `kind-deploy` there's nothing to restart).
 fn restart(namespace: &str, deployment: &str) -> Result<()> {
-    let target = format!("deploy/{deployment}");
-    let exists = kubectl(&["-n", namespace, "get", &target])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    if !exists {
+    if !deployed(namespace, deployment) {
         return Ok(());
     }
+    let target = format!("deploy/{deployment}");
     shown(&mut kubectl(&[
         "-n", namespace, "rollout", "restart", &target,
     ]))?;
@@ -759,6 +760,15 @@ fn restart(namespace: &str, deployment: &str) -> Result<()> {
         &target,
         "--timeout=300s",
     ]))
+}
+
+/// Whether the deployment exists on kind.
+fn deployed(namespace: &str, deployment: &str) -> bool {
+    kubectl(&["-n", namespace, "get", "deploy", deployment])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 /// The image save that `kind load image-archive` reads. podman needs
