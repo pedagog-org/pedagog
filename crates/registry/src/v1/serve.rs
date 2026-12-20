@@ -1,0 +1,234 @@
+use std::io::{Read, Write};
+
+use super::wire::{self, Head, Operation, Outcome, Request, Response};
+use super::{CONTRACT, Error, Registry};
+
+/// Answers one request: reads it from stdin, writes the answer to stdout and
+/// logs to stderr. Exits 0 whenever an answer was written, errors included;
+/// a panic in the registry exits non-zero.
+pub fn serve(registry: impl Registry) -> ! {
+    let operation = std::env::args().nth(1);
+    let mut input = String::new();
+    let answer = match std::io::stdin().read_to_string(&mut input) {
+        Ok(_) => respond(&registry, operation.as_deref(), &input),
+        Err(e) => written(Err(Error::Invalid {
+            why: format!("couldn't read the request: {e}"),
+        })),
+    };
+    let mut stdout = std::io::stdout().lock();
+    let sent = stdout
+        .write_all(answer.as_bytes())
+        .and_then(|()| stdout.write_all(b"\n"))
+        .and_then(|()| stdout.flush());
+    match sent {
+        Ok(()) => std::process::exit(0),
+        Err(e) => {
+            eprintln!("registry: couldn't write the answer: {e}");
+            std::process::exit(1)
+        }
+    }
+}
+
+/// The answer to one request; `argv` is the operation the program was run
+/// with, if any.
+pub(crate) fn respond<R: Registry + ?Sized>(
+    registry: &R,
+    argv: Option<&str>,
+    input: &str,
+) -> String {
+    let answer = answer(registry, argv, input);
+    if let Err(error) = &answer {
+        eprintln!("registry: {error}");
+    }
+    written(answer)
+}
+
+fn written(answer: Result<serde_json::Value, Error>) -> String {
+    let response = Response {
+        contract: CONTRACT,
+        outcome: match answer {
+            Ok(value) => Outcome::Ok(value),
+            Err(error) => Outcome::Error(error),
+        },
+    };
+    serde_json::to_string(&response).unwrap_or_else(|e| {
+        eprintln!("registry: couldn't write the answer: {e}");
+        format!(
+            r#"{{"contract":{CONTRACT},"error":{{"kind":"invalid","why":"the registry couldn't write its answer"}}}}"#
+        )
+    })
+}
+
+fn answer<R: Registry + ?Sized>(
+    registry: &R,
+    argv: Option<&str>,
+    input: &str,
+) -> Result<serde_json::Value, Error> {
+    let unreadable = |e: serde_json::Error| Error::Invalid {
+        why: format!("the request doesn't read: {e}"),
+    };
+    let head: Head = serde_json::from_str(input).map_err(unreadable)?;
+    match head.contract {
+        Some(CONTRACT) => {}
+        Some(other) => {
+            return Err(Error::Invalid {
+                why: format!(
+                    "the request is for contract {other}, but this registry program speaks contract {CONTRACT}"
+                ),
+            });
+        }
+        None => {
+            return Err(Error::Invalid {
+                why: "the request names no contract".into(),
+            });
+        }
+    }
+    let Request { operation, .. } = serde_json::from_str(input).map_err(unreadable)?;
+    if let Some(argv) = argv
+        && argv != operation.name()
+    {
+        return Err(Error::Invalid {
+            why: format!(
+                "the program was run for `{argv}` but the request is for `{}`",
+                operation.name()
+            ),
+        });
+    }
+    eprintln!("registry: {}", operation.name());
+    let value = match operation {
+        Operation::Versions { id } => serde_json::to_value(wire::Versions {
+            versions: registry.versions(&id)?,
+        }),
+        Operation::Lock { wanted, context } => serde_json::to_value(wire::Lock {
+            locked: registry.lock(&wanted, &context)?,
+        }),
+        Operation::Verify {
+            file,
+            path,
+            signature,
+        } => serde_json::to_value(registry.verify(&file, &path, signature.as_deref())?),
+        Operation::Signals { ids } => serde_json::to_value(wire::Signals {
+            signals: registry.signals(&ids)?,
+        }),
+    };
+    value.map_err(|e| Error::Invalid {
+        why: format!("couldn't write the answer: {e}"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::v1::{Context, File, Locked, Signal, Verified, Version, Wanted};
+
+    /// Answers `versions` and refuses everything else as unavailable.
+    struct OneTrick;
+
+    impl Registry for OneTrick {
+        fn versions(&self, id: &str) -> Result<Vec<Version>, Error> {
+            if id != "a" {
+                return Err(Error::NotFound { what: id.into() });
+            }
+            Ok(vec![Version {
+                version: "1.0.0".into(),
+                prerelease: false,
+                licence: None,
+                targets: vec![],
+                requires: Default::default(),
+            }])
+        }
+
+        fn lock(&self, _: &[Wanted], _: &Context) -> Result<Vec<Locked>, Error> {
+            Err(Error::Unavailable {
+                why: "down".into(),
+                retry_after: Some(5),
+            })
+        }
+
+        fn verify(&self, _: &File, _: &Path, _: Option<&Path>) -> Result<Verified, Error> {
+            Err(Error::Unavailable {
+                why: "down".into(),
+                retry_after: None,
+            })
+        }
+
+        fn signals(&self, _: &[String]) -> Result<Vec<Signal>, Error> {
+            Err(Error::Unavailable {
+                why: "down".into(),
+                retry_after: None,
+            })
+        }
+    }
+
+    fn respond_json(argv: Option<&str>, input: &str) -> Value {
+        serde_json::from_str(&respond(&OneTrick, argv, input)).unwrap()
+    }
+
+    #[test]
+    fn answers_carry_the_contract() {
+        let answer = respond_json(
+            Some("versions"),
+            r#"{"contract":1,"operation":"versions","id":"a"}"#,
+        );
+        assert_eq!(answer["contract"], 1);
+        assert_eq!(answer["ok"]["versions"][0]["version"], "1.0.0");
+    }
+
+    #[test]
+    fn registry_errors_are_answers() {
+        assert_eq!(
+            respond_json(None, r#"{"contract":1,"operation":"versions","id":"b"}"#),
+            json!({ "contract": 1, "error": { "kind": "not-found", "what": "b" } })
+        );
+        assert_eq!(
+            respond_json(
+                None,
+                r#"{"contract":1,"operation":"lock","wanted":[],"context":{"targets":[]}}"#
+            )["error"],
+            json!({ "kind": "unavailable", "why": "down", "retry_after": 5 })
+        );
+    }
+
+    fn invalid_why(answer: Value) -> String {
+        assert_eq!(answer["error"]["kind"], "invalid", "{answer}");
+        answer["error"]["why"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn another_contract_is_named() {
+        let why = invalid_why(respond_json(
+            None,
+            r#"{"contract":2,"operation":"whatever","new":true}"#,
+        ));
+        assert_eq!(
+            why,
+            "the request is for contract 2, but this registry program speaks contract 1"
+        );
+        let why = invalid_why(respond_json(None, r#"{"operation":"versions","id":"a"}"#));
+        assert_eq!(why, "the request names no contract");
+    }
+
+    #[test]
+    fn the_operation_must_agree_with_the_arguments() {
+        let why = invalid_why(respond_json(
+            Some("lock"),
+            r#"{"contract":1,"operation":"versions","id":"a"}"#,
+        ));
+        assert_eq!(
+            why,
+            "the program was run for `lock` but the request is for `versions`"
+        );
+    }
+
+    #[test]
+    fn unreadable_requests_are_invalid() {
+        let why = invalid_why(respond_json(None, "not json"));
+        assert!(why.starts_with("the request doesn't read"), "{why}");
+        let why = invalid_why(respond_json(None, r#"{"contract":1,"operation":"fly"}"#));
+        assert!(why.contains("fly"), "{why}");
+    }
+}
