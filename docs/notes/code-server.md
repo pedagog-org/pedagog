@@ -190,6 +190,8 @@ only. Network policy makes bypassing those defaults pointless.
 
 ### Endpoints to block
 
+Wildcards follow assignment host rules: `*.x` is exactly one label under `x`, `**.x` any depth.
+
 | Hostname | What it serves |
 | --- | --- |
 | `open-vsx.org`, `*.open-vsx.org` | Extension marketplace |
@@ -197,7 +199,7 @@ only. Network policy makes bypassing those defaults pointless.
 | `*.gallery.vsassets.io`, `*.gallerycdn.vsassets.io` | Microsoft marketplace CDN |
 | `github.com`, `api.github.com` | Copilot authentication |
 | `copilot-proxy.githubusercontent.com` | Copilot suggestion API |
-| `*.githubcopilot.com` | Copilot API (all plan tiers) |
+| `**.githubcopilot.com` | Copilot API (all plan tiers: `api.individual.githubcopilot.com` is two labels deep) |
 | `copilot-telemetry.githubusercontent.com` | Copilot telemetry |
 | `collector.github.com` | GitHub analytics |
 | `update.code.visualstudio.com` | VS Code update checks |

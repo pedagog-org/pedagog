@@ -15,7 +15,7 @@ use crate::describe::{Badge as Words, points};
 use crate::session::use_session;
 use crate::shell::Shell;
 
-use super::describe::{build_badge, took, validation_badge};
+use super::describe::{build_badge, running_phase, took, validation_badge};
 use super::make_current::{Picked, dialog};
 
 /// Lines shown before "Show all".
@@ -80,6 +80,16 @@ pub fn Build() -> impl IntoView {
         Some(Ok(a)) => a.assignment.name,
         _ => slug.get(),
     };
+    let logs = Memo::new(move |_| match build.get() {
+        Some(Ok(b)) => Some(Logs {
+            id: b.build.id,
+            build_lines: b.build_log_lines,
+            validation_lines: b.validation_log_lines,
+            failed: b.build.build_status == "failed",
+            live: running_phase(&b.build),
+        }),
+        _ => None,
+    });
     view! {
         <Shell course=course>
             <nav class="crumbs" aria-label="Breadcrumb">
@@ -104,9 +114,27 @@ pub fn Build() -> impl IntoView {
                     view! { <Page b=b base=base() manages=super::manages(&session, &course.get()) in_flight=in_flight students=students current=current picking=picking/> }.into_any()
                 }
             }}
+            // Apart from the page, which every event refetches: a live log
+            // stays open (and in place) until its phase changes.
+            {move || logs.get().map(|k| view! {
+                <div class="stack g-5" style="margin-top: 24px">
+                    <Log base=base() id=k.id phase="build" lines=k.build_lines open=k.failed live=k.live == Some("build")/>
+                    <Log base=base() id=k.id phase="validation" lines=k.validation_lines open=false live=k.live == Some("validation")/>
+                </div>
+            })}
             {dialog(base, picking, refresh)}
         </Shell>
     }
+}
+
+/// What the log cards show.
+#[derive(Clone, Debug, PartialEq)]
+struct Logs {
+    id: i64,
+    build_lines: Option<i32>,
+    validation_lines: Option<i32>,
+    failed: bool,
+    live: Option<&'static str>,
 }
 
 #[component]
@@ -202,13 +230,10 @@ fn Page(
                     </section>
                 }
             })}
-            <Log base=base.clone() id=s.id phase="build" lines=b.build_log_lines open=s.build_status == "failed"/>
-            <Log base=base.clone() id=s.id phase="validation" lines=b.validation_log_lines open=false/>
         </div>
     }
 }
 
-/// A phase's log: its last lines, then all of it on request.
 /// The upload's warnings and validation's, in one alert, each under its source.
 #[component]
 fn Warnings(upload: Vec<String>, validation: Vec<String>) -> impl IntoView {
@@ -234,6 +259,8 @@ fn Warnings(upload: Vec<String>, validation: Vec<String>) -> impl IntoView {
     })
 }
 
+/// A phase's log: live while it runs; then its last lines, and all of it on
+/// request.
 #[component]
 fn Log(
     base: String,
@@ -241,12 +268,23 @@ fn Log(
     phase: &'static str,
     lines: Option<i32>,
     open: bool,
+    live: bool,
 ) -> impl IntoView {
     let heading = if phase == "build" {
         "Build log"
     } else {
         "Validation log"
     };
+    let path = format!("{base}/builds/{id}/log?phase={phase}");
+    if live {
+        return view! {
+            <details class="stack g-3" open=true>
+                <summary class="h2" style="cursor: pointer">{format!("{heading} · live")}</summary>
+                <super::live_log::LiveLog path=path/>
+            </details>
+        }
+        .into_any();
+    }
     let Some(lines) = lines else {
         return view! {
             <section class="stack g-2">
@@ -256,7 +294,6 @@ fn Log(
         }
         .into_any();
     };
-    let path = format!("{base}/builds/{id}/log?phase={phase}");
     let text = RwSignal::new(None::<Result<String, String>>);
     let all = RwSignal::new(false);
     let fetch = {

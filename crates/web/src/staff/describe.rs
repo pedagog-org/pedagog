@@ -184,9 +184,34 @@ pub fn staff_item(item: &StaffItem) -> (String, String) {
     }
 }
 
+/// The phase of `b` running now (`build` or `validation`), if any.
+pub fn running_phase(b: &BuildSummary) -> Option<&'static str> {
+    if b.build_status == "running" {
+        Some("build")
+    } else if b.validation_status == "running" {
+        Some("validation")
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_running_phase_is_the_one_followed() {
+        assert_eq!(
+            running_phase(&build("running", "pending", false)),
+            Some("build")
+        );
+        assert_eq!(
+            running_phase(&build("succeeded", "running", false)),
+            Some("validation")
+        );
+        assert_eq!(running_phase(&build("succeeded", "queued", false)), None);
+        assert_eq!(running_phase(&build("succeeded", "passed", true)), None);
+    }
 
     fn build(build: &str, validation: &str, finished: bool) -> BuildSummary {
         BuildSummary {

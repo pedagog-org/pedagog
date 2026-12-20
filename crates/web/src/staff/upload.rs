@@ -14,7 +14,7 @@ use crate::describe::size;
 use crate::shell::Shell;
 use crate::upload::Picked;
 
-use super::describe::build_steps;
+use super::describe::{build_steps, running_phase};
 use super::make_current::{RegradeChoice, Tell};
 
 const ASSIGNMENT_FILE: &str = "assignment.yml";
@@ -223,6 +223,15 @@ fn Started(course: String, up: Uploaded) -> impl IntoView {
             poll,
         );
     }
+    // The phase running, or the last one that ran (its log stays shown).
+    let phase = RwSignal::new(None::<&'static str>);
+    Effect::new(move || {
+        let now = build.with(|b| b.as_ref().and_then(|b| running_phase(&b.build)));
+        if now.is_some() && now != phase.get_untracked() {
+            phase.set(now);
+        }
+    });
+    let log_path = path.clone();
     let ui_build = path.clone();
     view! {
         <div class="stack g-5">
@@ -232,6 +241,12 @@ fn Started(course: String, up: Uploaded) -> impl IntoView {
                     <A href=ui_build attr:class="btn btn-sm">{format!("Open build {build_id}")}</A>
                 </div>
                 {move || build.get().map(|b| view! { <Progress steps=build_steps(&b.build, b.build_ms) label="Build progress"/> })}
+                {move || phase.get().map(|p| view! {
+                    <div class="stack g-2">
+                        <span class="strong small">{if p == "build" { "Build log" } else { "Validation log" }}</span>
+                        <super::live_log::LiveLog path=format!("{log_path}/log?phase={p}")/>
+                    </div>
+                })}
                 <p class="small muted">"The current build stays in use until this one passes; you can leave this page."</p>
             </section>
             {(!up.warnings.is_empty()).then(|| view! {

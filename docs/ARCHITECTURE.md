@@ -76,7 +76,7 @@ environment:
     - python:3.12/pypi:numpy@1.26.4              # <toolchain>/ when it belongs to one
     - { id: pypi:sympy, version: 1.13.3, toolchain: python:3.12 }
   editor:                  # workspace platform only
-    terminal: true         # default true; false sets student shell to /usr/sbin/nologin
+    terminal: true         # now a runtime param (environment.platform.params); see "Runtime params"
     extensions:
       install: [cpptools]        # pre-installed at image build time; always in allowlist
       allow: [vim]               # in allowlist only; student may install from marketplace
@@ -85,7 +85,9 @@ environment:
     allow:
       - host: mirror.internal
         ports: [80]
-      - host: "*.github.com"   # one leading "*." wildcard label allowed
+      - host: "*.github.com"   # exactly one label: api.github.com, not a.b.github.com
+        ports: [443]
+      - host: "**.pythonhosted.org"  # any depth: files.pythonhosted.org, a.b.pythonhosted.org
         ports: [443]
       - cidr: 10.0.0.0/8       # omitted ports = all ports
       - cidr: 2001:db8::1/128  # IPv6; IP addresses always go under cidr
@@ -200,7 +202,12 @@ Besides `dates`, the block has **limits** (`core::recipe::policy`, values parsed
 - At build time: it applies to the validation run (the reference solution against the tests); image build steps themselves keep network access for package installs.
 - Omitted, it denies all egress (`mode: deny` with no rules).
 - At runtime: the YAML value is the starting point, but the platform UI can override it independently. The current runtime policy is fetched from the platform and applied as a Kubernetes network policy just before handing off the container to the student. It can be updated without a rebuild.
-- Schema: `mode: allow | deny`. Under `deny`, each `allow` entry is exactly one of `host` (RFC 1123 hostname, optionally with a single leading `*.`) or `cidr` (IPv4/IPv6), plus optional `ports` (TCP; omitted = all ports). `hammer` validates the policy and shows it in `describe`.
+- Schema: `mode: allow | deny`. Under `deny`, each `allow` entry is exactly one of `host` or `cidr` (IPv4/IPv6), plus optional `ports` (TCP; omitted = all ports). `hammer` validates the policy and shows it in `describe`, saying what each wildcard host rule matches.
+- Host rules are RFC 1123 hostnames with an optional leading wildcard, matching what Cilium's `toFQDNs.matchPattern` means by the same patterns ([docs](https://docs.cilium.io/en/stable/security/policy/layer3/#dns-based)):
+  - `example.com`: exactly that name.
+  - `*.example.com`: exactly one label: `a.example.com`, not `a.b.example.com` or `example.com`.
+  - `**.example.com`: any depth: `a.example.com` and `a.b.example.com`, not `example.com`.
+  - A wildcard anywhere else (`*.*.example.com`, `api-*.example.com`, `***.example.com`) is refused; to allow a domain and its subdomains, list both.
 - Enforcement: `allow` and `cidr` entries map to Kubernetes NetworkPolicies (k3s and kind both enforce them). `host` entries need an egress proxy (a planned follow-up); until it exists they're accepted but **not enforced**, so those hosts stay unreachable, and `hammer upload` warns about them.
 
 ### Assignment Updates
@@ -210,7 +217,7 @@ Besides `dates`, the block has **limits** (`core::recipe::policy`, values parsed
 
 ### Result Visibility
 
-Each test's result has four parts, each with its own visibility: `visible`, `hidden`,
+Each test's result has five parts, each with its own visibility: `visible`, `hidden`,
 `after_end` (after the deadline, or on release) or `after_publish` (on release):
 
 | Part | What it is |
@@ -219,6 +226,7 @@ Each test's result has four parts, each with its own visibility: `visible`, `hid
 | `feedback` | the checks: each rubric item's steps (the instructor's reasons, and a failed check's assert message) |
 | `stdout` | what the test printed (the instructor's channel for e.g. intermediate values) |
 | `error` | what went wrong: failures, exceptions, and the values the framework compared |
+| `name` | the test's name (independent of `score`; results without it read as `visible`) |
 
 - **Set in the tests only** (`@visibility` in pedagog-pytest): `visible` by default, but
   `error` waits for the deadline (`after_end`), since it can show what a test expects. To
@@ -227,12 +235,40 @@ Each test's result has four parts, each with its own visibility: `visible`, `hid
   `hammer results show <assignment> <student>` says, for each test and part, whether that
   student sees it now and why.
 - **Release:** `hammer results release` shows `after_publish` (and `after_end` early).
-- **Students** see only tests whose score is shown, each part as its visibility allows;
-  one line says other tests are hidden until the deadline or release, with no points.
-  Totals count what's shown. The trace and the run's own output are staff only; a run
+- **Students** tell four kinds of test apart (`core::view::student_view`):
+  - a **visible test**: its score, name and the details its visibility allows;
+  - one with **hidden details** (score and name shown; feedback, output and error all
+    hidden now): labelled "details after the deadline", "details when results are
+    released", or "details hidden" when they come at different times or never;
+  - a **score-only test** (its name hidden too): listed by number, "Test 4 · score
+    only" ("Unnamed test" without one). A hidden name with details shown is a visible
+    test listed by number; a one-item test's item named after it is renamed too, and
+    validation warns (`Results::warnings`: on the build page and in `hammer upload`)
+    that the details can reveal the name;
+  - a **hidden test** (score not shown now) worth points: a locked line per timing,
+    each named one by name when its name shows ("handles empty list · 2 points ·
+    results when released"), the rest counted ("2 hidden tests and 1 hidden part · 6
+    points, plus up to 2 extra credit · results after the deadline"; "results not
+    shown" for `hidden`). Hidden parts and extra credit count the same way. A test or
+    part worth no points isn't mentioned at all while its score is hidden (nor does it
+    keep which submission counts unsaid).
+
+  Totals count what's shown; while some points are hidden, a score also says the real
+  total ("8 / 8 now · 10 points total"; `points_total`), and once nothing is it's just
+  "10 / 10" (the results page, the list rows, the course list and Home, `hammer results
+  show`, and the regrade and results-updated emails: "Score: 1 / 2 now -> 2 / 2 now · 10
+  points total", then "Score: 9 / 10 -> 10 / 10"). Their submissions list shows each score on what they can
+  see, with a note from the current build's results (`StudentAssignmentPage.scores_note`,
+  `core::view::ScoresNote`): "Scores include 2 tests with hidden details and 1
+  score-only test." whenever there are any, and, while something worth points is
+  hidden, "2 hidden tests (5 points) aren't included: results when released." per
+  timing. `hammer results show` says the same. On the web "the deadline" carries the
+  student's date as a tooltip (focusable); hammer prints it inline (`MyResults.deadline`).
+  The trace and the run's own output are staff only; a run
   that couldn't be graded is a plain sentence (its code didn't load, it timed out, it
   ran out of memory, it crashed, or a problem on our side).
-- **Staff** see everything, with cumulative score columns (visible, after deadline,
+- **Staff** see everything, each test labelled with whether the student sees each
+  part, its name included ("name hidden"), with cumulative score columns (visible, after deadline,
   after release, hidden) and a star on what each student sees now (`hammer results
   list`, `hammer results show <assignment> <student>`). The list has a row for every
   member asked for (active students by default, with or without a submission;
@@ -265,7 +301,11 @@ Each test's result has four parts, each with its own visibility: `visible`, `hid
   validation results, else any graded run's on that build (the same tests), else
   taken as hidden. Until then they're told only that their highest-scoring submission
   counts, not which: their latest stands for it on their
-  pages, unless staff activated one. Staff see which counts and why ("counts · highest
+  pages, unless staff activated one. Their submissions list marks the one the
+  rule would pick on the scores they see ("★ Best you can see", `best_you_can_see`
+  on the row; `core::counting::best_you_can_see`), with a note that hidden tests
+  count too, so the one that counts may be another; once which counts is named,
+  the mark goes and "Counts" is on the real one. Staff see which counts and why ("counts · highest
   score"). Activating one graded on an outdated build regrades it first
   (`--tell` says who hears); it counts at once, with no score until then. Undo
   (`POST …/activate/undo`) puts back what counted and drops that regrade if it hasn't
@@ -337,11 +377,13 @@ Assignments belong to a course: a numeric id keys them, and the `id` in `assignm
   - **Dates:** `hammer policy show|set|clear` edits `open`, `due` and `late_due` field by field; the merged dates must be in order. A deadline may be set to `none`, which takes away the file's (no due date means no late window). `late_due` may also be `always`: late work is accepted forever, and the assignment never ends, so `after_end` results wait for a release. Every member sees them (and whether the assignment is open, late or closed).
   - **Limits:** the same endpoints and commands edit `attempts`, `which_attempt_counts` and, on a workspace assignment, the workspace group's keys (not `resources`, which is the file's alone), by key as text (`hammer policy set --attempts 2 --time-limit 90m --pausable --warnings 15m,5m,1m …`, `clear --time-limit`). A course's time limit is a length or `none` (no limit, whatever the file says). Workspace keys on any other assignment are refused. `GET …/policy` lists each limit in effect with where it comes from (`course`, `file` or `default`) and the file's value; a workspace assignment's reply says so and carries the file's `resources`.
   - **Students' own policy** (`student_policies`, an extension or accommodation): edits over the course's, group by group (the same JSON) and field by field, with a note and who set them. Instructors and admins set them one at a time (`PUT …/policy/students/<email>`, `hammer policy set --for`) or from a CSV (`email,open,due,late_due,note`, plus any limit columns such as `attempts` or `time_limit`, with a dry run; `hammer policy import`); graders read them (`hammer policy students`). A student's effective dates (their own, else the course's, else the file's) drive their submit refusals, lateness, window, `after_end` visibility and notices; the staff results rows use each student's own and mark them (`own_policy`). Own dates are absolute: they stay when the course's change, and the list flags any now earlier than the course's. A student's own time limit is a length, `none`, or a multiplier (`1.5x`) of the course's limit, which follows the course's changes.
+  - **Runtime params:** a workspace build records its platform's runtime params (`assignment_builds.runtime_params`, migration 0026: each one's type, label, group, info, the recipe's default and the file's value). `GET …/policy` lists them in the recipe's order (`params`: the value in effect, from `course`, `file` or `default`, and the file's); `PUT …/policy` and `PUT …/policy/students/<email>` take `"params": {"file_uploads": true}`, each value checked against its param's kind (a value for a param the build doesn't have, or on an assignment without a session, is refused); `DELETE …/policy?fields=params.<name>` (or `params`) drops the course's. They're stored in the workspace group (`"workspace": {"params": {...}}`). A student's own value replaces the course's, like any other key; an edit that no longer fits its param (the recipe changed) is passed over. See [Runtime params](#runtime-params).
   - **The fit warning:** for a workspace assignment, staff get the students whose effective time limit is longer than their window (open to their close): in `GET …/policy` (all the course's students; students' own requests leave it out), on each own policy in the list, and in an import's reply. Saving isn't blocked; staff give them their own close.
   - **Release:** `hammer results release [--undo]` or the overview's Released card (`POST`/`DELETE …/release`) shows what's `after_publish` (and `after_end` early); taking it back warns that students may have seen them.
   - **Re-uploads** keep the course's date edits and say at once where they differ from the file's; `hammer upload --take-dates` drops the course's date edits when that build becomes current.
 - **Status:** `GET /courses/<course>/assignments/<slug>/builds/<build>` on the api (instructors and graders; `core::api::BuildPage`): its statuses, who started it and when, how long the build and validation took, a failure's reason in a line, validation's problems and warnings, the upload's warnings (`upload_warnings`), each phase's log length, and the reference solution's tests, each with what it declared and whether it went as expected. `…/builds?before=&limit=` pages through every build, newest first. `hammer upload --wait` follows a build and fails on a failed build or validation. `hammer assignments list|show` lists a course's assignments and their recent builds; students see only the list.
-- **Logs:** each phase's whole pod log, passed or failed, goes to Garage (`logs/builds/<id>/{build,validation}.log.gz`) with its line count on the build; the row keeps only a failure's reason. Staff read a log through the api (`…/builds/<id>/log?phase=build|validation[&tail=n]`, served by `jobs`' `/internal/builds/<id>/log/<phase>`). The nightly cleanup deletes logs 180 days after their build ended.
+- **Logs:** each phase's whole pod log, passed or failed, goes to Garage (`logs/builds/<id>/{build,validation}.log.gz`) with its line count on the build, before the phase is marked over (so a page that hears it end finds it); the row keeps only a failure's reason. Staff read a log through the api (`…/builds/<id>/log?phase=build|validation[&tail=n]`, served by `jobs`' `/internal/builds/<id>/log/<phase>`); while nothing is stored yet, that's the pod's log so far. The nightly cleanup deletes logs 180 days after their build ended.
+  - **Live:** `…/log?phase=…&follow` streams a running phase's log as server-sent events (`lines`, `{"lines": [...]}`, then `end`, `{"running": bool}`; `running: false` at once when the phase isn't running). Each viewer gets their own Kubernetes `follow=true` stream from the phase's first line, opened by `jobs` (retrying while the pod is created or initializing) and passed through by the api; nothing is kept in memory, so any `jobs` replica answers, a late viewer sees the whole log, and a restart only drops the connection (pages reconnect and start over). Staff only (instructors and graders), checked when the stream opens. The build page and the upload page show it; `hammer builds log <assignment> <build> [--phase] [--follow]` and `hammer upload --wait --logs` print it.
 - **Making a build current:** instructors make any build that built and passed (or skipped) validation current again (`POST …/builds/<id>/current`, `{"regrade": null|"never"|"changed"|"always"}`). Whatever is going on, it cancels the build in flight (superseded, its Jobs stopped), then switches, queuing a regrade if asked; the course's dates don't change. A build whose image the cleanup deleted is built again from the same stored upload as a new build (`rebuild_of`), which becomes current once it validates. Regrades already queued against the build being replaced still run.
 - **Restarts:** at startup `jobs` resumes attempts in flight from what the cluster shows (a vanished build Job fails as "interrupted"; a validation is judged from whatever results were uploaded) and dispatches uploads that never got an attempt.
 
@@ -404,6 +446,16 @@ hooks:
   entrypoint: [/usr/bin/code-server, --bind-addr, "0.0.0.0:{port}"]
   ports: ["{port}"]
 ```
+
+#### Runtime params
+
+A platform param marked `runtime: true` isn't baked into the image: it's resolved when a session starts. Its layers are the recipe's `default`, then the assignment file's (`environment.platform.params`), then the course's edit on the Policies tab, then a student's own policy (`core::recipe::runtime::layered`). The session's pod gets each as `PEDAGOG_PARAM_<NAME>` (`session_env`), which the recipe's start-up script reads.
+
+- **Typed only:** `bool`, `int`, or `str` with `values` (one of a fixed list of lowercase words), so a start-up script never handles free text. Each needs a `default` and a `label`; `group` puts params on one line of the tab, `info` explains them.
+- **Refused at load:** another type, a name that can't be an environment variable, runtime params on a platform without a session, and any build step, entrypoint or port that uses one (`{terminal}`: its value isn't known at build).
+- **Shown generically:** the tab lists them from those fields alone; Pedagog never needs to know what one means.
+
+The workspace platform's are `file_uploads` and `file_downloads` (default off, grouped as File transfer) and `terminal` (default on). Its entrypoint is `/usr/local/bin/pedagog-start`, which refuses to start without `true` or `false` for each, adds `--disable-file-uploads`/`--disable-file-downloads` to code-server's arguments for those off, and makes `/usr/local/bin/pedagog-shell` the shell. That's the student's login shell too: it runs bash only while `PEDAGOG_PARAM_TERMINAL` is `true`. Like the `nologin` shell it replaces, it blocks the terminal's default shell, not a terminal profile a student points at `/bin/bash` themselves; only a code-server patch would close that.
 
 ### Toolchains and Addons
 
@@ -546,7 +598,7 @@ re-implement it.
 
 | Requirement | Details |
 | --- | --- |
-| **`student` user** | Created via `useradd -m -s /bin/bash student`. Home at `/home/student`. Shell may be replaced later by the platform (e.g. `/usr/sbin/nologin` when `terminal: false`). |
+| **`student` user** | Created via `useradd -m -s /bin/bash student`. Home at `/home/student`. Shell may be replaced later by the platform (the workspace platform's `pedagog-shell`, which runs bash only while the session's `terminal` param is on). |
 | **`grader` and `runner` users** | System users without a login shell, fixed uids: `grader` (900) owns the baked hidden tests and solution (`/pedagog/{tests,solution}`, mode 0700) and runs the test harness; `runner` (901) executes student code under process isolation and can't read grader files. |
 | **Workspace directory** | `/home/student/workspace` exists and is owned `student:student`. |
 | **Home ownership** | Full `chown -R student:student /home/student` applied after directory creation. |
@@ -575,10 +627,11 @@ Built images are stored in the cluster's internal registry, tagged by their imag
 ### Package Registries: the Contract
 
 Packages (VS Code extensions, later Python libraries) come from **registries** (Open VSX,
-PyPI), each a small program Pedagog calls through a versioned Rust contract
+PyPI), each with a small registry interface Pedagog calls through a versioned Rust contract
 ([plan](plans/2026-12-19-packages-and-registries.md)). Only the contract exists so far:
-`crates/registry` (`pedagog-registry`), small (serde only) because registry programs in
-`recipes` depend on it.
+`crates/registry` (`pedagog-registry`), small (serde only) because registry interfaces
+depend on it. Each interface will have its own repo, mounted as a submodule at
+`registries/<id>`.
 
 - **One module per contract version** (`v1`, later `v2`). Each has the types, the
   `Registry` trait, `serve` and `Client`. New optional fields and new target or signal
@@ -597,16 +650,16 @@ PyPI), each a small program Pedagog calls through a versioned Rust contract
 - **Provenance** is optional: a `kind`, the signing `key`, the `signature` when it's a
   file apart (URL, sha256, size), and opaque `data` only the registry reads. Pedagog
   stores it and passes it back to `verify`.
-- **A program** is `fn main() { pedagog_registry::v1::serve(MyRegistry::new()) }`: one
+- **An interface** is `fn main() { pedagog_registry::v1::serve(MyRegistry::new()) }`: one
   request on stdin, one answer on stdout (JSON, which nobody writes by hand), logs on
   stderr. Both carry `contract: 1`; another number is an error naming both. It exits 0
   whenever it answered, errors included, so a non-zero exit is a crash.
-- **`Client`** runs a program per call through a `Runner`: a process (`<program>
+- **`Client`** runs an interface per call through a `Runner`: a process (`<program>
   <operation>`, for tests and local use) or a container (`<engine> run --rm -i <image>
   <operation>`, the engine from `PEDAGOG_ENGINE`, default podman). `verify` passes the
   file's and the signature's paths; the container runner mounts their folders read-only
   under `/pedagog/verify/<role>` and rewrites the paths. Crashes, unreadable answers and
-  another contract come back as `CallError`s, with the end of the program's log.
+  another contract come back as `CallError`s, with the end of the interface's log.
 - **Not yet:** fencing (only the registry's hosts, a time limit) and a client for an
   instance's always-on registries through the api. That client will need its own way to
   upload the files `verify` reads, since a Deployment can't mount the caller's folders.
@@ -614,7 +667,7 @@ PyPI), each a small program Pedagog calls through a versioned Rust contract
 ### Packages in Assignments and Recipes
 
 Assignments list packages apart from toolchains (`environment.packages`). Parsing and the
-checks against the recipes exist; locks, installs and the registry programs come in later
+checks against the recipes exist; locks, installs and the registry interfaces come in later
 steps of the [plan](plans/2026-12-19-packages-and-registries.md), so builds don't install
 packages yet. `hammer plan`, `hammer upload`'s local check and jobs' intake refuse an
 invalid list with every problem and its help; intake accepts a valid one with the upload
@@ -627,7 +680,8 @@ warning "packages aren't installed yet: <names>" (`hammer plan` shows it too).
 - **`recipes/registries/<id>.yaml`:** `namespace`, `contract` (refused unless Pedagog
   speaks it, saying whether to update Pedagog or the program), `program` (`image`
   pinned by digest, `build` from a Containerfile in the recipes, or both), `network`
-  hosts, `needs` (`platform:` kind, `toolchain:` id), `context.requires` templates
+  hosts (host rules as in `environment.network`: `example.com`, `*.example.com` for one
+  label, `**.example.com` for any depth), `needs` (`platform:` kind, `toolchain:` id), `context.requires` templates
   (`{platform.<key>}`, `{toolchain.<id>}`) and `install.build`/`install.session`
   commands (`{file}`, `{files}`). A template may only name what `needs` declares, and
   every platform recipe of the needed kind must `provide` the keys it names.
@@ -829,14 +883,14 @@ tests:
       test_sort.py:12, in test_sort
           sort(values)
     trace: "..."           # how the score was calculated; staff only
-    visibility: { score: visible, feedback: visible, stdout: visible, error: after_end }
+    visibility: { score: visible, feedback: visible, stdout: visible, error: after_end, name: visible }
 artifacts:
   - id: valgrind_log
     label: Valgrind output
     path: valgrind.log
 ```
 
-Per-test visibility is defined in the test suite source code, and only there. The `visibility` field is required on every test entry in the results file.
+Per-test visibility is defined in the test suite source code, and only there. The `visibility` field is required on every test entry in the results file; its `name` is optional (`visible` when absent).
 
 - **Parts** (format 3): an item may hold parts, to 8 levels below its test. A part's score is its own checks (its `points`) plus its parts', clamped; its `max` is its own points plus its parts' counted max. A student sees a part's score only where its own `visibility` and every level above allow it; a part whose score is hidden is left out of their totals (and "hidden until" says when). Its steps and parts show only where its `feedback` does too. `recipes/examples/subspaces-python` uses all of it (a reused rubric with `worth=`, a part with its own points, one hidden until release, one extra credit), and the end-to-end tests grade it.
 - **Limits:** results.yaml over 4 MiB is refused unread (the run is `invalid`), and parts deeper than 8 levels make the results invalid.
@@ -911,7 +965,7 @@ In place ahead of sessions themselves (`docs/plans/2026-12-15-workspace-sessions
   - a ResourceQuota (eight sessions at the defaults), which the sessions controller admits against;
   - a LimitRange with the defaults (0.25 CPU and 512 MiB requested, 1 CPU and 1.5 GiB limit);
   - Pod Security `baseline` enforced, `restricted` warned;
-  - NetworkPolicies: nothing in but Traefik, and nothing out but the api, where the agent's endpoint lives (it's authenticated, unlike jobs' `/internal` routes). No DNS, since it would be a channel out of an exam: the agent gets the api's address in its environment. A session's own egress (`session.network`) gets its own policies when it arrives; allowed hosts need Cilium DNS name rules.
+  - NetworkPolicies: nothing in but Traefik, and nothing out but the api, where the daemon's endpoint lives (it's authenticated, unlike jobs' `/internal` routes). No DNS, since it would be a channel out of an exam: the agent gets the api's address in its environment. A session's own egress (`session.network`) gets its own policies when it arrives; allowed hosts need Cilium DNS name rules.
 - **RBAC:** `jobs` (the sessions controller) may manage pods, volumes, Services, IngressRoutes, Jobs and NetworkPolicies there, and read its quota; not Secrets.
 - **Applying:** `cargo xtask kind-deploy` applies the CRDs (cert-manager's, Traefik's) and waits for cert-manager's webhook before the overlay, whose Certificates and Issuers need both.
 - **Tested** by the kind e2e's sessions lane: a pod behind an IngressRoute with ForwardAuth (a stand-in auth service for now) over TLS, and the namespace's isolation and RBAC.
@@ -954,10 +1008,10 @@ The API is callable by any HTTP client; the Leptos frontend is one consumer, not
 - **Errors:** the UI reports what it didn't expect to `POST /api/client-errors` (signed in, 20 a minute, 16 KiB), logged as warnings, so they reach GlitchTip.
 - **Shared types:** request and response bodies move into `core::api` endpoint by endpoint, used by both sides: `Me`, the student assignment views, Home's courses (with staff items), the submit reply (with jobs' `Receipt`), history rows, `my-results`, and the staff views (`StaffAssignment`, `StaffAssignmentPage`, `BuildSummary`, `BuildPage`, `BuildsPage`, `Uploaded`, `MadeCurrent`) so far.
 - **Submitting:** files are picked or dropped (folders walked, each file sent by its relative path, as `hammer` sends them), checked against the required paths and size as intake will see them (clutter dropped, a wrapping folder stripped), and sent as one multipart upload with `XMLHttpRequest` for its progress (fetch has none). The server's rules decide; refusals come back inline. The page then follows the run on the assignment's stream until its results arrive.
-- **Staff pages:** the `staff` module: a course's assignments as a table (window, current and latest build, submitted of active students), an assignment's overview (alerts for a failed latest build, a build on its way and raw errors reaching students; cards for the current build, submissions, due date and release; its builds, paged, with "Make current…"; the Released card's "Release results…" or, once released, its date and "Take back…", each confirmed in a dialog that says what students see and shows the api's warning), the upload page (a folder or archive, regrade and dates options, then the build followed live), and a build's page (who, when, how long, its failure, its warnings from the upload and from validation, the reference solution's tests as declared or not, each log's last lines then all), and an assignment's Results tab. Graders see them read-only; instructors upload, make builds current and release results.
+- **Staff pages:** the `staff` module: a course's assignments as a table (window, current and latest build, submitted of active students), an assignment's overview (alerts for a failed latest build, a build on its way and raw errors reaching students; cards for the current build, submissions, due date and release; its builds, paged, with "Make current…"; the Released card's "Release results…" or, once released, its date and "Take back…", each confirmed in a dialog that says what students see and shows the api's warning), the upload page (a folder or archive, regrade and dates options, then the build followed live, with the running phase's log), and a build's page (who, when, how long, its failure, its warnings from the upload and from validation, the reference solution's tests as declared or not, the running phase's log line by line as it's written, kept at its end unless scrolled up, and each stored log's last lines then all), and an assignment's Results tab. Graders see them read-only; instructors upload, make builds current and release results.
 - **Results tab:** `staff/results.rs` loads every roster member's row once (`GET …/results`, with dropped students or staff when the eye asks) and does the rest in the browser (`staff/table.rs`): grouped as Needs a look (couldn't be graded, outdated, being graded), Graded and Not submitted, or one list, 50 rows at a time per group; a fuzzy search (words in any order, one edit from four letters), a sort with reverse, the stage whose score the bars, sort and chart use, and late/activated/sent filters. A peek (`staff/peek.rs`) beside the list, or under the row below 900 px, shows the four stages and reads what they missed from the student's staff results. Popups (`staff/results_popups.rs`) regrade the outdated with a Tell choice, and link Download all and the CSV export (built by the api). The overview's cards open it on a category (`?show=failed|outdated`). Toolbar hover boxes are CSS (`[data-tip]`).
 - **One student's page:** `staff/student.rs` (`…/students/<email>`, `?submission=` for another than the one that counts, `?submit` to open "Submit for them…") reads the typed `StaffStudentPage` (`GET …/results/<email>`: each test in full, with whether each part reaches the student and why, and the current build's submit rules), their submissions and the assignment's dates. A menu picks the submission shown; icons make it count or go back, regrade it (with whom to tell), change its counted time, download it and submit for them. The facts, a collapsible score by stage (hovering a stage says what was lost there), every test in staff mode (`components/results.rs`: a test opens only when it has parts, output, an error or a score trace; open all / close all), the run's output and grading log, and the History (read when opened) follow. Popups (`staff/student_popups.rs`) submit for them (the browser's file check, "Send anyway" skipping the required-files and size rules, and Now / their last time / a chosen time with Due and Late until), change a counted time, and make an outdated submission count after a regrade. What an action says lives above the page, so the refetch after it doesn't lose it.
-- **Policies tab:** `staff/policies.rs` (`…/assignments/<a>/policies`, Overview · Results · Policies; it reads `…/policy`) shows the assignment's dates, each from the course or the file; Attempts and limits (attempts and counting for every assignment, and a Workspace group for workspace assignments), each from the course, the file or the default (`staff/policies_limits.rs`); a warning naming the students who can't finish within their window, each with "Set their own close…"; and the students with their own policy (searchable; their dates and limits, note, who set them, and a warning when one is now earlier than the assignment's or their time limit won't fit). Instructors change them in popups (`staff/policies_popups.rs`): the assignment's dates (a time, the file's, always / no deadline / no late window), its limits (the file's or a value of the course's; segmented choices fill their row), a student's own policy (a later due date takes late-until along, keeping the assignment's late window; attempts, and a time limit as a length or a multiple of the assignment's; limits set elsewhere are kept), Remove (asks), and Import CSV (preview with fit warnings, then import). Graders read it. Results rows with an own policy get an "own policy" badge, and one student's page lists their own policy.
+- **Policies tab:** `staff/policies.rs` (`…/assignments/<a>/policies`, Overview · Results · Policies; it reads `…/policy`) shows the assignment's dates, each from the course or the file; Attempts and limits (attempts and counting for every assignment, and a Workspace group for workspace assignments), each from the course, the file or the default (`staff/policies_limits.rs`), with the platform's runtime params last in the Workspace group, shown from what the recipe declares (`staff/policies_params.rs`: a group to a line, e.g. File transfer, "Uploads off, Downloads off"; bools read On/Off); a warning naming the students who can't finish within their window, each with "Set their own close…"; and the students with their own policy (searchable; their dates and limits, note, who set them, and a warning when one is now earlier than the assignment's or their time limit won't fit). Instructors change them in popups (`staff/policies_popups.rs`): the assignment's dates (a time, the file's, always / no deadline / no late window), its limits (the file's or a value of the course's; segmented choices fill their row), a student's own policy (a later due date takes late-until along, keeping the assignment's late window; attempts, a time limit as a length or a multiple of the assignment's, and the runtime params; limits set elsewhere are kept), Remove (asks), and Import CSV (preview with fit warnings, then import). Graders read it. Results rows with an own policy get an "own policy" badge, and one student's page lists their own policy.
 - **Members:** `staff/members.rs` (`/courses/<c>/members`) lists the course's members (dropped ones fetched too, shown on request) by family name, searched with the results' fuzzy matcher and filtered by role, 50 at a time, with a peek per member. Instructors change roles, edit given and family names, drop and restore, add people (one or many emails) and import a roster with a preview first (`?dry_run=true` counts who'd be added, restored, already in, staff left alone, dropped with `sync`, and skipped rows). Graders see it read-only and may drop themselves. "Your name…" in the user menu sets the name you go by.
 - **Live results:** the results pages hear `student` and `assignment` events (`staff/live.rs`). Events are collected for a second; then only the students they name are fetched again (`GET …/results?users=`) and patched in with the totals, or the whole table past 50 students, on `resync`, or when the assignment itself changed (release, dates, current build). While the pointer is over the list, rows update in place and keep their places, moving when it leaves. One student's page refetches a second after their own events; a student's own page refetches on theirs.
 - **Inside the UI:** `api` (the client: `X-Pedagog` on changes, the api's sentences for refusals, a 401 back to login with `?next`), `session` (`/api/me`, shared by every page), `cache` (by kind: slow-changing data kept for the session and refetched when a change touches it or after 5 minutes; assignments, results and history shown from the cache and revalidated on view; invalidating a key refetches it on any page showing it), `events` (the stream, polling when it's down), `time` (the browser's `Intl`, so no time zone data ships), `theme` (System, Light or Dark, saved per browser; applied before the first paint), `shell` (top bar, course nav) and `pages`. Styles are the design's `pedagog.css`; components map 1:1 to its classes. Fonts are self-hosted (IBM Plex from IBM's split files; the wordmark's shuffle faces subset to its letters).

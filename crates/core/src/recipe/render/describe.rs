@@ -138,6 +138,17 @@ fn runtime_node(
     } else {
         node.push(field("entrypoint", &shell_words(&runtime.entrypoint)));
     }
+    if !runtime.params.is_empty() {
+        let params: Vec<String> = runtime
+            .params
+            .iter()
+            .map(|p| format!("{}={}", p.name, p.file_value()))
+            .collect();
+        node.push(field(
+            "session params",
+            &format!("{} (courses may change them)", params.join(", ")),
+        ));
+    }
     if !ports.is_empty() {
         let ports: Vec<String> = ports.iter().map(ToString::to_string).collect();
         node.push(field("ports", &ports.join(", ")));
@@ -315,6 +326,7 @@ mod tests {
             runtime: Runtime {
                 user: "student".to_owned(),
                 entrypoint: vec!["code-server".to_owned(), "/home/student/my work".to_owned()],
+                params: Vec::new(),
             },
             ports: vec![8080],
             network,
@@ -398,8 +410,10 @@ Assignment: hw1
 
     #[test]
     fn network_policy_and_multi_version_notes_are_shown() {
-        let network: NetworkSpec =
-            serde_yaml::from_str("mode: deny\nallow:\n  - cidr: 10.0.0.0/8\n").unwrap();
+        let network: NetworkSpec = serde_yaml::from_str(
+            "mode: deny\nallow:\n  - cidr: 10.0.0.0/8\n  - host: '**.pythonhosted.org'\n    ports: [443]\n",
+        )
+        .unwrap();
         let spec = full(
             vec![
                 toolchain("gdb:15", vec![ToolchainOrigin::TopLevel]),
@@ -412,11 +426,45 @@ Assignment: hw1
             &opts(None, FromSource::PrebuiltBase),
         ));
         assert!(
-            out.contains("network: deny by default; allow 10.0.0.0/8 (all ports)"),
+            out.contains(
+                "network: deny by default; allow 10.0.0.0/8 (all ports), \
+                 **.pythonhosted.org:443 (any depth under pythonhosted.org)"
+            ),
             "{out}"
         );
         assert!(
             out.ends_with("└── NOTES\n    └── gdb is installed at versions 15, 13\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn session_params_show_the_files_values() {
+        use crate::recipe::runtime::{RuntimeKind, RuntimeParam, RuntimeValue};
+        let mut spec = full(vec![], NetworkSpec::Allow);
+        if let ImageSpec::Full { runtime, .. } = &mut spec {
+            let param = |name: &str, default: bool, file: Option<bool>| RuntimeParam {
+                name: name.to_owned(),
+                kind: RuntimeKind::Bool,
+                label: name.to_owned(),
+                group: None,
+                info: None,
+                default: RuntimeValue::Bool(default),
+                file: file.map(RuntimeValue::Bool),
+            };
+            runtime.params = vec![
+                param("uploads", false, Some(true)),
+                param("terminal", true, None),
+            ];
+        }
+        let out = plain(Describe::render(
+            &spec,
+            &opts(None, FromSource::PrebuiltBase),
+        ));
+        assert!(
+            out.contains(
+                "├── session params: uploads=true, terminal=true (courses may change them)\n"
+            ),
             "{out}"
         );
     }

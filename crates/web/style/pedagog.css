@@ -515,6 +515,7 @@ svg.i-xs { width: 12px; height: 12px; vertical-align: -1px; }
 .c-pass { color: var(--pass); } .c-fail { color: var(--fail); } .c-warn { color: var(--warn); }
 .acc { color: var(--accent-text); display: inline-flex; }
 [data-tip] { position: relative; }
+.tip-term { text-decoration: underline dotted; text-underline-offset: 2px; cursor: help; }
 [data-tip]:hover::after, [data-tip]:focus-visible::after {
   content: attr(data-tip); position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); z-index: 30;
   pointer-events: none; white-space: nowrap; font: 400 12.5px/1.4 var(--font-sans); background: var(--text); color: var(--bg);
@@ -678,6 +679,8 @@ pre.out { max-height: 360px; overflow: auto; }
 .lrow-edit { padding: 10px 12px 12px 42px; background: var(--surface-2); border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
 .lrow-pick { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13.5px; cursor: pointer; }
 .lrow-val { width: 100px; height: 30px; }
+.lrow-sub { font-size: 12px; font-weight: 600; color: var(--text-2); margin-top: 6px; }
+.lrow-sub:first-child { margin-top: 0; }
 .edit-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--info); flex: none; }
 .own-list { list-style: none; margin: 0; padding: 0; }
 .own-row { display: flex; gap: 12px; align-items: center; padding: 12px 20px; border-top: 1px solid var(--border); }

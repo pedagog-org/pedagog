@@ -16,7 +16,7 @@ pub use ingredient::{
     Files, GithubSource, Ingredient, IngredientFile, IngredientSource, MissingTarget, Pin,
 };
 pub use package::{Namespace, PackageName, PackageRef, PackageVersion};
-pub use param::{ParamDef, ParamType, ParamVal};
+pub use param::{HookParam, HookParams, ParamDef, ParamType, ParamVal};
 pub use step::Step;
 pub use target::Target;
 pub use version::{MaybeVersioned, Version, Versioned};

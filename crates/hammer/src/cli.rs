@@ -50,6 +50,9 @@ pub enum Command {
     /// A course's assignments and their builds.
     #[command(subcommand)]
     Assignments(AssignmentsCmd),
+    /// A build's logs (course staff).
+    #[command(subcommand)]
+    Builds(BuildsCmd),
     /// Set the course commands use when there's no -c and no course.yml.
     Use(UseArgs),
     /// Your submissions to an assignment (or a student's, for staff).
@@ -220,6 +223,10 @@ pub struct UploadArgs {
     /// Wait for the build and validation, print the outcome, and fail if either fails.
     #[arg(short = 'w', long)]
     pub wait: bool,
+
+    /// With --wait: print each phase's log (to stderr) as it's written.
+    #[arg(long, requires = "wait")]
+    pub logs: bool,
 
     /// Additional recipe directory for the local check; repeatable, searched after HAMMER_RECIPES.
     #[arg(short = 'r', long, value_name = "DIR", action = clap::ArgAction::Append)]
@@ -589,6 +596,25 @@ impl LimitFlags {
         .filter_map(|(k, on)| on.then_some(k))
         .collect()
     }
+}
+
+#[derive(clap::Subcommand)]
+pub enum BuildsCmd {
+    /// A build phase's log: stored, or a running phase's output so far; with
+    /// --follow, printed as it's written until the phase ends.
+    Log {
+        /// The assignment's id (from its assignment.yml).
+        assignment: String,
+        /// The build's number.
+        build: i64,
+        #[arg(short = 'c', long)]
+        course: Option<String>,
+        #[arg(long, default_value = "build", value_parser = ["build", "validation"])]
+        phase: String,
+        /// Follow the running phase until it ends.
+        #[arg(short = 'f', long)]
+        follow: bool,
+    },
 }
 
 #[derive(clap::Subcommand)]

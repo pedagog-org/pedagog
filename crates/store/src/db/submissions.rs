@@ -272,6 +272,21 @@ struct Owned {
     candidate: Candidate,
 }
 
+/// One user's submissions as counting compares them (attempt, counted time,
+/// their latest finished run's full score).
+pub async fn candidates_for(
+    pool: &PgPool,
+    assignment_id: i64,
+    user: i64,
+) -> sqlx::Result<Vec<Candidate>> {
+    let mut conn = pool.acquire().await?;
+    Ok(candidates(&mut conn, assignment_id, Some(user))
+        .await?
+        .into_iter()
+        .map(|o| o.candidate)
+        .collect())
+}
+
 /// An assignment's submissions (`user`'s alone, if given), each with its
 /// latest finished run's score.
 async fn candidates(

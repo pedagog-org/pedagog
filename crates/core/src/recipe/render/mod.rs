@@ -163,11 +163,13 @@ pub const SOLUTION_DIR: &str = "/pedagog/solution";
 pub const GRADER_USER: &str = "grader";
 
 /// Runtime metadata for the final image: the user the entrypoint runs as and the
-/// entrypoint command.
+/// entrypoint command, and the runtime params a session's start-up script
+/// reads (not baked in: each session's pod passes them).
 #[derive(Clone)]
 pub struct Runtime {
     pub user: String,
     pub entrypoint: Vec<String>,
+    pub params: Vec<crate::recipe::runtime::RuntimeParam>,
 }
 
 #[derive(Clone)]
@@ -269,6 +271,15 @@ impl ImageSpec {
             *files = baked;
         }
         self
+    }
+
+    /// The runtime params a session's start-up script reads (none for a
+    /// base image).
+    pub fn runtime_params(&self) -> &[crate::recipe::runtime::RuntimeParam] {
+        match self {
+            ImageSpec::Full { runtime, .. } => &runtime.params,
+            ImageSpec::Base { .. } => &[],
+        }
     }
 }
 

@@ -473,6 +473,11 @@ impl Builder {
     }
 }
 
+/// Whether a Job is still running (neither succeeded nor failed).
+pub(crate) fn active(job: &Job) -> bool {
+    phase(job) == Phase::Active
+}
+
 fn phase(job: &Job) -> Phase {
     let status = job.status.as_ref();
     let succeeded = status.and_then(|s| s.succeeded).unwrap_or(0);

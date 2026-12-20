@@ -114,6 +114,16 @@ pub enum RunState {
 pub struct Shown {
     pub score: f64,
     pub total: f64,
+    /// While some points are hidden: the total with them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points_total: Option<f64>,
+}
+
+impl Shown {
+    /// "10 / 10", or "8 / 8 now · 10 points total".
+    pub fn said(&self) -> String {
+        crate::view::score_said(self.score, self.total, self.points_total)
+    }
 }
 
 /// A student's own standing on an assignment: the submission that counts
@@ -215,6 +225,10 @@ pub struct StudentAssignmentPage {
     /// not their latest.
     #[serde(default)]
     pub highest: bool,
+    /// What their submissions list says about the tests behind its scores,
+    /// from the current build's results (`None`: none to read).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scores_note: Option<crate::view::ScoresNote>,
 }
 
 /// One of your courses on Home, with what needs you.
@@ -341,6 +355,10 @@ pub struct SubmissionRow {
     pub status: Option<RunState>,
     pub counts: bool,
     pub activated_by: Option<String>,
+    /// While which counts isn't said (under `highest`): the one the rule
+    /// would pick on the scores the student can see.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub best_you_can_see: bool,
     /// Staff who last changed its counted time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retimed_by: Option<String>,
@@ -390,11 +408,49 @@ pub struct MyResults {
     /// and saying which would tell them about tests hidden from them.
     #[serde(default)]
     pub counts_hidden: bool,
+    /// Their deadline (RFC 3339, UTC), for "after the deadline".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<String>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_params_share_a_line_by_group() {
+        use crate::recipe::runtime::RuntimeKind;
+        let p = |name: &str, group: Option<&str>| ParamSetting {
+            name: name.into(),
+            label: name.into(),
+            group: group.map(Into::into),
+            info: None,
+            kind: RuntimeKind::Bool,
+            value: "false".into(),
+            from: "default".into(),
+            file: "false".into(),
+        };
+        let shown = PolicyShown {
+            params: vec![
+                p("uploads", Some("File transfer")),
+                p("terminal", None),
+                p("downloads", Some("File transfer")),
+                p("cpus", None),
+            ],
+            ..Default::default()
+        };
+        let lines: Vec<Vec<&str>> = shown
+            .param_lines()
+            .iter()
+            .map(|l| l.iter().map(|p| p.name.as_str()).collect())
+            .collect();
+        assert_eq!(
+            lines,
+            [vec!["uploads", "downloads"], vec!["terminal"], vec!["cpus"]]
+        );
+        let json = serde_json::to_value(&shown.params[0]).unwrap();
+        assert_eq!(json["type"], "bool", "{json}");
+    }
 
     #[test]
     fn attempts_say_how_many_are_left() {
@@ -799,6 +855,7 @@ pub struct StaffVisibility {
     pub feedback: PartShown,
     pub stdout: PartShown,
     pub error: PartShown,
+    pub name: PartShown,
 }
 
 /// A test as staff see it: everything, with what reaches the student.
@@ -998,6 +1055,9 @@ pub struct StudentPolicyView {
     /// time limit may be a multiplier (`1.5x`) of the course's.
     #[serde(default)]
     pub limits: std::collections::BTreeMap<String, String>,
+    /// Their own runtime params, by name, as text (`true`, `3`, a word).
+    #[serde(default)]
+    pub params: std::collections::BTreeMap<String, String>,
     /// Their time limit doesn't fit their window.
     #[serde(default)]
     pub fit: Option<FitWarning>,
@@ -1042,6 +1102,30 @@ pub struct Setting {
     pub file: String,
 }
 
+/// One of a workspace platform's runtime params in effect (`file_uploads`,
+/// `terminal`, …), as its recipe declares it: shown generically, so Pedagog
+/// needn't know what it means.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParamSetting {
+    pub name: String,
+    /// Its name on the tab.
+    pub label: String,
+    /// Params sharing a group show on one line, named by it.
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub info: Option<String>,
+    #[serde(flatten)]
+    pub kind: crate::recipe::runtime::RuntimeKind,
+    /// As text: `true`, `3`, or one of its values.
+    pub value: String,
+    /// `course` (an edit), `file` (the assignment file's) or `default` (the
+    /// recipe's).
+    pub from: String,
+    /// The file's value, else the recipe's.
+    pub file: String,
+}
+
 /// One of an assignment's dates in effect, and where it comes from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DateField {
@@ -1072,6 +1156,10 @@ pub struct PolicyShown {
     /// What the file asks for a session's workspace (`cpu 2, memory 2Gi`).
     #[serde(default)]
     pub resources: Option<String>,
+    /// A workspace assignment's runtime params in effect, in the recipe's
+    /// order.
+    #[serde(default)]
+    pub params: Vec<ParamSetting>,
     /// Staff only: the students whose time limit won't fit their window.
     #[serde(default)]
     pub fit: Vec<FitWarning>,
@@ -1081,5 +1169,21 @@ impl PolicyShown {
     /// The limit `key` in effect, if shown.
     pub fn limit(&self, key: &str) -> Option<&Setting> {
         self.limits.iter().find(|s| s.key == key)
+    }
+
+    /// The runtime params by line: one per group (in the order its first
+    /// member comes), else one each.
+    pub fn param_lines(&self) -> Vec<Vec<&ParamSetting>> {
+        let mut lines: Vec<Vec<&ParamSetting>> = Vec::new();
+        for p in &self.params {
+            match lines
+                .iter_mut()
+                .find(|l| p.group.is_some() && l[0].group == p.group)
+            {
+                Some(line) => line.push(p),
+                None => lines.push(vec![p]),
+            }
+        }
+        lines
     }
 }

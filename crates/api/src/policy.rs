@@ -10,13 +10,16 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use pedagog_core::api::{Attempts, FitWarning, PolicyShown, Released, Setting, Unreleased};
+use pedagog_core::api::{
+    Attempts, FitWarning, ParamSetting, PolicyShown, Released, Setting, Unreleased,
+};
 use pedagog_core::clock::Clock;
 use pedagog_core::recipe::platform::PlatformKind;
 use pedagog_core::recipe::policy::{
     Acceptance, AssignmentPolicy, DateEdits, Dates, Deadline, KEYS, LateEdit, Open, PolicyEdits,
     Rules, spoken, workspace_key,
 };
+use pedagog_core::recipe::runtime::{self, ParamEdits, RuntimeParam};
 use pedagog_core::results::Results;
 use pedagog_core::view::which_counts_said;
 use pedagog_store::db::assignments as db;
@@ -46,9 +49,54 @@ pub struct Policy {
     pub graded: Option<Results>,
     /// Students' own policies, by user id: edits over the course's.
     pub students: HashMap<i64, PolicyEdits>,
+    /// The current build's runtime params, in the recipe's order.
+    pub params: Vec<RuntimeParam>,
 }
 
 impl Policy {
+    /// Runtime param edits from a request body (`{"file_uploads": true}`),
+    /// each checked against its param's kind; nulls are left out.
+    pub fn param_edits(
+        &self,
+        body: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<ParamEdits, String> {
+        let body: Vec<_> = body.iter().filter(|(_, v)| !v.is_null()).collect();
+        if body.is_empty() {
+            return Ok(ParamEdits::new());
+        }
+        if !self.workspace {
+            return Err(WORKSPACE_ONLY.to_owned());
+        }
+        body.into_iter()
+            .map(|(name, v)| {
+                let p = self
+                    .params
+                    .iter()
+                    .find(|p| p.name == *name)
+                    .ok_or_else(|| {
+                        let names: Vec<&str> =
+                            self.params.iter().map(|p| p.name.as_str()).collect();
+                        format!(
+                            "{name:?} isn't one of this assignment's workspace params ({})",
+                            if names.is_empty() {
+                                "it has none".to_owned()
+                            } else {
+                                names.join(", ")
+                            }
+                        )
+                    })?;
+                let text = match v {
+                    serde_json::Value::String(s) => s.clone(),
+                    serde_json::Value::Number(n) => n.to_string(),
+                    serde_json::Value::Bool(b) => b.to_string(),
+                    _ => return Err(format!("{name}: expected text, a number or true or false")),
+                };
+                let value = p.kind.parse(&text).map_err(|e| format!("{name}: {e}"))?;
+                Ok((name.clone(), value))
+            })
+            .collect()
+    }
+
     /// The dates in effect: the course's edits over the file's, field by field.
     pub fn dates(&self) -> Dates {
         Dates::merged(&self.file.dates, &self.course.dates)
@@ -95,6 +143,17 @@ impl Policy {
             )
     }
 
+    /// What `user`'s submissions list says about the tests behind its
+    /// scores, from the same results (`None` without any).
+    pub fn scores_note(&self, user: Option<i64>) -> Option<pedagog_core::view::ScoresNote> {
+        let results = self.tests.as_ref().or(self.graded.as_ref())?;
+        Some(pedagog_core::view::ScoresNote::of(
+            results,
+            self.dates_for(user).ended(OffsetDateTime::now_utc()),
+            self.released_at.is_some(),
+        ))
+    }
+
     /// `user`'s clock: their window and time limit.
     pub fn clock_for(&self, user: Option<i64>) -> Clock {
         let own = user.and_then(|u| self.students.get(&u));
@@ -122,16 +181,15 @@ impl Policy {
     /// Workspace settings on an assignment without them.
     pub fn refuse_workspace(&self, edits: &PolicyEdits) -> Result<(), String> {
         if edits.has_workspace() && !self.workspace {
-            Err(
-                "time limits and the other workspace settings are only for workspace \
-                 assignments"
-                    .to_owned(),
-            )
+            Err(WORKSPACE_ONLY.to_owned())
         } else {
             Ok(())
         }
     }
 }
+
+const WORKSPACE_ONLY: &str =
+    "time limits and the other workspace settings are only for workspace assignments";
 
 fn bad_json(what: &str) -> impl Fn(serde_json::Error) -> ApiError + '_ {
     move |e| internal(what, e)
@@ -182,6 +240,13 @@ pub async fn policy_of(state: &AppState, a: &Assignment) -> Result<Policy, ApiEr
         .collect::<Result<_, ApiError>>()?;
     let course_edits: PolicyEdits = serde_json::from_str(&course.policy_overrides)
         .map_err(bad_json("reading the course's policy"))?;
+    let params = build
+        .as_ref()
+        .and_then(|b| b.runtime_params.as_deref())
+        .map(serde_json::from_str::<Vec<RuntimeParam>>)
+        .transpose()
+        .map_err(bad_json("reading the build's runtime params"))?
+        .unwrap_or_default();
     Ok(Policy {
         file,
         course: course_edits,
@@ -190,7 +255,25 @@ pub async fn policy_of(state: &AppState, a: &Assignment) -> Result<Policy, ApiEr
         tests,
         graded,
         students,
+        params,
     })
+}
+
+/// The runtime params in effect for the course, and where each comes from.
+fn shown_params(p: &Policy) -> Vec<ParamSetting> {
+    runtime::layered(&p.params, &p.course.workspace.params, None)
+        .into_iter()
+        .map(|(rp, value, from)| ParamSetting {
+            name: rp.name.clone(),
+            label: rp.label.clone(),
+            group: rp.group.clone(),
+            info: rp.info.clone(),
+            kind: rp.kind.clone(),
+            value: value.to_string(),
+            from: from.as_str().to_owned(),
+            file: rp.file_value().to_string(),
+        })
+        .collect()
 }
 
 /// A date or a date edit as text: a time, `always` or `none`.
@@ -288,6 +371,7 @@ fn shown(p: &Policy, fit: Vec<FitWarning>) -> PolicyShown {
             .as_ref()
             .and_then(|w| w.resources.as_ref())
             .map(ToString::to_string),
+        params: shown_params(p),
         fit,
     }
 }
@@ -339,14 +423,17 @@ pub async fn show(
     reply(&state, &access.course.id, access.role, &a).await
 }
 
-/// `PUT …/policy`: the course's edits: dates as text, and limits by key
-/// (`attempts`, `time_limit`, …) as text, numbers or booleans.
+/// `PUT …/policy`: the course's edits: dates as text, limits by key
+/// (`attempts`, `time_limit`, …) as text, numbers or booleans, and a workspace
+/// platform's runtime params by name (`"params": {"file_uploads": true}`).
 #[derive(Deserialize)]
 pub struct PolicyBody {
     /// A time, or `always`.
     open: Option<String>,
     due: Option<String>,
     late_due: Option<String>,
+    #[serde(default)]
+    params: BTreeMap<String, serde_json::Value>,
     #[serde(flatten)]
     keys: BTreeMap<String, serde_json::Value>,
 }
@@ -375,13 +462,16 @@ pub async fn set(
     for (k, v) in &keys {
         asked.set_key(k, v).map_err(bad)?;
     }
-    if open.is_none() && due.is_none() && late_due.is_none() && keys.is_empty() {
+    let p = policy_of(&state, &a).await?;
+    asked.workspace.params = p.param_edits(&body.params).map_err(bad)?;
+    let params = asked.workspace.params.clone();
+    if open.is_none() && due.is_none() && late_due.is_none() && keys.is_empty() && params.is_empty()
+    {
         return Err(bad(format!(
-            "give --open, --due, --late-due or a limit ({})",
+            "give --open, --due, --late-due, a limit ({}) or a workspace param",
             KEYS.join(", ")
         )));
     }
-    let p = policy_of(&state, &a).await?;
     p.refuse_workspace(&asked).map_err(bad)?;
     if let Some(problem) = asked.course_problem() {
         return Err(bad(problem));
@@ -399,6 +489,7 @@ pub async fn set(
         for (k, v) in &keys {
             edits.set_key(k, v)?;
         }
+        edits.workspace.params.extend(params.clone());
         serde_json::to_string(&edits).map_err(|e| e.to_string())
     })
     .await
@@ -429,17 +520,21 @@ pub async fn clear(
         None => dates
             .iter()
             .chain(KEYS.iter())
+            .chain(&["params"])
             .map(|&s| s.to_owned())
             .collect(),
     };
+    // `params` drops every runtime param's edit; `params.<name>` one.
+    let param = |f: &str| f == "params" || f.strip_prefix("params.").is_some_and(|n| !n.is_empty());
     if let Some(bad) = fields
         .iter()
-        .find(|f| !dates.contains(&f.as_str()) && !KEYS.contains(&f.as_str()))
+        .find(|f| !dates.contains(&f.as_str()) && !KEYS.contains(&f.as_str()) && !param(f))
     {
         return Err(refused(
             StatusCode::BAD_REQUEST,
             format!(
-                "{bad:?} isn't a policy field: expected open, due, late_due or one of {}",
+                "{bad:?} isn't a policy field: expected open, due, late_due, params.<name> or \
+                 one of {}",
                 KEYS.join(", ")
             ),
         ));
@@ -452,9 +547,15 @@ pub async fn clear(
                 "open" => edits.dates.open = None,
                 "due" => edits.dates.due = None,
                 "late_due" => edits.dates.late_due = None,
-                k => {
-                    edits.clear_key(k);
-                }
+                "params" => edits.workspace.params.clear(),
+                k => match k.strip_prefix("params.") {
+                    Some(name) => {
+                        edits.workspace.params.remove(name);
+                    }
+                    None => {
+                        edits.clear_key(k);
+                    }
+                },
             }
         }
         Dates::merged(&file, &edits.dates)
@@ -593,6 +694,7 @@ pub(crate) mod tests {
                 image_ref: "r",
                 settings: &settings,
                 policy,
+                runtime_params: "[]",
                 uploaded_by: None,
                 rebuild_of: None,
             },
@@ -647,6 +749,7 @@ pub(crate) mod tests {
                 image_ref: "r2",
                 settings: &settings,
                 policy,
+                runtime_params: EXAM_PARAMS,
                 uploaded_by: None,
                 rebuild_of: None,
             },
@@ -655,6 +758,150 @@ pub(crate) mod tests {
         finish_build(pool, b, true, None).await?;
         start_validation(pool, b).await?;
         finish_validation(pool, b, ValidationStatus::Passed, Some(RESULTS), &[]).await?;
+        Ok(())
+    }
+
+    /// `exam`'s runtime params: file transfer (off) and the terminal, which
+    /// the file turns off.
+    const EXAM_PARAMS: &str = r#"[
+        {"name": "file_uploads", "type": "bool", "label": "Uploads", "group": "File transfer", "default": false},
+        {"name": "file_downloads", "type": "bool", "label": "Downloads", "group": "File transfer", "default": false},
+        {"name": "terminal", "type": "bool", "label": "Terminal", "default": true, "file": false}]"#;
+
+    fn param<'a>(shown: &'a serde_json::Value, name: &str) -> (&'a str, &'a str, &'a str) {
+        let p = shown["params"]
+            .as_array()
+            .and_then(|l| l.iter().find(|p| p["name"] == name))
+            .unwrap_or(&serde_json::Value::Null);
+        let s = |k: &str| p[k].as_str().unwrap_or("");
+        (s("value"), s("from"), s("file"))
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn runtime_params_layer_over_the_files(pool: PgPool) -> sqlx::Result<()> {
+        exam(&pool).await?;
+        let (url, outbox) = serve(pool.clone()).await;
+        let policy = format!("{url}{EXAM}/policy");
+        let prof = login(&url, &outbox, "prof@ufl.edu").await;
+        let shown = json(get(&policy, &prof).await).await;
+        let names: Vec<&str> = shown["params"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p["name"].as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["file_uploads", "file_downloads", "terminal"],
+            "the recipe's order"
+        );
+        assert_eq!(shown["params"][0]["group"], "File transfer");
+        assert_eq!(shown["params"][0]["type"], "bool");
+        assert_eq!(param(&shown, "file_uploads"), ("false", "default", "false"));
+        assert_eq!(param(&shown, "terminal"), ("false", "file", "false"));
+
+        let set = json(
+            put_json(
+                &policy,
+                serde_json::json!({"params": {"file_uploads": true, "terminal": "true"}}),
+                &prof,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(param(&set, "file_uploads"), ("true", "course", "false"));
+        assert_eq!(param(&set, "terminal"), ("true", "course", "false"));
+        assert_eq!(param(&set, "file_downloads"), ("false", "default", "false"));
+
+        // Alice's own: no terminal, whatever the course says.
+        let mine = format!("{url}{EXAM}/policy/students/alice@ufl.edu");
+        let own = json(
+            put_json(
+                &mine,
+                serde_json::json!({"params": {"terminal": false}}),
+                &prof,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(own["params"]["terminal"], "false");
+        let (state, _) = crate::testing::state(pool.clone());
+        let a = find(&state, "cop3502-f26", "exam").await.unwrap();
+        let p = policy_of(&state, &a).await.unwrap();
+        let alice = accounts::upsert_user(&pool, "alice@ufl.edu", "").await?;
+        let env = |user: Option<i64>| {
+            let own = user.and_then(|u| p.students.get(&u));
+            runtime::session_env(
+                &p.params,
+                &p.course.workspace.params,
+                own.map(|o| &o.workspace.params),
+            )
+        };
+        let pair = |k: &str, v: &str| (k.to_owned(), v.to_owned());
+        assert_eq!(
+            env(Some(alice.id)),
+            [
+                pair("PEDAGOG_PARAM_FILE_UPLOADS", "true"),
+                pair("PEDAGOG_PARAM_FILE_DOWNLOADS", "false"),
+                pair("PEDAGOG_PARAM_TERMINAL", "false"),
+            ]
+        );
+        assert_eq!(env(None)[2], pair("PEDAGOG_PARAM_TERMINAL", "true"));
+
+        // Back to the file's: one param, then all of them.
+        let one = json(delete(&format!("{policy}?fields=params.terminal"), &prof).await).await;
+        assert_eq!(param(&one, "terminal"), ("false", "file", "false"));
+        assert_eq!(param(&one, "file_uploads").1, "course");
+        let all = json(delete(&format!("{policy}?fields=params"), &prof).await).await;
+        assert_eq!(param(&all, "file_uploads"), ("false", "default", "false"));
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn runtime_param_edits_are_refused_unless_they_fit(pool: PgPool) -> sqlx::Result<()> {
+        exam(&pool).await?;
+        let (url, outbox) = serve(pool.clone()).await;
+        let prof = login(&url, &outbox, "prof@ufl.edu").await;
+        let exam = format!("{url}{EXAM}/policy");
+        for (path, body, why) in [
+            (
+                &exam,
+                serde_json::json!({"params": {"terminal": "maybe"}}),
+                "terminal: \"maybe\" isn't true or false",
+            ),
+            (
+                &exam,
+                serde_json::json!({"params": {"shell": "zsh"}}),
+                "\"shell\" isn't one of this assignment's workspace params (file_uploads, file_downloads, terminal)",
+            ),
+            (
+                &exam,
+                serde_json::json!({"params": {"terminal": [true]}}),
+                "terminal: expected text, a number or true or false",
+            ),
+            (
+                &format!("{url}{BASE}/policy"),
+                serde_json::json!({"params": {"terminal": false}}),
+                WORKSPACE_ONLY,
+            ),
+            (
+                &format!("{exam}/students/alice@ufl.edu"),
+                serde_json::json!({"params": {"file_uploads": 1}}),
+                "file_uploads: \"1\" isn't true or false",
+            ),
+        ] {
+            let r = put_json(path, body, &prof).await;
+            assert_eq!(r.status(), 400, "{why}");
+            assert_eq!(json(r).await["error"], why);
+        }
+        let ta = login(&url, &outbox, "ta@ufl.edu").await;
+        let r = put_json(
+            &exam,
+            serde_json::json!({"params": {"terminal": true}}),
+            &ta,
+        )
+        .await;
+        assert_eq!(r.status(), 403, "graders read only");
         Ok(())
     }
 
