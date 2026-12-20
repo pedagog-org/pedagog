@@ -1191,3 +1191,110 @@ impl PolicyShown {
         lines
     }
 }
+
+/// A workspace session as its student, or staff, see it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionView {
+    pub id: i64,
+    /// The attempt's number (1 for the first).
+    pub attempt: i32,
+    /// The attempt: `starting`, `running`, `stopped`, `paused` (stopped by
+    /// staff for later), `resumable` (staff let it continue) or `ended`.
+    pub state: String,
+    /// This session: `queued`, `starting`, `ready` or `stopped`.
+    pub session: String,
+    /// Its place among starts waiting for room, while queued.
+    pub queue_position: Option<i64>,
+    /// When the attempt ends (RFC 3339), once its clock has started.
+    pub ends_at: Option<String>,
+    /// The session's host.
+    pub host: String,
+    /// Why it stopped: `ended`, `idle`, `stopped`, `restarted`, `lost` or `failed`.
+    pub stop_reason: Option<String>,
+    /// What ended the attempt: `time`, `close`, `student`, `staff` or `submit_end`.
+    pub ended_how: Option<String>,
+    /// Staff's message to the student, with End or Stop for later.
+    pub message: Option<String>,
+}
+
+/// `POST …/assignments/{a}/sessions`: start, or continue, a workspace.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartSession {
+    /// The student saw that the close cuts their time short, and starts anyway.
+    #[serde(default)]
+    pub confirm_short: bool,
+}
+
+/// What starting a fresh attempt now would give.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartingView {
+    /// Minutes until it would end; `None` if nothing ends it.
+    pub get_minutes: Option<i64>,
+    /// The full time limit; `None` if untimed.
+    pub limit_minutes: Option<i64>,
+    /// The close cuts the time limit short: confirm before starting.
+    pub short: bool,
+}
+
+/// `GET …/assignments/{a}/sessions/mine`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MySession {
+    /// The latest attempt's latest session.
+    pub session: Option<SessionView>,
+    /// For a fresh attempt (none open): what starting now would give.
+    pub starting: Option<StartingView>,
+}
+
+/// `POST …/sessions/{id}/open`: a one-time link to the workspace, for one tab.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionLink {
+    pub url: String,
+    /// When it stops working (RFC 3339).
+    pub expires_at: String,
+}
+
+/// `POST …/sessions/{id}/time` (staff): add (or take away) minutes, or set
+/// the end.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeChange {
+    #[serde(default)]
+    pub add_minutes: Option<i64>,
+    /// RFC 3339.
+    #[serde(default)]
+    pub set_end: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// What a time change did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeChanged {
+    pub session: SessionView,
+    /// The new end is past the student's close.
+    pub passes_close: bool,
+}
+
+/// `POST …/sessions/{id}/stop` and `/end` (staff): a message for the student.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaffMessage {
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+/// `POST …/sessions/{id}/continue` (staff): the time left when it was
+/// stopped (neither set), `minutes` from the next start, or `until` a time.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContinueSession {
+    #[serde(default)]
+    pub minutes: Option<i64>,
+    /// RFC 3339.
+    #[serde(default)]
+    pub until: Option<String>,
+}
+
+/// `POST /api/session/heartbeat` (the daemon): when code-server last had a tab.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Heartbeat {
+    /// RFC 3339.
+    pub last_tab: String,
+}
