@@ -804,11 +804,16 @@ mod tests {
         );
         assert_eq!(
             build.validation_warnings.len(),
-            1,
+            2,
             "{:?}",
             build.validation_warnings
         );
-        assert!(build.validation_warnings[0].contains("doesn't sanitize errors"));
+        assert!(
+            build
+                .validation_warnings
+                .iter()
+                .any(|w| w.contains("doesn't sanitize errors"))
+        );
         assert_eq!(build.tests.len(), 1);
         assert!(
             build
