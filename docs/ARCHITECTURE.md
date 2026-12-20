@@ -85,7 +85,9 @@ environment:
     allow:
       - host: mirror.internal
         ports: [80]
-      - host: "*.github.com"   # one leading "*." wildcard label allowed
+      - host: "*.github.com"   # exactly one label: api.github.com, not a.b.github.com
+        ports: [443]
+      - host: "**.pythonhosted.org"  # any depth: files.pythonhosted.org, a.b.pythonhosted.org
         ports: [443]
       - cidr: 10.0.0.0/8       # omitted ports = all ports
       - cidr: 2001:db8::1/128  # IPv6; IP addresses always go under cidr
@@ -199,7 +201,12 @@ Besides `dates`, the block has **limits** (`core::recipe::policy`, values parsed
 - At build time: it applies to the validation run (the reference solution against the tests); image build steps themselves keep network access for package installs.
 - Omitted, it denies all egress (`mode: deny` with no rules).
 - At runtime: the YAML value is the starting point, but the platform UI can override it independently. The current runtime policy is fetched from the platform and applied as a Kubernetes network policy just before handing off the container to the student. It can be updated without a rebuild.
-- Schema: `mode: allow | deny`. Under `deny`, each `allow` entry is exactly one of `host` (RFC 1123 hostname, optionally with a single leading `*.`) or `cidr` (IPv4/IPv6), plus optional `ports` (TCP; omitted = all ports). `hammer` validates the policy and shows it in `describe`.
+- Schema: `mode: allow | deny`. Under `deny`, each `allow` entry is exactly one of `host` or `cidr` (IPv4/IPv6), plus optional `ports` (TCP; omitted = all ports). `hammer` validates the policy and shows it in `describe`, saying what each wildcard host rule matches.
+- Host rules are RFC 1123 hostnames with an optional leading wildcard, matching what Cilium's `toFQDNs.matchPattern` means by the same patterns ([docs](https://docs.cilium.io/en/stable/security/policy/layer3/#dns-based)):
+  - `example.com`: exactly that name.
+  - `*.example.com`: exactly one label: `a.example.com`, not `a.b.example.com` or `example.com`.
+  - `**.example.com`: any depth: `a.example.com` and `a.b.example.com`, not `example.com`.
+  - A wildcard anywhere else (`*.*.example.com`, `api-*.example.com`, `***.example.com`) is refused; to allow a domain and its subdomains, list both.
 - Enforcement: `allow` and `cidr` entries map to Kubernetes NetworkPolicies (k3s and kind both enforce them). `host` entries need an egress proxy (a planned follow-up); until it exists they're accepted but **not enforced**, so those hosts stay unreachable, and `hammer upload` warns about them.
 
 ### Assignment Updates
