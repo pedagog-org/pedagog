@@ -1543,4 +1543,105 @@ mod browser {
         settle(10).await;
         assert!(warned(&page).is_empty(), "no close, nothing to fit");
     }
+
+    fn choose(page: &web_sys::HtmlElement, name: &str, body: &str) {
+        let file =
+            web_sys::File::new_with_str_sequence(&js_sys::Array::of1(&body.into()), name).unwrap();
+        let picked = web_sys::DataTransfer::new().unwrap();
+        picked.items().add_with_file(&file).unwrap();
+        let input: web_sys::HtmlInputElement =
+            all(page, "input[type=file]")[0].clone().unchecked_into();
+        input.set_files(Some(&picked.files().unwrap()));
+        input
+            .dispatch_event(&web_sys::Event::new("change").unwrap())
+            .unwrap();
+    }
+
+    fn buttons(page: &web_sys::HtmlElement) -> Vec<String> {
+        all(page, "button")
+            .iter()
+            .filter(|b| !b.closest(".is-hidden").unwrap().is_some())
+            .map(|b| b.text_content().unwrap_or_default())
+            .collect()
+    }
+
+    fn click(page: &web_sys::HtmlElement, words: &str) {
+        all(page, "button")
+            .into_iter()
+            .find(|b| b.text_content().as_deref() == Some(words))
+            .unwrap_or_else(|| panic!("no {words} button"))
+            .unchecked_into::<web_sys::HtmlElement>()
+            .click();
+    }
+
+    #[wasm_bindgen_test]
+    async fn choosing_a_csv_shows_it_and_its_preview() {
+        let dry = "POST /api/courses/c/assignments/a/policy/students/import?dry_run=true";
+        let api = crate::testing::FakeApi::new(&[(
+            dry,
+            200,
+            r#"{"set": 2, "replaced": 1, "skipped": [{"line": 4, "why": "no email"}], "fit": []}"#,
+        )]);
+        let page = mount(|| {
+            view! {
+                <PolicyPopup which=Which::Import base="/courses/c/assignments/a".into() policy=None
+                    close=|| () done=|| ()/>
+            }
+        });
+        settle(10).await;
+        assert_eq!(
+            crate::testing::text(&page, ".drop .strong"),
+            "Drop the CSV file here"
+        );
+        assert_eq!(
+            all(&page, ".drop input[type=file]")[0]
+                .get_attribute("accept")
+                .as_deref(),
+            Some(".csv,text/csv")
+        );
+        assert_eq!(buttons(&page), ["Choose file", "Cancel", "Preview"]);
+        assert!(
+            all(&page, "details.fmt[open]").len() == 1,
+            "the format shows"
+        );
+
+        choose(&page, "dates.csv", "email,due\nl.nguyen@ufl.edu,none\n");
+        settle(10).await;
+        assert!(
+            all(&page, ".drop").is_empty(),
+            "the zone gives way to the file"
+        );
+        assert_eq!(crate::testing::text(&page, ".filelist .fn"), "dates.csv");
+        assert!(
+            crate::testing::text(&page, ".filelist").contains(" B"),
+            "its size"
+        );
+        assert_eq!(buttons(&page), ["Choose another", "Cancel", "Preview"]);
+        assert!(api.calls("/courses/c").is_empty(), "nothing sent yet");
+
+        click(&page, "Preview");
+        settle(30).await;
+        assert_eq!(api.calls("/courses/c"), [dry]);
+        let lines: Vec<String> = all(&page, "[role=status] li")
+            .iter()
+            .map(|l| l.text_content().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "2 students would get their own policy; 1 student would have theirs replaced",
+                "Line 4 skipped: no email",
+            ]
+        );
+        assert_eq!(buttons(&page), ["Choose another", "Cancel", "Import"]);
+
+        click(&page, "Choose another");
+        settle(10).await;
+        assert_eq!(all(&page, ".drop").len(), 1, "back to the zone");
+        assert!(
+            all(&page, "[role=status]").is_empty(),
+            "the preview goes too"
+        );
+        assert_eq!(buttons(&page), ["Choose file", "Cancel", "Preview"]);
+    }
 }
