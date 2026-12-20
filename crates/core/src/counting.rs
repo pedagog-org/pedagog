@@ -96,7 +96,7 @@ pub fn pick(candidates: &[Candidate], rule: Rule, activated: Option<i64>) -> Opt
 }
 
 /// The rule's pick of `items`: each with what it sorts by and its grading.
-fn choose<'a, T: Copy>(items: &[(T, &'a Candidate, Graded)], rule: Counting) -> Option<T> {
+fn choose<T: Copy>(items: &[(T, &Candidate, Graded)], rule: Counting) -> Option<T> {
     let later =
         |a: &&(T, &Candidate, Graded), b: &&(T, &Candidate, Graded)| a.1.order().cmp(&b.1.order());
     let latest = items.iter().max_by(later).map(|i| i.0);
