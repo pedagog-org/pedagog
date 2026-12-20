@@ -15,7 +15,7 @@ use crate::describe::{Badge as Words, points};
 use crate::session::use_session;
 use crate::shell::Shell;
 
-use super::describe::{build_badge, took, validation_badge};
+use super::describe::{build_badge, running_phase, took, validation_badge};
 use super::make_current::{Picked, dialog};
 
 /// Lines shown before "Show all".
@@ -207,13 +207,14 @@ fn Page(
                     </section>
                 }
             })}
-            <Log base=base.clone() id=s.id phase="build" lines=b.build_log_lines open=s.build_status == "failed"/>
-            <Log base=base.clone() id=s.id phase="validation" lines=b.validation_log_lines open=false/>
+            <Log base=base.clone() id=s.id phase="build" lines=b.build_log_lines open=s.build_status == "failed" live=running_phase(&s) == Some("build")/>
+            <Log base=base.clone() id=s.id phase="validation" lines=b.validation_log_lines open=false live=running_phase(&s) == Some("validation")/>
         </div>
     }
 }
 
-/// A phase's log: its last lines, then all of it on request.
+/// A phase's log: live while it runs; then its last lines, and all of it on
+/// request.
 #[component]
 fn Log(
     base: String,
@@ -221,12 +222,23 @@ fn Log(
     phase: &'static str,
     lines: Option<i32>,
     open: bool,
+    live: bool,
 ) -> impl IntoView {
     let heading = if phase == "build" {
         "Build log"
     } else {
         "Validation log"
     };
+    let path = format!("{base}/builds/{id}/log?phase={phase}");
+    if live {
+        return view! {
+            <details class="stack g-3" open=true>
+                <summary class="h2" style="cursor: pointer">{format!("{heading} · live")}</summary>
+                <super::live_log::LiveLog path=path/>
+            </details>
+        }
+        .into_any();
+    }
     let Some(lines) = lines else {
         return view! {
             <section class="stack g-2">
@@ -236,7 +248,6 @@ fn Log(
         }
         .into_any();
     };
-    let path = format!("{base}/builds/{id}/log?phase={phase}");
     let text = RwSignal::new(None::<Result<String, String>>);
     let all = RwSignal::new(false);
     let fetch = {

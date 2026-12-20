@@ -160,7 +160,7 @@ pub fn watch(
     });
 }
 
-async fn sleep(seconds: f64) {
+pub(crate) async fn sleep(seconds: f64) {
     let (done, wait) = futures::channel::oneshot::channel::<()>();
     set_timeout(
         move || {

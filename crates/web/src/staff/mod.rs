@@ -6,6 +6,7 @@ pub mod build;
 pub mod describe;
 pub mod list;
 mod live;
+pub mod live_log;
 mod make_current;
 pub mod members;
 mod members_popups;
