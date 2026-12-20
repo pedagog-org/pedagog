@@ -48,6 +48,61 @@ pub fn text(root: &web_sys::HtmlElement, selector: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The api's replies in place of the network, by `"METHOD /api/path"`; a
+/// key's replies come in turn, the last repeating. Asking for another key
+/// gets a 404. Lasts until the next call.
+pub struct FakeApi {
+    calls: js_sys::Array,
+}
+
+impl FakeApi {
+    pub fn new(replies: &[(&str, u16, &str)]) -> Self {
+        let table = js_sys::Map::new();
+        for (key, status, body) in replies {
+            let key = wasm_bindgen::JsValue::from_str(key);
+            let list = match table.get(&key).dyn_into::<js_sys::Array>() {
+                Ok(list) => list,
+                Err(_) => {
+                    let list = js_sys::Array::new();
+                    table.set(&key, &list);
+                    list
+                }
+            };
+            list.push(&js_sys::Array::of2(&(*status).into(), &(*body).into()));
+        }
+        let calls = js_sys::Array::new();
+        let make = js_sys::Function::new_with_args(
+            "table, calls",
+            r#"return (input, init) => {
+                const r = new Request(input, init);
+                const u = new URL(r.url);
+                const key = r.method + " " + u.pathname + u.search;
+                calls.push(key);
+                const list = table.get(key);
+                const [status, body] = !list ? [404, "{}"] : list.length > 1 ? list.shift() : list[0];
+                return Promise.resolve(new Response(body, { status, headers: { "content-type": "application/json" } }));
+            };"#,
+        );
+        let fetch = make
+            .call2(&wasm_bindgen::JsValue::NULL, &table, &calls)
+            .expect("a fake fetch");
+        let window = web_sys::window().expect("a window");
+        js_sys::Reflect::set(&window, &"fetch".into(), &fetch).expect("fetch replaced");
+        Self { calls }
+    }
+
+    /// What was asked so far under `/api{prefix}`, as `"METHOD /api/path"`
+    /// (pages other tests left mounted fetch too).
+    pub fn calls(&self, prefix: &str) -> Vec<String> {
+        let under = format!(" /api{prefix}");
+        self.calls
+            .iter()
+            .filter_map(|c| c.as_string())
+            .filter(|c| c.contains(&under))
+            .collect()
+    }
+}
+
 /// Let pending tasks and renders run.
 pub async fn settle(ms: u64) {
     let (done, wait) = futures::channel::oneshot::channel::<()>();

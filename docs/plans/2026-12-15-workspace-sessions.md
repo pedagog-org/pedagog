@@ -148,8 +148,20 @@ Detail: [What protects a session without Safe Exam Browser](https://github.com/p
 - **A session image without the hidden tests or solution.**
 - **`session.network`** (default deny); the agent's endpoint is the only other egress.
 - **Hardened pods.**
-- **`file_transfer`** param (default off).
+- **File transfer:** `file_uploads` and `file_downloads`, runtime params of the workspace platform (both default off), shown together as File transfer (see Runtime params).
 - **Instructors get a read-only live view** in a second code-server.
+
+### Runtime params
+Decided with the user on 2026-12-20.
+
+- **Recipe params can be resolved at session start, not only at build.** A param marked `runtime: true` isn't baked into the image. The recipe's start-up script reads it from an environment variable.
+- **Layers:** the recipe's default, then `assignment.yml` (`environment.platform.params`), then the course's edit on the Policies tab, then a student's own policy. The controller passes the result to each session's pod.
+- **Typed values only** (bool, int, a fixed list), so a start-up script never handles free text.
+- **Shown generically:** the Policies tab's Workspace group lists the platform's runtime params from the recipe's `type`, `default`, `info`, `label` and `group`; params that share a `group` show on one line. Pedagog never needs to know what a param means.
+- **The workspace platform's first runtime params:**
+  - `file_uploads` and `file_downloads` (default off), grouped as File transfer; each maps to its own code-server flag (`--disable-file-uploads`, `--disable-file-downloads`);
+  - `terminal` (default on), moved from a build param: the start-up script locks the student's shell at start instead of at build.
+- **Build params stay build params** where they must be baked in (e.g. extensions, the port).
 
 ### Pages
 - **Staff** ([ticket](https://github.com/pedagog-org/pedagog/issues/123#issuecomment-7729231827)):
@@ -179,14 +191,14 @@ Detail: [What protects a session without Safe Exam Browser](https://github.com/p
   - **files:** `volume`, `final_manifest`.
   - A unique index on `(assignment_id, user_id, number)`.
   - `submissions.attempt_id` (nullable; uploads leave it null).
-- **0025 `workspace_sessions`:** a pod's lifetime for an attempt.
+- **0026 `workspace_sessions`:** a pod's lifetime for an attempt.
   - Columns: `id`, `attempt_id`, `host` (the 4-character code), `pod`, `created_at`, `ready_at`, `stopped_at`, `stop_reason`, `last_heartbeat`, `token_hash`, `tab_nonce` (for newest tab wins).
   - At most one live row per attempt.
-- **0026 `session_queue`:** starts waiting for room (`attempt_id`, `queued_at`), admitted like `run_queue`.
-- **0027 `workspace_snapshots`:**
+- **0027 `session_queue`:** starts waiting for room (`attempt_id`, `queued_at`), admitted like `run_queue`.
+- **0028 `workspace_snapshots`:**
   - Columns: `id`, `attempt_id`, `kind` (`submit | final | checkpoint`), `manifest` (Garage key), `submission_id`, `created_at`, `deleted_at`, `deleted_by`, `deleted_reason`.
   - File contents live once each in Garage, at `files/sha256/<hex>`.
-- **0028 `submission_history` kinds:** `time_added`, `end_set`, `stopped`, `continued`, `ended`, `reset`, `attempt_allowed`, `restarted`, `viewed`, `files_deleted`, `moved_build`.
+- **0029 `submission_history` kinds:** `time_added`, `end_set`, `stopped`, `continued`, `ended`, `reset`, `attempt_allowed`, `restarted`, `viewed`, `files_deleted`, `moved_build`.
   - `details` carries from → to, the note and the message.
 - **Policy overrides:**
   - `assignments.date_overrides` becomes `policy_overrides`.
@@ -280,7 +292,7 @@ Each ticket holds its own rejected options. The ones that shaped the plan:
 - **The extension's route:** the spike decides between Rust via wasm-bindgen and the TypeScript shell. It also checks whether `#[wasm_bindgen(module = "vscode")]` can import the VS Code API, loading from `/opt/pedagog/ext`, a Leptos page in the webview, and the wasm size.
 - **Saving editors before checkpoints and the final copy:** whether the extension should save open editors first when a tab is open. The user left VS Code's autosave at its default; this is a separate flush.
 - **Closing an older tab's open connection** when a newer tab takes over: ForwardAuth checks only new requests. Options are the agent telling the extension, or restarting code-server's connection.
-- **The resource defaults:** set from the start-time measurements (PR 14).
+- **The resource defaults:** set from the start-time measurements (PR 15).
 - **Longhorn and NFS on the Pi:** later, with the Pi cluster.
 
 ## Rollback
@@ -326,18 +338,24 @@ Each merges to main once reviewed and green, behind `PEDAGOG_SESSIONS`; each upd
    - **tests:** resolve tests for selection, extras with versions, packs refused, missing dependencies named; the kind e2e builds a workspace with basedpyright.
 4. **The session image and recipe params** (`feat/session-image`):
    - **build:** a second output without `/pedagog/tests`, the solution or the grading files;
-   - **params:** `file_transfer`, `snapshot.exclude` and `session.network` parsing;
+   - **params:** `snapshot.exclude` and `session.network` parsing;
+   - **store:** 0025 records the build's session image (`session_image_ref`); the session image is built first and the grading image `FROM` it (Kaniko runs in turn), tagged `<hash>-session` in the same repository;
    - **tests:** build tests for the image's contents (no tests or solution); a kind e2e check of the image.
 
 **Phase C: sessions**
 
-5. **Infrastructure** (`feat/sessions-infra`):
+5. **Runtime params** (`feat/runtime-params`):
+   - **core:** `runtime`, `label` and `group` on recipe params; layering (recipe default, `assignment.yml`, course, student) with typed values;
+   - **api and web:** the Policies tab's Workspace group lists runtime params generically, with edits for the course and per student;
+   - **recipes:** the workspace platform's `file_uploads`, `file_downloads` and `terminal` as runtime params, read by a start-up script (a recipes PR, merged by merge commit);
+   - **tests:** layering and refusals in core; the tab's generic rows; the start-up script's flags for each combination.
+6. **Infrastructure** (`feat/sessions-infra`):
    - **Traefik:** the CRD provider;
    - **kind:** the `*.ws.localhost` entry point and TLS;
    - **namespace:** `pedagog-sessions` with its quota, LimitRange, NetworkPolicies and RBAC; `xtask kind-up`;
    - **tests:** a kind e2e routes a test pod through an IngressRoute with ForwardAuth.
-6. **Sessions core** (`feat/sessions-core`):
-   - **store:** 0025 and 0026;
+7. **Sessions core** (`feat/sessions-core`):
+   - **store:** 0026 and 0027;
    - **jobs:** the controller (queue, pods, volumes, routes, readiness, ends, idle stop via the agent's heartbeat, newest tab);
    - **api:** start, mine, end, the one-time link, ForwardAuth, and the staff time, stop, continue, end and restart actions with History;
    - **events:** session changes on the existing channels;
@@ -345,32 +363,32 @@ Each merges to main once reviewed and green, behind `PEDAGOG_SESSIONS`; each upd
      - store tests: the queue and one live session per attempt;
      - api tests: ForwardAuth (wrong user, ended, older tab), time changes, the fit warning;
      - kind e2e: start → ready → the clock → + time → the end stops the pod.
-7. **The agent and its image** (`feat/session-agent`):
+8. **The agent and its image** (`feat/session-agent`):
    - **agent:** `crates/daemon`, the `pedagog/agent` image and its init copy, the token Secret, the agent endpoint and stream;
-   - **files:** checkpoints, snapshots with dedupe (0027), restore, `~/history`, the final copy and the fallback Job;
+   - **files:** checkpoints, snapshots with dedupe (0028), restore, `~/history`, the final copy and the fallback Job;
    - **tests:** the agent's tests for the snapshot rules and dedupe; jobs tests for the fallback Job; the kind e2e kills a pod mid-session and refills from the checkpoint.
-8. **The `pedagog` command** (`feat/pedagog-cli`): `submit [--watch] [--end]`, `end`, `attempts`, `results`, `restore [--undo]` through the agent; tests against a fake agent.
-9. **The VS Code extension** (`feat/vscode-extension`), by the spike's route:
+9. **The `pedagog` command** (`feat/pedagog-cli`): `submit [--watch] [--end]`, `end`, `attempts`, `results`, `restore [--undo]` through the agent; tests against a fake agent.
+10. **The VS Code extension** (`feat/vscode-extension`), by the spike's route:
    - **pieces:** the sidebar (clock, Submit, Submit and end, results, submissions, Restore, What's submitted), the status bar, notifications, Explorer marks, the submit quick pick, "Still working?" and the opened-elsewhere close;
    - **tests:** unit tests on the Rust side; a kind e2e drives code-server headless to submit.
-10. **Workspace submissions, retention and admin delete** (`feat/workspace-submissions`):
+11. **Workspace submissions, retention and admin delete** (`feat/workspace-submissions`):
     - **jobs:** intake for workspace submits;
     - **retention:** volume and checkpoint deletion;
-    - **admin:** delete with a reason (0028's `files_deleted`);
+    - **admin:** delete with a reason (0029's `files_deleted`);
     - **access:** `view_files` enforced in downloads, history and restore;
     - **tests:** jobs tests for the rebuildable folders and the skipped strip; api tests for `view_files` and admin delete; a kind e2e submits from a workspace and grades it.
 
 **Phase D: pages**
 
-11. **The staff Sessions tab** (`feat/web-sessions`):
+12. **The staff Sessions tab** (`feat/web-sessions`):
     - **page:** the table, filters, selection, the side panel and every dialog as prototyped; the projector window; live updates;
     - **`hammer sessions`:** `list`, `add-time`, `set-end`, `stop`, `continue`, `end`, `reset`, `allow`, `view`, `move`;
     - **tests:** wasm component tests for sorting, the filter steps, range selection and the dialogs' previews; a kind e2e adds time from the browser and sees the student's end move.
-12. **The student pages** (`feat/web-student-sessions`):
+13. **The student pages** (`feat/web-student-sessions`):
     - **page:** the countdown, About this exam, the tips, Start, the late-start confirm, getting ready, the end, stopped-for-later and can-continue pages, and messages;
     - **tests:** wasm component tests for every state, and that nothing about files shows outside the workspace; a kind e2e starts an exam from the browser.
-13. **The instructor read-only view** (`feat/session-view`): a second code-server on the student's volume, read-only, no terminal, with notice and History. A kind e2e checks the read-only mount.
-14. **Measure and document** (`feat/session-bench`):
+14. **The instructor read-only view** (`feat/session-view`): a second code-server on the student's volume, read-only, no terminal, with notice and History. A kind e2e checks the read-only mount.
+15. **Measure and document** (`feat/session-bench`):
     - **measure:** `cargo xtask session-bench` (cold and warm; 1 and 30 sessions) sets the resource defaults;
     - **docs:** ARCHITECTURE.md's session state machine, the clock, storage and the SEB section;
     - **flag:** turns `PEDAGOG_SESSIONS` on by default once it's in use.
