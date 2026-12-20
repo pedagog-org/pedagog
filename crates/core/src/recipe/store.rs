@@ -4,8 +4,12 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 use crate::recipe::os::OsDef;
+use crate::recipe::package::PackageRecipe;
 use crate::recipe::platform::{PlatformKind, PlatformRecipe};
-use crate::recipe::primitives::{ArgHook, OsId, Step, ToolchainId, Version};
+use crate::recipe::primitives::{
+    ArgHook, Id, Namespace, OsId, PackageName, Step, ToolchainId, Version,
+};
+use crate::recipe::registry::RegistryRecipe;
 use crate::recipe::resolve::params::token_roots;
 use crate::recipe::toolchain::ToolchainRecipe;
 
@@ -14,6 +18,8 @@ pub struct RecipeStore {
     platforms: HashMap<PlatformKind, Vec<PlatformRecipe>>,
     toolchains: HashMap<(ToolchainId, Version), ToolchainRecipe>,
     toolchain_paths: HashMap<(ToolchainId, Version), PathBuf>,
+    registries: HashMap<Id, (RegistryRecipe, PathBuf)>,
+    packages: HashMap<(Id, PackageName), (PackageRecipe, PathBuf)>,
 }
 
 #[derive(Debug)]
@@ -29,6 +35,8 @@ impl RecipeStore {
             platforms: HashMap::new(),
             toolchains: HashMap::new(),
             toolchain_paths: HashMap::new(),
+            registries: HashMap::new(),
+            packages: HashMap::new(),
         };
         let mut errors: Vec<LoadError> = Vec::new();
 
@@ -36,6 +44,9 @@ impl RecipeStore {
             Self::collect_dir(dir, &mut store, &mut errors);
         }
         store.check_addon_declarations(&mut errors);
+        store.check_toolchain_reviews(&mut errors);
+        store.check_registries(&mut errors);
+        store.check_packages(&mut errors);
 
         if errors.is_empty() {
             Ok(store)
@@ -45,7 +56,7 @@ impl RecipeStore {
     }
 
     fn collect_dir(dir: &Path, store: &mut RecipeStore, errors: &mut Vec<LoadError>) {
-        for subdir in ["os", "platforms", "toolchains"] {
+        for subdir in ["os", "platforms", "toolchains", "registries", "packages"] {
             let base = dir.join(subdir);
             if !base.exists() {
                 continue;
@@ -70,6 +81,8 @@ impl RecipeStore {
                     "os" => load_yaml::<OsDef>(&src, path, store, errors),
                     "platforms" => load_yaml::<PlatformRecipe>(&src, path, store, errors),
                     "toolchains" => load_yaml::<ToolchainRecipe>(&src, path, store, errors),
+                    "registries" => load_yaml::<RegistryRecipe>(&src, path, store, errors),
+                    "packages" => load_yaml::<PackageRecipe>(&src, path, store, errors),
                     _ => {}
                 }
             }
@@ -109,6 +122,102 @@ impl RecipeStore {
         }
     }
 
+    /// A toolchain's yanks cover its own version, and its alternatives exist.
+    fn check_toolchain_reviews(&self, errors: &mut Vec<LoadError>) {
+        for (key, tc) in &self.toolchains {
+            let path = self.toolchain_paths.get(key).cloned().unwrap_or_default();
+            let mut problems = Vec::new();
+            if tc.yanked.iter().any(|y| y.versions.is_some()) {
+                problems.push(format!(
+                    "a toolchain's yank covers its own version ({}); leave out `versions`",
+                    tc.tc()
+                ));
+            }
+            for alt in &tc.alternatives {
+                if !self
+                    .toolchains
+                    .contains_key(&(alt.id.clone(), alt.version.clone()))
+                {
+                    problems.push(format!("alternative {alt} has no toolchain recipe"));
+                }
+            }
+            errors.extend(problems.into_iter().map(|message| LoadError {
+                path: path.clone(),
+                message,
+            }));
+        }
+    }
+
+    /// Namespaces are unique, and a registry's `{platform.<key>}` is provided
+    /// by every platform recipe of the kind it needs.
+    fn check_registries(&self, errors: &mut Vec<LoadError>) {
+        let mut by_namespace: HashMap<&Namespace, Vec<&Id>> = HashMap::new();
+        for (registry, _) in self.registries.values() {
+            by_namespace
+                .entry(&registry.namespace)
+                .or_default()
+                .push(&registry.id);
+        }
+        for (registry, path) in self.registries.values() {
+            let mut problems = Vec::new();
+            let mut sharing = by_namespace[&registry.namespace].clone();
+            if sharing.len() > 1 {
+                sharing.sort();
+                problems.push(format!(
+                    "namespace {:?} is also used by {}",
+                    registry.namespace.as_str(),
+                    sharing
+                        .iter()
+                        .filter(|id| **id != &registry.id)
+                        .map(|id| id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            if let Some(kind) = &registry.needs.platform {
+                for platform in self.platforms.get(kind).into_iter().flatten() {
+                    if let Err(e) = registry.requires(&platform.provides, Some("")) {
+                        let os: Vec<&str> = platform.os.iter().map(|o| o.as_str()).collect();
+                        problems.push(format!(
+                            "context.requires: the {kind} platform for {} doesn't provide it ({e}); add it to the platform's `provides`",
+                            os.join(", ")
+                        ));
+                    }
+                }
+            }
+            errors.extend(problems.into_iter().map(|message| LoadError {
+                path: path.clone(),
+                message,
+            }));
+        }
+    }
+
+    /// A package recipe's registry exists, and its alternatives name known
+    /// namespaces.
+    fn check_packages(&self, errors: &mut Vec<LoadError>) {
+        for ((registry, _), (package, path)) in &self.packages {
+            let mut problems = Vec::new();
+            if !self.registries.contains_key(registry) {
+                problems.push(format!(
+                    "registry {:?} has no recipe in registries/",
+                    registry.as_str()
+                ));
+            }
+            for alt in &package.alternatives {
+                if self.registry_for(&alt.namespace).is_none() {
+                    problems.push(format!(
+                        "alternative {alt}: no registry has namespace {:?}",
+                        alt.namespace.as_str()
+                    ));
+                }
+            }
+            errors.extend(problems.into_iter().map(|message| LoadError {
+                path: path.clone(),
+                message,
+            }));
+        }
+    }
+
     // Primary lookups
 
     pub fn os(&self, id: &OsId) -> Option<&OsDef> {
@@ -130,6 +239,39 @@ impl RecipeStore {
     ) -> Option<&ToolchainRecipe> {
         let tc = self.toolchains.get(&(id.clone(), version.clone()))?;
         tc.os.contains(os).then_some(tc)
+    }
+
+    /// The registry whose packages are written `<namespace>:…`.
+    pub fn registry_for(&self, namespace: &Namespace) -> Option<&RegistryRecipe> {
+        self.registries
+            .values()
+            .map(|(r, _)| r)
+            .find(|r| &r.namespace == namespace)
+    }
+
+    /// Every registry recipe, by id.
+    pub fn registries(&self) -> Vec<&RegistryRecipe> {
+        let mut all: Vec<&RegistryRecipe> = self.registries.values().map(|(r, _)| r).collect();
+        all.sort_by(|a, b| a.id.cmp(&b.id));
+        all
+    }
+
+    pub fn package(&self, registry: &Id, name: &PackageName) -> Option<&PackageRecipe> {
+        self.packages
+            .get(&(registry.clone(), name.clone()))
+            .map(|(p, _)| p)
+    }
+
+    /// The versions of a toolchain with recipes for `os`, oldest first.
+    pub fn toolchain_versions(&self, id: &ToolchainId, os: &OsId) -> Vec<&Version> {
+        let mut versions: Vec<&Version> = self
+            .toolchains
+            .values()
+            .filter(|tc| &tc.id == id && tc.os.contains(os))
+            .map(|tc| &tc.version)
+            .collect();
+        versions.sort();
+        versions
     }
 }
 
@@ -275,6 +417,50 @@ impl Loadable for ToolchainRecipe {
         }
         store.toolchain_paths.insert(key.clone(), path.to_owned());
         store.toolchains.insert(key, self);
+    }
+}
+
+impl Loadable for RegistryRecipe {
+    fn register(self, store: &mut RecipeStore, path: &Path, errors: &mut Vec<LoadError>) {
+        errors.extend(self.problems().into_iter().map(|message| LoadError {
+            path: path.to_owned(),
+            message,
+        }));
+        if store.registries.contains_key(&self.id) {
+            errors.push(LoadError {
+                path: path.to_owned(),
+                message: format!(
+                    "duplicate registry {:?}: ignoring this file",
+                    self.id.as_str()
+                ),
+            });
+            return;
+        }
+        store
+            .registries
+            .insert(self.id.clone(), (self, path.to_owned()));
+    }
+}
+
+impl Loadable for PackageRecipe {
+    fn register(self, store: &mut RecipeStore, path: &Path, errors: &mut Vec<LoadError>) {
+        errors.extend(self.problems().into_iter().map(|message| LoadError {
+            path: path.to_owned(),
+            message,
+        }));
+        let key = (self.registry.clone(), self.id.clone());
+        if store.packages.contains_key(&key) {
+            errors.push(LoadError {
+                path: path.to_owned(),
+                message: format!(
+                    "duplicate package {} in registry {:?}: ignoring this file",
+                    self.id,
+                    self.registry.as_str()
+                ),
+            });
+            return;
+        }
+        store.packages.insert(key, (self, path.to_owned()));
     }
 }
 
@@ -434,6 +620,115 @@ mod tests {
         let gcc = toolchain("gcc", "13", "os-a", "addons:\n  gcc: [\"13\"]\n");
         let errs = load_errors(&[("os/a.yaml", OS), ("toolchains/gcc.yaml", &gcc)]);
         assert!(errs.iter().any(|e| e.contains("itself")), "{errs:?}");
+    }
+
+    const DIGEST: &str = "sha256:2f6a1c4e0d8b9a7c6e5f4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0f9e";
+
+    fn registry(id: &str, namespace: &str) -> String {
+        format!(
+            "id: {id}\nnamespace: {namespace}\ncontract: 1\nprogram: {{ image: \"ghcr.io/x/{id}:1@{DIGEST}\" }}\nneeds: {{ platform: workspace }}\ncontext: {{ requires: {{ vscode: \"{{platform.vscode}}\" }} }}\ninstall: {{ build: \"i {{file}}\", session: \"i {{file}}\" }}\n"
+        )
+    }
+
+    const WORKSPACE: &str = "platform: workspace\nos: os-a\nprovides: { vscode: \"1.127.0\" }\nhooks:\n  build:\n    steps: []\n  entrypoint: [code-server]\n";
+
+    #[test]
+    fn registries_and_packages_load_and_are_found() {
+        let open_vsx = registry("open-vsx", "vscode");
+        let store = fixture_store(&[
+            ("os/a.yaml", OS),
+            ("platforms/workspace.yaml", WORKSPACE),
+            ("registries/open-vsx.yaml", &open_vsx),
+            (
+                "packages/open-vsx/pylance.yaml",
+                "id: ms-python.vscode-pylance\nregistry: open-vsx\nyanked:\n  - { versions: \"*\", reason: licence, note: Microsoft-only, since: 2026-12-19 }\nalternatives: [vscode:detachhead.basedpyright]\n",
+            ),
+        ])
+        .unwrap();
+        let namespace = Id::try_from("vscode".to_owned()).unwrap();
+        let registry = store.registry_for(&namespace).unwrap();
+        assert_eq!(registry.id.as_str(), "open-vsx");
+        assert_eq!(store.registries().len(), 1);
+        let name = PackageName::try_from("ms-python.vscode-pylance".to_owned()).unwrap();
+        assert_eq!(store.package(&registry.id, &name).unwrap().yanked.len(), 1);
+    }
+
+    #[test]
+    fn registry_and_package_problems_are_load_errors() {
+        let mut bad_contract = registry("open-vsx", "vscode").replace("contract: 1", "contract: 9");
+        bad_contract.push_str("network: [\"*.open-vsx.org\"]\n");
+        let errs = load_errors(&[
+            ("os/a.yaml", OS),
+            ("platforms/workspace.yaml", WORKSPACE),
+            ("registries/open-vsx.yaml", &bad_contract),
+            ("registries/other.yaml", &registry("other", "vscode")),
+            (
+                "packages/pypi/numpy.yaml",
+                "id: numpy\nregistry: pypi\nalternatives: [conda:numpy]\n",
+            ),
+        ]);
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("contract 9 isn't supported")),
+            "{errs:?}"
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("namespace \"vscode\" is also used by other")),
+            "{errs:?}"
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("registry \"pypi\" has no recipe")),
+            "{errs:?}"
+        );
+        assert!(errs.iter().any(|e| e.contains("alternative conda:numpy: no registry has namespace \"conda\"")), "{errs:?}");
+        assert_eq!(errs.len(), 5, "{errs:?}");
+    }
+
+    #[test]
+    fn a_registry_needs_what_its_platform_provides() {
+        let bare = WORKSPACE.replace("provides: { vscode: \"1.127.0\" }\n", "");
+        let errs = load_errors(&[
+            ("os/a.yaml", OS),
+            ("platforms/workspace.yaml", &bare),
+            ("registries/open-vsx.yaml", &registry("open-vsx", "vscode")),
+        ]);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(
+            errs[0].contains("the workspace platform for os-a doesn't provide it"),
+            "{errs:?}"
+        );
+        assert!(
+            errs[0].contains("add it to the platform's `provides`"),
+            "{errs:?}"
+        );
+    }
+
+    #[test]
+    fn toolchain_yanks_leave_out_versions_and_alternatives_exist() {
+        let py38 = toolchain(
+            "python",
+            "3.8",
+            "os-a",
+            "yanked:\n  - { versions: \"*\", reason: end-of-life, note: n, since: 2026-12-19 }\nalternatives: [python:3.12, python:3.13]\n",
+        );
+        let py312 = toolchain("python", "3.12", "os-a", "");
+        let errs = load_errors(&[
+            ("os/a.yaml", OS),
+            ("toolchains/py38.yaml", &py38),
+            ("toolchains/py312.yaml", &py312),
+        ]);
+        assert_eq!(errs.len(), 2, "{errs:?}");
+        assert!(
+            errs.iter().any(|e| e.contains("leave out `versions`")),
+            "{errs:?}"
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("alternative python:3.13 has no toolchain recipe")),
+            "{errs:?}"
+        );
     }
 
     fn hook(yaml: &str) -> ArgHook<PkgArg> {

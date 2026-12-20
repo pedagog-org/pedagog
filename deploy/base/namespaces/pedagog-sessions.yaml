@@ -1,0 +1,11 @@
+# Workspace sessions: each attempt's code-server pod, volume, Service and
+# IngressRoute, made by jobs' sessions controller. Pod Security "baseline" is
+# enforced; "restricted" only warns until the session pods are known to fit it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pedagog-sessions
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted

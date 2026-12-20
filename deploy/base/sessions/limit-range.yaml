@@ -1,0 +1,16 @@
+# A session's resources unless its assignment says otherwise (policy.workspace.resources).
+# Provisional until the start-time measurements set them.
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: session-defaults
+  namespace: pedagog-sessions
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: 250m
+        memory: 512Mi
+      default:
+        cpu: "1"
+        memory: 1536Mi

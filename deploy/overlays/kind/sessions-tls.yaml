@@ -1,0 +1,35 @@
+# kind: session hosts (*.ws.localhost) get their certificate from a CA made in
+# the cluster (new with each cluster), so the e2e, or a browser told to trust
+# it, checks them. SETUP.md says how to trust it.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: self-signed
+  namespace: pedagog-sessions
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: ws-ca
+  namespace: pedagog-sessions
+spec:
+  isCA: true
+  commonName: Pedagog kind sessions CA
+  secretName: ws-ca
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    kind: Issuer
+    name: self-signed
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: ws-ca
+  namespace: pedagog-sessions
+spec:
+  ca:
+    secretName: ws-ca

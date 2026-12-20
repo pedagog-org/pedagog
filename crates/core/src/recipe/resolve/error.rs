@@ -3,6 +3,7 @@ use std::fmt;
 use crate::recipe::platform::PlatformKind;
 use crate::recipe::primitives::{OsId, ToolchainId, ToolchainRef, Version, Versioned};
 use crate::recipe::render::ToolchainOrigin;
+use crate::recipe::yank::Yank;
 
 #[derive(Debug)]
 pub enum ResolveError {
@@ -39,6 +40,15 @@ pub enum ResolveError {
     },
     InvalidPort {
         raw: String,
+    },
+    /// The recipes refuse this toolchain version.
+    Yanked {
+        tc: ToolchainRef,
+        yanks: Vec<Yank>,
+        /// The recipe's `alternatives`.
+        alternatives: Vec<ToolchainRef>,
+        /// Versions of the same toolchain for this os that aren't yanked.
+        others: Vec<Version>,
     },
     /// A recipe pins one file per target, and none for the build's.
     MissingTarget {
@@ -124,6 +134,16 @@ impl fmt::Display for ResolveError {
                 write!(f, "invalid port {raw:?}: expected a number from 1 to 65535")
             }
             ResolveError::MissingTarget { recipe, missing } => write!(f, "{recipe}: {missing}"),
+            ResolveError::Yanked { tc, yanks, .. } => {
+                write!(f, "toolchain {tc} is ")?;
+                for (i, yank) in yanks.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str("; and ")?;
+                    }
+                    yank.fmt(f)?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -139,6 +159,23 @@ impl ResolveError {
                 "Builds run on the processor of the machine that builds (linux-arm64 or linux-x64). Add a {} file under `files:` for {} in {recipe}'s recipe.",
                 missing.target, missing.output
             )),
+            ResolveError::Yanked {
+                tc,
+                alternatives,
+                others,
+                ..
+            } => match (alternatives.as_slice(), others.as_slice()) {
+                ([], []) => None,
+                ([], others) => Some(format!("other {} versions: {}", tc.id, versions(others))),
+                (alternatives, _) => Some(format!(
+                    "use {} instead",
+                    alternatives
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" or ")
+                )),
+            },
             _ => None,
         }
     }

@@ -21,6 +21,11 @@ spec:
             - --global.checknewversion=false
             - --global.sendanonymoususage=false
             - --providers.kubernetesingress.ingressclass=traefik
+            # IngressRoutes and Middlewares (ForwardAuth) only from the
+            # sessions namespace, each referring only to its own namespace.
+            - --providers.kubernetescrd
+            - --providers.kubernetescrd.namespaces=pedagog-sessions
+            - --providers.kubernetescrd.allowcrossnamespace=false
             - --entrypoints.web.address=:80
             - --entrypoints.web.http.redirections.entrypoint.to=websecure
             - --entrypoints.web.http.redirections.entrypoint.scheme=https

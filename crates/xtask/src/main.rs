@@ -36,7 +36,8 @@ enum Task {
     /// What the pre-push hook runs: clippy (native and wasm) and, when a
     /// query or migration changed since main, the sqlx cache.
     Prepush,
-    /// (Re)create the kind cluster with this checkout's recipes mounted.
+    /// (Re)create the kind cluster with this checkout's recipes mounted and
+    /// session hosts on localhost:18443.
     KindUp,
     /// Delete the kind cluster.
     KindDown,
@@ -279,10 +280,7 @@ fn run(task: Task) -> Result<()> {
             }
             Ok(())
         }
-        Task::KindDeploy => {
-            shown(kubectl(&["apply", "-k", "deploy/overlays/kind"]).current_dir(root()))?;
-            registry_access()
-        }
+        Task::KindDeploy => kind_deploy(),
         Task::KindAddAdmin { email } => shown(&mut kubectl(&[
             "-n",
             "pedagog-system",
@@ -770,6 +768,45 @@ fn load(containerfile: &str, target: Option<&str>, tag: &str, archive: &str) -> 
     ]))
 }
 
+/// Kustomizations holding CRDs that the kind overlay's resources use.
+const CRDS: [&str; 2] = ["deploy/base/cert-manager", "deploy/base/traefik/crds"];
+
+/// Apply the kind overlay. Its Certificates and Issuers need cert-manager's
+/// CRDs and webhook, so those go first.
+fn kind_deploy() -> Result<()> {
+    for crds in CRDS {
+        shown(kubectl(&["apply", "-k", crds]).current_dir(root()))?;
+    }
+    shown(&mut kubectl(&[
+        "wait",
+        "--for=condition=Established",
+        "crd",
+        "--all",
+        "--timeout=120s",
+    ]))?;
+    shown(&mut kubectl(&[
+        "-n",
+        "cert-manager",
+        "rollout",
+        "status",
+        "deploy/cert-manager-webhook",
+        "--timeout=300s",
+    ]))?;
+    // A webhook that just turned ready can refuse for a few seconds while its CA is injected.
+    let mut tries = 0;
+    while let Err(why) =
+        shown(kubectl(&["apply", "-k", "deploy/overlays/kind"]).current_dir(root()))
+    {
+        tries += 1;
+        if tries == 6 {
+            return Err(why);
+        }
+        eprintln!("retrying in 10s");
+        std::thread::sleep(std::time::Duration::from_secs(10));
+    }
+    registry_access()
+}
+
 /// Let the node pull from the in-cluster registry by its Service name over
 /// plain HTTP (validation pods run built images). Idempotent.
 fn registry_access() -> Result<()> {
@@ -1120,6 +1157,19 @@ mod tests {
             !script.contains('"'),
             "it's wrapped in double quotes: {script}"
         );
+    }
+
+    #[test]
+    fn the_crds_applied_first_are_the_bases_own() {
+        let base = std::fs::read_to_string(root().join("deploy/base/kustomization.yaml")).unwrap();
+        for crds in CRDS {
+            assert!(
+                root().join(crds).join("kustomization.yaml").exists(),
+                "{crds}"
+            );
+            let entry = format!("- {}/", crds.trim_start_matches("deploy/base/"));
+            assert!(base.contains(&entry), "the base doesn't list {crds}");
+        }
     }
 
     #[test]

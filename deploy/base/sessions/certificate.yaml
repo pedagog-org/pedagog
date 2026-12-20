@@ -1,0 +1,15 @@
+# One wildcard certificate for every session host (<assignment>-<code>.ws.<host>),
+# from Let's Encrypt over DNS-01 (wildcards need it). Session IngressRoutes name
+# its Secret. kind patches in its own CA and *.ws.localhost.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: ws-tls
+  namespace: pedagog-sessions
+spec:
+  secretName: ws-tls
+  dnsNames:
+    - "*.ws.REPLACE-WITH-HOSTNAME"
+  issuerRef:
+    kind: ClusterIssuer
+    name: letsencrypt
