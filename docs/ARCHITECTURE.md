@@ -615,10 +615,11 @@ Built images are stored in the cluster's internal registry, tagged by their imag
 ### Package Registries: the Contract
 
 Packages (VS Code extensions, later Python libraries) come from **registries** (Open VSX,
-PyPI), each a small program Pedagog calls through a versioned Rust contract
+PyPI), each with a small registry interface Pedagog calls through a versioned Rust contract
 ([plan](plans/2026-12-19-packages-and-registries.md)). Only the contract exists so far:
-`crates/registry` (`pedagog-registry`), small (serde only) because registry programs in
-`recipes` depend on it.
+`crates/registry` (`pedagog-registry`), small (serde only) because registry interfaces
+depend on it. Each interface will have its own repo, mounted as a submodule at
+`registries/<id>`.
 
 - **One module per contract version** (`v1`, later `v2`). Each has the types, the
   `Registry` trait, `serve` and `Client`. New optional fields and new target or signal
@@ -637,16 +638,16 @@ PyPI), each a small program Pedagog calls through a versioned Rust contract
 - **Provenance** is optional: a `kind`, the signing `key`, the `signature` when it's a
   file apart (URL, sha256, size), and opaque `data` only the registry reads. Pedagog
   stores it and passes it back to `verify`.
-- **A program** is `fn main() { pedagog_registry::v1::serve(MyRegistry::new()) }`: one
+- **An interface** is `fn main() { pedagog_registry::v1::serve(MyRegistry::new()) }`: one
   request on stdin, one answer on stdout (JSON, which nobody writes by hand), logs on
   stderr. Both carry `contract: 1`; another number is an error naming both. It exits 0
   whenever it answered, errors included, so a non-zero exit is a crash.
-- **`Client`** runs a program per call through a `Runner`: a process (`<program>
+- **`Client`** runs an interface per call through a `Runner`: a process (`<program>
   <operation>`, for tests and local use) or a container (`<engine> run --rm -i <image>
   <operation>`, the engine from `PEDAGOG_ENGINE`, default podman). `verify` passes the
   file's and the signature's paths; the container runner mounts their folders read-only
   under `/pedagog/verify/<role>` and rewrites the paths. Crashes, unreadable answers and
-  another contract come back as `CallError`s, with the end of the program's log.
+  another contract come back as `CallError`s, with the end of the interface's log.
 - **Not yet:** fencing (only the registry's hosts, a time limit) and a client for an
   instance's always-on registries through the api. That client will need its own way to
   upload the files `verify` reads, since a Deployment can't mount the caller's folders.
@@ -654,7 +655,7 @@ PyPI), each a small program Pedagog calls through a versioned Rust contract
 ### Packages in Assignments and Recipes
 
 Assignments list packages apart from toolchains (`environment.packages`). Parsing and the
-checks against the recipes exist; locks, installs and the registry programs come in later
+checks against the recipes exist; locks, installs and the registry interfaces come in later
 steps of the [plan](plans/2026-12-19-packages-and-registries.md), so builds don't install
 packages yet. `hammer plan`, `hammer upload`'s local check and jobs' intake refuse an
 invalid list with every problem and its help; intake accepts a valid one with the upload
@@ -952,7 +953,7 @@ In place ahead of sessions themselves (`docs/plans/2026-12-15-workspace-sessions
   - a ResourceQuota (eight sessions at the defaults), which the sessions controller admits against;
   - a LimitRange with the defaults (0.25 CPU and 512 MiB requested, 1 CPU and 1.5 GiB limit);
   - Pod Security `baseline` enforced, `restricted` warned;
-  - NetworkPolicies: nothing in but Traefik, and nothing out but the api, where the agent's endpoint lives (it's authenticated, unlike jobs' `/internal` routes). No DNS, since it would be a channel out of an exam: the agent gets the api's address in its environment. A session's own egress (`session.network`) gets its own policies when it arrives; allowed hosts need Cilium DNS name rules.
+  - NetworkPolicies: nothing in but Traefik, and nothing out but the api, where the daemon's endpoint lives (it's authenticated, unlike jobs' `/internal` routes). No DNS, since it would be a channel out of an exam: the agent gets the api's address in its environment. A session's own egress (`session.network`) gets its own policies when it arrives; allowed hosts need Cilium DNS name rules.
 - **RBAC:** `jobs` (the sessions controller) may manage pods, volumes, Services, IngressRoutes, Jobs and NetworkPolicies there, and read its quota; not Secrets.
 - **Applying:** `cargo xtask kind-deploy` applies the CRDs (cert-manager's, Traefik's) and waits for cert-manager's webhook before the overlay, whose Certificates and Issuers need both.
 - **Tested** by the kind e2e's sessions lane: a pod behind an IngressRoute with ForwardAuth (a stand-in auth service for now) over TLS, and the namespace's isolation and RBAC.
