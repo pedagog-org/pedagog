@@ -2062,11 +2062,26 @@ fn web_policies(e: &Env) -> Result<String> {
             .click()
             .await
             .map_err(cmd)?;
-        element(&c, Duration::from_secs(10), ".dialog input[type=email]")
-            .await?
-            .send_keys(&email)
+        element(
+            &c,
+            Duration::from_secs(10),
+            ".dialog input[aria-label=Student]",
+        )
+        .await?
+        .send_keys(&email)
+        .await
+        .map_err(cmd)?;
+        c.wait()
+            .at_most(Duration::from_secs(10))
+            .for_element(fantoccini::Locator::XPath(&format!(
+                "//*[@role='dialog']//li[@role='option'][contains(., '{email}')]"
+            )))
+            .await
+            .map_err(|x| format!("waiting for {email} among the students: {x}"))?
+            .click()
             .await
             .map_err(cmd)?;
+        element(&c, Duration::from_secs(10), ".dialog .picked").await?;
         c.execute(
             "const s = document.querySelectorAll('.dialog select')[1]; s.value = 'at';
              s.dispatchEvent(new Event('change', { bubbles: true })); return null;",
