@@ -804,6 +804,7 @@ pub struct StaffVisibility {
     pub feedback: PartShown,
     pub stdout: PartShown,
     pub error: PartShown,
+    pub name: PartShown,
 }
 
 /// A test as staff see it: everything, with what reaches the student.

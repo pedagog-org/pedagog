@@ -1105,6 +1105,7 @@ pub fn results_staff(v: &serde_json::Value) -> Vec<String> {
             "feedback",
             "stdout",
             "error",
+            "name",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -1121,6 +1122,7 @@ pub fn results_staff(v: &serde_json::Value) -> Vec<String> {
             sees(&vis["feedback"]),
             sees(&vis["stdout"]),
             sees(&vis["error"]),
+            sees(&vis["name"]),
         ]);
     }
     lines.extend(table(&rows));
@@ -1747,6 +1749,25 @@ mod tests {
             "regrading on build 14 (queued); no score until it finishes"
         );
         assert_eq!(lines[2], "earlier results: 35/60 (build 12, outdated)");
+    }
+
+    #[test]
+    fn staff_see_whether_each_tests_name_reaches_the_student() {
+        let part = |shown: bool, value: &str| json!({"shown": shown, "value": value, "why": ""});
+        let staff = json!({"email": "ann@ufl.edu", "name": "Ann", "submission": 7, "counts": true,
+            "late": null, "current_build": 14, "run": {"status": "graded", "build": 14},
+            "tests": [{"name": "find", "status": "pass", "score": 2.0, "max": 2.0,
+                "visibility": {"score": part(true, "visible"), "feedback": part(false, "hidden"),
+                    "stdout": part(false, "hidden"), "error": part(false, "after_end"),
+                    "name": part(false, "hidden")}}]});
+        let lines = results_staff(&staff);
+        let head = lines
+            .iter()
+            .find(|l| l.starts_with("test"))
+            .expect("the table");
+        assert!(head.trim_end().ends_with("error           name"), "{head}");
+        let row = lines.iter().find(|l| l.starts_with("find")).expect("a row");
+        assert!(row.ends_with("after deadline  never"), "{row}");
     }
 
     #[test]

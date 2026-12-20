@@ -306,6 +306,27 @@ pub fn seen_words(part: &PartShown) -> (bool, &'static str) {
     }
 }
 
+/// Whether the student sees a test's name, in a few words.
+pub fn name_words(part: &PartShown) -> (bool, &'static str) {
+    match (part.shown, part.value) {
+        (true, _) => (true, "name shown"),
+        (false, Visibility::Hidden) => (false, "name hidden"),
+        (false, Visibility::AfterPublish) => (false, "name on release"),
+        (false, _) => (false, "name after the deadline"),
+    }
+}
+
+/// The label staff see beside a test's name, with why on hover.
+pub fn name_seen(part: &PartShown) -> AnyView {
+    let (yes, words) = name_words(part);
+    view! {
+        <span class=if yes { "seen yes" } else { "seen no" } data-tip=part.why.clone()>
+            <Icon name=if yes { "eye" } else { "eyeoff" } small=true/>{words}
+        </span>
+    }
+    .into_any()
+}
+
 /// The label staff see beside a part, with why on hover.
 pub fn seen(part: &PartShown) -> AnyView {
     let (yes, words) = seen_words(part);
@@ -343,7 +364,7 @@ pub fn StaffTestView(test: StaffTest, open: RwSignal<bool>) -> impl IntoView {
     let label = view! {
         <span class="stack" style="min-width: 0">
             <span class="tname">{shown.name.clone()}</span>
-            <span class="row g-2"><span class="tid">{test.id.clone().unwrap_or_else(|| test.node.clone())}</span>{seen(&test.visibility.score)}</span>
+            <span class="row g-2"><span class="tid">{test.id.clone().unwrap_or_else(|| test.node.clone())}</span>{seen(&test.visibility.score)}{name_seen(&test.visibility.name)}</span>
         </span>
         <Badge words=badge/>
         <span class="pts">{pts}</span>
@@ -460,6 +481,22 @@ mod tests {
         assert_eq!(
             seen_words(&part(Visibility::AfterEnd, false)),
             (false, "shown after the deadline")
+        );
+        assert_eq!(
+            name_words(&part(Visibility::Hidden, false)),
+            (false, "name hidden")
+        );
+        assert_eq!(
+            name_words(&part(Visibility::AfterPublish, false)),
+            (false, "name on release")
+        );
+        assert_eq!(
+            name_words(&part(Visibility::AfterEnd, false)),
+            (false, "name after the deadline")
+        );
+        assert_eq!(
+            name_words(&part(Visibility::Visible, true)),
+            (true, "name shown")
         );
     }
 

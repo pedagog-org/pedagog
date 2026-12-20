@@ -425,6 +425,7 @@ pub async fn show(
                         feedback: part(v.feedback),
                         stdout: part(v.stdout),
                         error: part(v.error),
+                        name: part(v.name),
                     },
                     items: t.items.clone(),
                     feedback: t.feedback.clone(),
@@ -1896,6 +1897,10 @@ mod tests {
             ),
             (Some("assert 3 == 4"), false),
             "staff see the whole test, and that the student doesn't yet"
+        );
+        assert!(
+            tests[1].visibility.name.shown,
+            "results without a name visibility: the name shows"
         );
 
         let alice = login(&url, &outbox, "alice@ufl.edu").await;
