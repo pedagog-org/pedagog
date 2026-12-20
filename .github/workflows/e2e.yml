@@ -36,7 +36,7 @@ jobs:
       # builder before kind-load builds the images.
       - name: Docker cache mounts (restore)
         id: mounts
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: buildkit-cache
           key: buildkit-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
