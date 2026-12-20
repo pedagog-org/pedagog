@@ -40,7 +40,7 @@ macro_rules! select_builds {
                       (EXTRACT(EPOCH FROM built_at - started_at) * 1000)::bigint AS build_ms,
                       (EXTRACT(EPOCH FROM finished_at - validation_started_at) * 1000)::bigint AS validation_ms,
                       image_deleted_at IS NOT NULL AS "image_deleted!",
-                      build_log_lines, validation_log_lines
+                      build_log_lines, validation_log_lines, upload_warnings
                  FROM assignment_builds "# + $tail
             $(, $arg)*
         )
@@ -313,6 +313,22 @@ pub async fn start_build<'e>(db: impl sqlx::PgExecutor<'e>, b: &NewBuild<'_>) ->
     .fetch_one(db)
     .await?;
     Ok(row.id)
+}
+
+/// What intake warned about when it checked the build's upload.
+pub async fn record_upload_warnings<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    build: i64,
+    warnings: &[String],
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        "UPDATE assignment_builds SET upload_warnings = $2 WHERE id = $1",
+        build,
+        warnings
+    )
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// The ingredient files (sha256) a build attempt declared.
@@ -960,6 +976,7 @@ struct BuildRow {
     image_deleted: bool,
     build_log_lines: Option<i32>,
     validation_log_lines: Option<i32>,
+    upload_warnings: Vec<String>,
 }
 
 impl TryFrom<BuildRow> for AssignmentBuild {
@@ -1005,6 +1022,7 @@ impl TryFrom<BuildRow> for AssignmentBuild {
             image_deleted: row.image_deleted,
             build_log_lines: row.build_log_lines,
             validation_log_lines: row.validation_log_lines,
+            upload_warnings: row.upload_warnings,
         })
     }
 }
@@ -1191,6 +1209,19 @@ mod tests {
         assert_eq!(row.error.as_deref(), Some("kaniko: exit 1"));
 
         assert_eq!(current_build_id(&pool, up.assignment_id).await?, Some(good));
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn a_build_keeps_its_uploads_warnings(pool: PgPool) -> sqlx::Result<()> {
+        let up = uploaded(&pool, "ll", "tree-a").await?;
+        let quiet = passed(&pool, &up, "img-a").await?;
+        let warned = start_build(&pool, &crate::db::test_build(&up, "img-b", "reg/a:2")).await?;
+        let warnings = vec!["packages aren't installed yet: apt: tree".to_owned()];
+        record_upload_warnings(&pool, warned, &warnings).await?;
+        let row = |id| get_build(&pool, up.assignment_id, id);
+        assert!(row(quiet).await?.unwrap().upload_warnings.is_empty());
+        assert_eq!(row(warned).await?.unwrap().upload_warnings, warnings);
         Ok(())
     }
 

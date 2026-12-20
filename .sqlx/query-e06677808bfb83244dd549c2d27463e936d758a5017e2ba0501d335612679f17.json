@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, assignment_id,\n                      (SELECT a.course_id FROM assignments a WHERE a.id = assignment_id) AS \"course_id!\",\n                      (SELECT a.slug FROM assignments a WHERE a.id = assignment_id) AS \"slug!\",\n                      upload_id, image_hash, image_ref, build_status,\n                      validation_status, results::text AS \"results?\", validation_problems,\n                      error, finished_at IS NOT NULL AS \"finished!\", platform, isolation,\n                      egress::text AS \"egress?\", submission::text AS \"submission?\",\n                      policy::text AS \"policy?\", runtime_params::text AS \"runtime_params?\",\n                      uploaded_by,\n                      (SELECT u.email FROM users u WHERE u.id = uploaded_by) AS uploaded_by_email,\n                      rebuild_of,\n                      to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"started_at!\",\n                      (EXTRACT(EPOCH FROM built_at - started_at) * 1000)::bigint AS build_ms,\n                      (EXTRACT(EPOCH FROM finished_at - validation_started_at) * 1000)::bigint AS validation_ms,\n                      image_deleted_at IS NOT NULL AS \"image_deleted!\",\n                      build_log_lines, validation_log_lines\n                 FROM assignment_builds WHERE assignment_id = $1 AND id = $2",
+  "query": "SELECT id, assignment_id,\n                      (SELECT a.course_id FROM assignments a WHERE a.id = assignment_id) AS \"course_id!\",\n                      (SELECT a.slug FROM assignments a WHERE a.id = assignment_id) AS \"slug!\",\n                      upload_id, image_hash, image_ref, build_status,\n                      validation_status, results::text AS \"results?\", validation_problems,\n                      error, finished_at IS NOT NULL AS \"finished!\", platform, isolation,\n                      egress::text AS \"egress?\", submission::text AS \"submission?\",\n                      policy::text AS \"policy?\", runtime_params::text AS \"runtime_params?\",\n                      uploaded_by,\n                      (SELECT u.email FROM users u WHERE u.id = uploaded_by) AS uploaded_by_email,\n                      rebuild_of,\n                      to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"started_at!\",\n                      (EXTRACT(EPOCH FROM built_at - started_at) * 1000)::bigint AS build_ms,\n                      (EXTRACT(EPOCH FROM finished_at - validation_started_at) * 1000)::bigint AS validation_ms,\n                      image_deleted_at IS NOT NULL AS \"image_deleted!\",\n                      build_log_lines, validation_log_lines, upload_warnings\n                 FROM assignment_builds WHERE assignment_id = $1 AND finished_at IS NULL",
   "describe": {
     "columns": [
       {
@@ -245,11 +245,21 @@
             "name": "validation_log_lines"
           }
         }
+      },
+      {
+        "ordinal": 28,
+        "name": "upload_warnings",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "assignment_builds",
+            "name": "upload_warnings"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Int8",
         "Int8"
       ]
     },
@@ -281,8 +291,9 @@
       null,
       null,
       true,
-      true
+      true,
+      false
     ]
   },
-  "hash": "3b5866e632e0d62a3d85ca7a0cfc8552f264b9e9818fd0236fa948202d45084a"
+  "hash": "e06677808bfb83244dd549c2d27463e936d758a5017e2ba0501d335612679f17"
 }

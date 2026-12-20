@@ -206,12 +206,7 @@ fn Page(
             {(s.current && s.finished).then(|| view! {
                 <div class="alert alert-pass" role="status"><span class="ic" aria-hidden="true">"✓"</span><div class="body"><span class="strong">{format!("Build {} is current: students’ submissions are graded with it.", s.id)}</span></div></div>
             })}
-            {(!b.validation_warnings.is_empty()).then(|| view! {
-                <div class="alert alert-warn"><span class="ic" aria-hidden="true">"!"</span><div class="body">
-                    <span class="strong">{format!("{} {}", b.validation_warnings.len(), if b.validation_warnings.len() == 1 { "warning" } else { "warnings" })}</span>
-                    {b.validation_warnings.iter().map(|w| view! { <span class="small">{w.clone()}</span> }).collect_view()}
-                </div></div>
-            })}
+            <Warnings upload=b.upload_warnings.clone() validation=b.validation_warnings.clone()/>
             {(!b.tests.is_empty()).then(|| {
                 let expected = b.tests.len() - mismatches;
                 view! {
@@ -237,6 +232,31 @@ fn Page(
             })}
         </div>
     }
+}
+
+/// The upload's warnings and validation's, in one alert, each under its source.
+#[component]
+fn Warnings(upload: Vec<String>, validation: Vec<String>) -> impl IntoView {
+    let n = upload.len() + validation.len();
+    let group = |label: &'static str, warnings: Vec<String>| {
+        (!warnings.is_empty()).then(|| {
+            view! {
+                <div class="stack g-1">
+                    <span class="eyebrow">{label}</span>
+                    {warnings.into_iter().map(|w| view! { <span class="small">{w}</span> }).collect_view()}
+                </div>
+            }
+        })
+    };
+    (n > 0).then(|| {
+        view! {
+            <div class="alert alert-warn"><span class="ic" aria-hidden="true">"!"</span><div class="body">
+                <span class="strong">{format!("{n} {}", if n == 1 { "warning" } else { "warnings" })}</span>
+                {group("From the upload", upload)}
+                {group("From validation", validation)}
+            </div></div>
+        }
+    })
 }
 
 /// A phase's log: live while it runs; then its last lines, and all of it on
@@ -352,5 +372,89 @@ mod tests {
             expect_line(Expect::Fail, Status::Fail),
             "expected to fail · failed"
         );
+    }
+}
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod browser {
+    use leptos_router::components::Router;
+    use pedagog_core::api::BuildSummary;
+    use wasm_bindgen_test::*;
+
+    use super::*;
+    use crate::testing::{all, mount, settle, text};
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    const HOST_RULES: &str = "network host rules aren't enforced yet (egress proxy pending); unreachable during validation: pypi.org:443";
+    const RAW_ERRORS: &str = "this test helper doesn't sanitize errors";
+
+    fn page(upload: &[&str], validation: &[&str]) -> web_sys::HtmlElement {
+        let b = BuildPage {
+            build: BuildSummary {
+                id: 14,
+                build_status: "succeeded".into(),
+                validation_status: "passed".into(),
+                finished: true,
+                current: false,
+                started_at: "2026-12-18T15:00:00Z".into(),
+                uploaded_by: None,
+                rebuild_of: None,
+                image_deleted: false,
+                usable: true,
+            },
+            course: "c".into(),
+            assignment: "ll".into(),
+            image_ref: "reg/ll:1".into(),
+            error: None,
+            validation_problems: vec![],
+            upload_warnings: upload.iter().map(|w| w.to_string()).collect(),
+            validation_warnings: validation.iter().map(|w| w.to_string()).collect(),
+            build_ms: Some(1000),
+            validation_ms: Some(1000),
+            build_log_lines: None,
+            validation_log_lines: None,
+            tests: vec![],
+            score: None,
+            total: None,
+        };
+        mount(move || {
+            view! {
+                <Router>
+                    <Page b=b base="/courses/c/assignments/ll".into() manages=false in_flight=None students=0 current=None picking=RwSignal::new(None)/>
+                </Router>
+            }
+        })
+    }
+
+    fn groups(root: &web_sys::HtmlElement) -> Vec<String> {
+        all(root, ".alert-warn .eyebrow")
+            .iter()
+            .filter_map(|e| e.text_content())
+            .collect()
+    }
+
+    #[wasm_bindgen_test]
+    async fn the_uploads_warnings_show_apart_from_validations() {
+        let root = page(&[HOST_RULES], &[RAW_ERRORS]);
+        settle(10).await;
+        assert_eq!(text(&root, ".alert-warn .strong"), "2 warnings");
+        assert_eq!(groups(&root), ["From the upload", "From validation"]);
+        let shown = text(&root, ".alert-warn");
+        let (upload, validation) = shown.split_once("From validation").unwrap();
+        assert!(upload.contains(HOST_RULES), "{shown}");
+        assert!(validation.contains(RAW_ERRORS), "{shown}");
+    }
+
+    #[wasm_bindgen_test]
+    async fn only_the_uploads_warnings_or_none() {
+        let root = page(&[HOST_RULES], &[]);
+        settle(10).await;
+        assert_eq!(text(&root, ".alert-warn .strong"), "1 warning");
+        assert_eq!(groups(&root), ["From the upload"]);
+
+        let root = page(&[], &[]);
+        settle(10).await;
+        assert!(all(&root, ".alert-warn").is_empty());
     }
 }

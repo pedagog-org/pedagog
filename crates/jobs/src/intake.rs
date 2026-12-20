@@ -501,6 +501,7 @@ impl Plan {
             runtime_params: serde_json::to_string(&checked.runtime_params)?,
             uploaded_by: None,
             rebuild_of: None,
+            warnings: checked.warnings,
         })
     }
 }
@@ -891,6 +892,19 @@ mod tests {
         assert_eq!(
             checked.warnings,
             ["packages aren't installed yet: rust-lang.rust-analyzer"]
+        );
+        let assignment = Assignment {
+            id: 1,
+            course_id: "c".into(),
+            slug: "ll".into(),
+            name: "LL".into(),
+            current_build_id: None,
+        };
+        let plan = Plan::from_checked(checked, &assignment, 1, "k".into()).unwrap();
+        assert_eq!(
+            plan.warnings,
+            ["packages aren't installed yet: rust-lang.rust-analyzer"],
+            "the build keeps them"
         );
     }
 

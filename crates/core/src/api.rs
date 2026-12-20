@@ -623,6 +623,9 @@ pub struct BuildPage {
     /// A failure in a line.
     pub error: Option<String>,
     pub validation_problems: Vec<String>,
+    /// What intake warned about when it checked the upload.
+    #[serde(default)]
+    pub upload_warnings: Vec<String>,
     pub validation_warnings: Vec<String>,
     pub build_ms: Option<i64>,
     pub validation_ms: Option<i64>,

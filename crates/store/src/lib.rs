@@ -131,6 +131,8 @@ pub struct AssignmentBuild {
     /// Each phase's log length, while its log is kept (`None`: no log).
     pub build_log_lines: Option<i32>,
     pub validation_log_lines: Option<i32>,
+    /// What intake warned about when it checked the upload for this build.
+    pub upload_warnings: Vec<String>,
 }
 
 /// A build's run settings as stored; `jobs` owns what the JSON means.
