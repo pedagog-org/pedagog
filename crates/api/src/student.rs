@@ -48,7 +48,14 @@ pub async fn assignment(
     let counting = db::counting_for(&state.pool, a.id, user)
         .await
         .map_err(|e| internal("reading what counts", e))?;
-    let mine = match counting.and_then(|c| submissions.iter().find(|s| s.id == c.submission_id)) {
+    // When they may not be told which counts, their latest stands for it.
+    let hidden = !p.which_counts_shown(Some(user))
+        && counting.as_ref().is_some_and(|c| c.activated_by.is_none());
+    let standing = match counting.filter(|_| !hidden) {
+        Some(c) => submissions.iter().find(|s| s.id == c.submission_id),
+        None => submissions.first(),
+    };
+    let mine = match standing {
         None => None,
         Some(s) => {
             let run = db::latest_runs(&state.pool, &[s.id])

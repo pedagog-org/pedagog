@@ -294,9 +294,11 @@ pub async fn list(
     };
     let p = crate::policy::policy_of(&state, &a).await?;
     let dates = p.dates();
+    let hide = !staff && !p.which_counts_shown(Some(owner.id));
     let counting = db::counting_for(&state.pool, a.id, owner.id)
         .await
-        .map_err(|e| internal("reading what counts", e))?;
+        .map_err(|e| internal("reading what counts", e))?
+        .filter(|c| !hide || c.activated_by.is_some());
     let subs = db::submissions_for_user(&state.pool, a.id, owner.id)
         .await
         .map_err(|e| internal("reading the submissions", e))?;

@@ -116,7 +116,8 @@ pub struct Shown {
     pub total: f64,
 }
 
-/// A student's own standing on an assignment: the submission that counts.
+/// A student's own standing on an assignment: the submission that counts
+/// (their latest, while which counts isn't said to them).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mine {
     pub submission: i64,
@@ -165,6 +166,10 @@ pub struct StudentAssignmentPage {
     pub assignment: StudentAssignment,
     /// `None` without a usable build.
     pub rules: Option<SubmitRules>,
+    /// Their highest-scoring submission counts (`count_attempt: highest`),
+    /// not their latest.
+    #[serde(default)]
+    pub highest: bool,
 }
 
 /// One of your courses on Home, with what needs you.
@@ -333,6 +338,10 @@ pub struct MyResults {
     pub detail: Option<String>,
     /// When graded.
     pub results: Option<crate::view::StudentView>,
+    /// Which submission counts isn't said: their highest-scoring one counts,
+    /// and saying which would tell them about tests hidden from them.
+    #[serde(default)]
+    pub counts_hidden: bool,
 }
 
 #[cfg(test)]
@@ -808,6 +817,10 @@ pub struct StaffStudentPage {
     pub tests: Option<Vec<StaffTest>>,
     /// The current build's rules, for submitting on their behalf.
     pub rules: Option<SubmitRules>,
+    /// Their highest-scoring submission counts (`count_attempt: highest`),
+    /// not their latest.
+    #[serde(default)]
+    pub highest: bool,
 }
 
 /// A course member (`GET /api/courses/{c}/members`, staff).

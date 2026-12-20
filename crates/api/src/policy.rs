@@ -18,6 +18,7 @@ use pedagog_core::recipe::policy::{
     Rules, spoken, workspace_key,
 };
 use pedagog_core::results::Results;
+use pedagog_core::view::student_view;
 use pedagog_store::db::assignments as db;
 use pedagog_store::{Assignment, CourseRole};
 use serde::Deserialize;
@@ -60,6 +61,31 @@ impl Policy {
     pub fn rules_for(&self, user: Option<i64>) -> Rules {
         let own = user.and_then(|u| self.students.get(&u));
         Rules::of(&self.file, &self.course, own)
+    }
+
+    /// Whether `user` picks by score (`count_attempt: highest`).
+    pub fn highest_for(&self, user: Option<i64>) -> bool {
+        self.rules_for(user).counting().highest()
+    }
+
+    /// Whether the student `user` may be told which submission counts: not
+    /// while their highest-scoring one counts and some of the score is hidden
+    /// from them (or unknown: no validation results), as which counts would
+    /// tell them about the hidden tests.
+    pub fn which_counts_shown(&self, user: Option<i64>) -> bool {
+        if !self.highest_for(user) {
+            return true;
+        }
+        let Some(tests) = &self.tests else {
+            return false;
+        };
+        let view = student_view(
+            tests,
+            &tests.visibilities(),
+            self.dates_for(user).ended(OffsetDateTime::now_utc()),
+            self.released_at.is_some(),
+        );
+        view.hidden_until.is_empty() && !view.hidden_never
     }
 
     /// `user`'s clock: their window and time limit.

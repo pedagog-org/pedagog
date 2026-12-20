@@ -292,21 +292,39 @@ pub struct ShowQuery {
     submission: Option<i64>,
 }
 
+/// The submission to show for `user`, and what counts.
+struct Chosen {
+    submission: Submission,
+    activated_by: Option<String>,
+    counts: bool,
+    /// Which counts isn't said (see [`Policy::which_counts_shown`]).
+    counts_hidden: bool,
+}
+
 /// The submission to show for `user`: one asked for (theirs, in this
-/// assignment), or the one that counts.
+/// assignment), or the one that counts. With `hide` (a student who may
+/// not be told which counts), the latest unless staff activated one.
 async fn chosen(
     state: &AppState,
     assignment: i64,
     user: i64,
     asked: Option<i64>,
-) -> Result<(Submission, Option<String>, bool), ApiError> {
+    hide: bool,
+) -> Result<Chosen, ApiError> {
     let counting = db::counting_for(&state.pool, assignment, user)
         .await
         .map_err(|e| internal("reading what counts", e))?;
+    let counts_hidden = hide && counting.as_ref().is_some_and(|c| c.activated_by.is_none());
+    let counting = counting.filter(|_| !counts_hidden);
     let id = match (asked, &counting) {
         (Some(id), _) => id,
         (None, Some(c)) => c.submission_id,
-        (None, None) => return Err(refused(StatusCode::NOT_FOUND, "no submissions yet")),
+        (None, None) => db::submissions_for_user(&state.pool, assignment, user)
+            .await
+            .map_err(|e| internal("reading the submissions", e))?
+            .first()
+            .map(|s| s.id)
+            .ok_or_else(|| refused(StatusCode::NOT_FOUND, "no submissions yet"))?,
     };
     let s = db::get_submission(&state.pool, id)
         .await
@@ -314,8 +332,12 @@ async fn chosen(
         .filter(|s| s.assignment_id == assignment && s.user_id == Some(user))
         .ok_or_else(|| refused(StatusCode::NOT_FOUND, format!("no submission {id} here")))?;
     let counts = counting.as_ref().is_some_and(|c| c.submission_id == s.id);
-    let by = counting.and_then(|c| c.activated_by).filter(|_| counts);
-    Ok((s, by, counts))
+    Ok(Chosen {
+        activated_by: counting.and_then(|c| c.activated_by).filter(|_| counts),
+        submission: s,
+        counts,
+        counts_hidden,
+    })
 }
 
 async fn latest_run(state: &AppState, s: &Submission) -> Result<Option<GradingRun>, ApiError> {
@@ -357,7 +379,12 @@ pub async fn show(
             ));
         }
     };
-    let (s, activated_by, counts) = chosen(&state, a.id, member.user.id, q.submission).await?;
+    let Chosen {
+        submission: s,
+        activated_by,
+        counts,
+        ..
+    } = chosen(&state, a.id, member.user.id, q.submission, false).await?;
     let run = latest_run(&state, &s).await?;
     // While it's queued or grading, the run before it (what staff can still read).
     let earlier = match &run {
@@ -467,6 +494,7 @@ pub async fn show(
         student_is_told: told,
         tests,
         rules: crate::student::rules(&state, &a).await?,
+        highest: p.highest_for(mine),
     };
     Ok(Json(page).into_response())
 }
@@ -480,11 +508,23 @@ pub async fn mine(
 ) -> Result<Response, ApiError> {
     let access = require(&state, &course, &current, Need::Member).await?;
     let a = find(&state, &access.course.id, &slug).await?;
-    let (s, activated_by, counts) = chosen(&state, a.id, current.user.id, q.submission).await?;
-    let run = latest_run(&state, &s).await?;
     let p = policy_of(&state, &a).await?;
-    let now = OffsetDateTime::now_utc();
     let mine = Some(current.user.id);
+    let Chosen {
+        submission: s,
+        activated_by,
+        counts,
+        counts_hidden,
+    } = chosen(
+        &state,
+        a.id,
+        current.user.id,
+        q.submission,
+        !p.which_counts_shown(mine),
+    )
+    .await?;
+    let run = latest_run(&state, &s).await?;
+    let now = OffsetDateTime::now_utc();
     let ended = p.dates_for(mine).ended(now);
     let released = p.released_at.is_some();
     let (status, view, why) = match &run {
@@ -533,6 +573,7 @@ pub async fn mine(
             .and_then(parsed)
             .and_then(|r| r.run_error_for_students().map(str::to_owned)),
         results: view,
+        counts_hidden,
     })
     .into_response())
 }
@@ -1435,6 +1476,69 @@ mod tests {
         let mine = json(get(&format!("{url}{BASE}/my-results"), &alice).await).await;
         assert_eq!(mine["results"]["tests"].as_array().unwrap().len(), 2);
         assert_eq!(mine["results"]["tests"][1]["error"], "assert 3 == 4");
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn under_highest_students_arent_told_which_counts_while_scores_are_hidden(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let (a, b) = course(&pool).await?;
+        sqlx::query("UPDATE assignments SET policy_overrides = $2::jsonb WHERE id = $1")
+            .bind(a)
+            .bind(r#"{"count_attempt": "highest"}"#)
+            .execute(&pool)
+            .await?;
+        let best = graded(&pool, a, b, "alice@ufl.edu", None).await?;
+        let latest = graded(&pool, a, b, "alice@ufl.edu", Some(ErrorKind::Load)).await?;
+        let (url, outbox) = serve(pool.clone()).await;
+        let alice = login(&url, &outbox, "alice@ufl.edu").await;
+
+        // No validation results: what's hidden isn't known, so nothing is said.
+        let mine: MyResults = serde_json::from_value(
+            json(get(&format!("{url}{BASE}/my-results"), &alice).await).await,
+        )
+        .unwrap();
+        assert_eq!(
+            (mine.submission, mine.counts, mine.counts_hidden),
+            (latest, false, true)
+        );
+        let list: Vec<SubmissionRow> = serde_json::from_value(
+            json(get(&format!("{url}{BASE}/submissions"), &alice).await).await,
+        )
+        .unwrap();
+        assert!(list.iter().all(|r| !r.counts), "no ★ on any of them");
+        let page: StudentAssignmentPage =
+            serde_json::from_value(json(get(&format!("{url}{BASE}"), &alice).await).await).unwrap();
+        assert!(page.highest);
+        assert_eq!(page.assignment.mine.unwrap().submission, latest);
+
+        // Staff see which, and why.
+        let prof = login(&url, &outbox, "prof@ufl.edu").await;
+        let staff = json(get(&format!("{url}{BASE}/results/alice@ufl.edu"), &prof).await).await;
+        assert_eq!(
+            (staff["submission"].as_i64(), staff["counts"].as_bool()),
+            (Some(best), Some(true))
+        );
+        assert_eq!(staff["highest"], true);
+
+        // With every score shown to students, they're told.
+        let visible = RESULTS
+            .replace(r#""score": "after_publish""#, r#""score": "visible""#)
+            .replace(r#""score": "hidden""#, r#""score": "visible""#);
+        sqlx::query("UPDATE assignment_builds SET results = $2::jsonb WHERE id = $1")
+            .bind(b)
+            .bind(&visible)
+            .execute(&pool)
+            .await?;
+        let mine: MyResults = serde_json::from_value(
+            json(get(&format!("{url}{BASE}/my-results"), &alice).await).await,
+        )
+        .unwrap();
+        assert_eq!(
+            (mine.submission, mine.counts, mine.counts_hidden),
+            (best, true, false)
+        );
         Ok(())
     }
 
