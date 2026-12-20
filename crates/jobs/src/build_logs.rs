@@ -124,7 +124,11 @@ pub async fn serve(
             .await
             .map_err(|e| internal("reading the build", e))?
             .ok_or_else(|| refused(StatusCode::NOT_FOUND, format!("no build {build}")))?;
-        let lines = running(&b, phase).then(|| state.builder.follow_logs(&job_of(&b, phase)));
+        let lines = running(&b, phase).then(|| {
+            state
+                .builder
+                .follow_logs(&job_of(&b, phase), Some(&b.started_at))
+        });
         return Ok(sse(frames(lines)).into_response());
     }
     let text = match stored(&state, build, phase).await? {
