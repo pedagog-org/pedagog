@@ -11,6 +11,7 @@ use super::policies_fit::{
     Layers, edits, extensions, own_note, own_warning, wide_note, wide_warnings,
 };
 use super::policies_limits::LimitRow;
+use crate::components::dropzone::{Dropzone, Takes};
 use crate::components::icons::Icon;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -786,9 +787,7 @@ fn import(
     done: impl Fn() + Copy + Send + Sync + 'static,
 ) -> (String, AnyView, AnyView) {
     let file = RwSignal::new_local(None::<web_sys::File>);
-    let over = RwSignal::new(false);
     let preview = RwSignal::new(None::<PolicyImport>);
-    let input = NodeRef::<leptos::html::Input>::new();
     let path = format!("{base}/policy/students/import");
     let send = move |dry: bool| {
         let Some(f) = file.get_untracked() else {
@@ -818,29 +817,21 @@ fn import(
     let body = view! {
         {move || match file.get() {
             None => view! {
-                <div class=move || if over.get() { "drop is-over" } else { "drop" }
-                    on:dragover=move |e: web_sys::DragEvent| { e.prevent_default(); over.set(true); }
-                    on:dragleave=move |_| over.set(false)
-                    on:drop=move |e: web_sys::DragEvent| {
-                        e.prevent_default();
-                        over.set(false);
-                        take(e.data_transfer().and_then(|d| d.files()).and_then(|l| l.get(0)));
-                    }>
-                    <span class="dz-ic" aria-hidden="true"><Icon name="upload"/></span>
-                    <span class="strong">"Drop the CSV file here"</span>
-                    <span class="small muted">"a .csv file"</span>
-                    <button class="btn btn-sm" type="button" on:click=move |_| { if let Some(i) = input.get() { i.click(); } }>"Choose file"</button>
-                </div>
+                <Dropzone title="Drop the CSV file here" hint="a .csv file" takes=Takes::OneFile accept=".csv,text/csv"
+                    compact=true on_files=Callback::new(move |p: Vec<crate::upload::Picked>| take(p.first().map(|p| (*p.file).clone())))/>
             }.into_any(),
             Some(f) => view! {
-                <ul class="filelist"><li>
-                    <span class="fn">{f.name()}</span>
-                    <button class="btn-link small" type="button" on:click=move |_| take(None)>"Choose another"</button>
-                </li></ul>
+                <ul class="filelist">
+                    <li>
+                        <span class="fn">{f.name()}</span>
+                        <span class="row g-2 nw">
+                            <span class="xs faint">{crate::describe::size(f.size() as u64)}</span>
+                            <button class="btn-link small" type="button" on:click=move |_| take(None)>"Choose another"</button>
+                        </span>
+                    </li>
+                </ul>
             }.into_any(),
         }}
-        <input type="file" accept=".csv,text/csv" class="sr-only" tabindex="-1" aria-hidden="true" node_ref=input
-            on:change=move |_| take(input.get_untracked().and_then(|i| i.files()).and_then(|l| l.get(0)))/>
         <details class="fmt" open>
             <summary class="small">"The file’s format"</summary>
             <div class="stack g-2 small">
