@@ -12,6 +12,10 @@ rules:
   - apiGroups: [""]
     resources: [services, endpoints, secrets, namespaces, pods, nodes]
     verbs: [get, list, watch]
+  # Traefik finds a Service's pods through EndpointSlices; without this it routes nothing.
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list, watch]
   - apiGroups: [networking.k8s.io]
     resources: [ingressclasses, ingresses]
     verbs: [get, list, watch]
