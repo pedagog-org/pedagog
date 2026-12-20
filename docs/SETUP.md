@@ -608,8 +608,8 @@ host, `<assignment>-<code>.ws.<hostname>`, through Traefik.
 3. **Capacity:** the `pedagog-sessions` quota (`deploy/base/sessions/resource-quota.yaml`)
    is how many sessions run at once: eight at the default 0.25 CPU and 512 MiB each.
    Raise it with your nodes.
-4. **Network policies:** the namespace lets only Traefik in and nothing out; as for test
-   runs, the CNI must enforce NetworkPolicy (k3s does).
+4. **Network policies:** the namespace lets only Traefik in, and out only to the api (no
+   DNS); as for test runs, the CNI must enforce NetworkPolicy (k3s does).
 
 ---
 

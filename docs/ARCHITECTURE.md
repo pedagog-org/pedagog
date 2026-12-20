@@ -832,7 +832,7 @@ In place ahead of sessions themselves (`docs/plans/2026-12-15-workspace-sessions
   - a ResourceQuota (eight sessions at the defaults), which the sessions controller admits against;
   - a LimitRange with the defaults (0.25 CPU and 512 MiB requested, 1 CPU and 1.5 GiB limit);
   - Pod Security `baseline` enforced, `restricted` warned;
-  - NetworkPolicies: nothing in but Traefik, and nothing out, DNS included. A session's own egress (`session.network`) and the agent's endpoint get their own policies when they arrive.
+  - NetworkPolicies: nothing in but Traefik, and nothing out but the api, where the agent's endpoint lives (it's authenticated, unlike jobs' `/internal` routes). No DNS, since it would be a channel out of an exam: the agent gets the api's address in its environment. A session's own egress (`session.network`) gets its own policies when it arrives; allowed hosts need Cilium DNS name rules.
 - **RBAC:** `jobs` (the sessions controller) may manage pods, volumes, Services, IngressRoutes, Jobs and NetworkPolicies there, and read its quota; not Secrets.
 - **Applying:** `cargo xtask kind-deploy` applies the CRDs (cert-manager's, Traefik's) and waits for cert-manager's webhook before the overlay, whose Certificates and Issuers need both.
 - **Tested** by the kind e2e's sessions lane: a pod behind an IngressRoute with ForwardAuth (a stand-in auth service for now) over TLS, and the namespace's isolation and RBAC.
