@@ -378,6 +378,24 @@ pub enum MadeCurrent {
     Rebuilding { build: i64, cancelled: Option<i64> },
 }
 
+/// `POST …/assignments/{a}/release`: what releasing results did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Released {
+    pub released: bool,
+    /// It was released before (nobody is emailed again).
+    pub already: bool,
+    /// Students emailed that results are out.
+    pub told: usize,
+}
+
+/// `DELETE …/assignments/{a}/release`: taking a release back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unreleased {
+    pub released: bool,
+    /// Set when it was released, so students may have seen the results.
+    pub warning: Option<String>,
+}
+
 /// A build attempt as staff lists show it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildSummary {
