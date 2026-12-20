@@ -851,8 +851,8 @@ fn run_builds(cmd: BuildsCmd) -> Result<()> {
 }
 
 /// Follow `build`'s `phase` to stderr while `hammer upload --wait --logs`
-/// waits; a phase over already (it can end between two polls) prints its
-/// stored log.
+/// waits; a phase over already (it can end between two polls), or one whose
+/// follow ended before its pod's log could be read, prints its stored log.
 fn follow_to_stderr(
     to: &upload::Endpoint,
     course: &str,
@@ -861,16 +861,30 @@ fn follow_to_stderr(
     phase: &str,
 ) {
     let path = build_log::path(&segment(course), &segment(assignment), build, phase);
-    let mut err = std::io::stderr().lock();
-    match build_log::follow(to, &path, |line| {
-        let _ = writeln!(err, "{line}");
-    }) {
-        Ok(build_log::Followed::Ended) => {}
-        Ok(build_log::Followed::NotRunning) => stored_to_stderr(to, &path),
+    let mut printed = 0usize;
+    let followed = {
+        let mut err = std::io::stderr().lock();
+        build_log::follow(to, &path, |line| {
+            printed += 1;
+            let _ = writeln!(err, "{line}");
+        })
+    };
+    match followed {
+        Ok(how) if needs_stored(&how, printed) => stored_to_stderr(to, &path),
+        Ok(_) => {}
         Err(e) => {
-            let _ = writeln!(err, "(the {phase} log couldn't be followed: {e})");
+            let _ = writeln!(
+                std::io::stderr(),
+                "(the {phase} log couldn't be followed: {e})"
+            );
         }
     }
+}
+
+/// Whether a followed phase still needs its stored log: it wasn't running,
+/// or its follow ended without a line (the pod's log couldn't be read).
+fn needs_stored(how: &build_log::Followed, printed: usize) -> bool {
+    matches!(how, build_log::Followed::NotRunning) || printed == 0
 }
 
 /// A phase's stored log to stderr, if it has one.
@@ -1389,6 +1403,17 @@ fn emit_warning(message: &str, help: &str, quiet: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_follow_that_printed_nothing_falls_back_to_the_stored_log() {
+        use build_log::Followed::{Ended, NotRunning};
+        assert!(!needs_stored(&Ended, 12));
+        assert!(
+            needs_stored(&Ended, 0),
+            "ended before the pod's log was read"
+        );
+        assert!(needs_stored(&NotRunning, 0));
+    }
 
     fn store_with_platform_files(per_ingredient: &[&str]) -> RecipeStore {
         let dir = std::env::temp_dir().join(format!(
