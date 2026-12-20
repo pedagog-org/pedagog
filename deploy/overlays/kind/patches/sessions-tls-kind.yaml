@@ -1,0 +1,13 @@
+# kind: the session hosts are *.ws.localhost, signed by the cluster's own CA
+# (sessions-tls.yaml).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: ws-tls
+  namespace: pedagog-sessions
+spec:
+  dnsNames:
+    - "*.ws.localhost"
+  issuerRef:
+    kind: Issuer
+    name: ws-ca

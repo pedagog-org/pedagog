@@ -1,0 +1,14 @@
+# kind has no load balancer: Traefik's websecure port is a fixed NodePort that
+# the cluster maps to localhost:18443 (deploy/kind/cluster.yaml).
+apiVersion: v1
+kind: Service
+metadata:
+  name: traefik-service
+  namespace: pedagog-system
+spec:
+  type: NodePort
+  ports:
+    - name: websecure
+      port: 443
+      targetPort: websecure
+      nodePort: 30443
