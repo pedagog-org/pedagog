@@ -1,5 +1,7 @@
 //! A registry interface for the tests. `FAKE_REGISTRY` makes it misbehave:
-//! `crash`, `garbage` or `contract-2`.
+//! `crash`, `garbage` or `contract-2`. `versions` of `slow.ext` takes a minute
+//! and logs `fake-registry: slow.ext was dropped` if dropped first; of
+//! `panic.ext` it panics.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -10,6 +12,17 @@ use pedagog_registry::v1::{
 };
 
 struct Fake;
+
+/// Logs when the call holding it is dropped before it finishes.
+struct Unfinished(bool);
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        if !self.0 {
+            eprintln!("fake-registry: slow.ext was dropped");
+        }
+    }
+}
 
 fn file(name: &str, provenance: Option<Provenance>) -> File {
     File {
@@ -37,7 +50,7 @@ fn signed(name: &str) -> Provenance {
 }
 
 impl Registry for Fake {
-    fn versions(&self, id: &str) -> Result<Vec<Version>, Error> {
+    async fn versions(&self, id: &str) -> Result<Vec<Version>, Error> {
         match id {
             "ok.ext" => Ok(vec![
                 Version {
@@ -55,6 +68,14 @@ impl Registry for Fake {
                     requires: BTreeMap::new(),
                 },
             ]),
+            "slow.ext" => {
+                let mut unfinished = Unfinished(false);
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                unfinished.0 = true;
+                Ok(vec![])
+            }
+            #[allow(clippy::panic)]
+            "panic.ext" => panic!("panicking on purpose"),
             "flaky.ext" => Err(Error::Unavailable {
                 why: "rate limited".into(),
                 retry_after: Some(30),
@@ -63,7 +84,7 @@ impl Registry for Fake {
         }
     }
 
-    fn lock(&self, wanted: &[Wanted], context: &Context) -> Result<Vec<Locked>, Error> {
+    async fn lock(&self, wanted: &[Wanted], context: &Context) -> Result<Vec<Locked>, Error> {
         if context.requires.get("vscode").map(String::as_str) == Some("1.0.0") {
             return Err(Error::Incompatible {
                 why: "ok.ext 1.0.0 needs vscode ^1.90.0".into(),
@@ -113,7 +134,7 @@ impl Registry for Fake {
     }
 
     /// A signature here is `signed:` and then the file's contents.
-    fn verify(
+    async fn verify(
         &self,
         file: &File,
         path: &Path,
@@ -152,7 +173,7 @@ impl Registry for Fake {
         }
     }
 
-    fn signals(&self, ids: &[String]) -> Result<Vec<Signal>, Error> {
+    async fn signals(&self, ids: &[String]) -> Result<Vec<Signal>, Error> {
         Ok(ids
             .iter()
             .filter_map(|id| match id.as_str() {

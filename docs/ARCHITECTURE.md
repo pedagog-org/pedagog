@@ -645,13 +645,16 @@ Built images are stored in the cluster's internal registry, tagged by their imag
 
 Packages (VS Code extensions, later Python libraries) come from **registries** (Open VSX,
 PyPI), each with a small registry interface Pedagog calls through a versioned Rust contract
-([plan](plans/2026-12-19-packages-and-registries.md)). Only the contract exists so far:
-`crates/registry` (`pedagog-registry`), small (serde only) because registry interfaces
-depend on it. Each interface will have its own repo, mounted as a submodule at
-`registries/<id>`.
+([plan](plans/2026-12-19-packages-and-registries.md),
+[interfaces](plans/2026-12-20-registry-interfaces.md)). Only the contract exists so far:
+`crates/registry` (`pedagog-registry`), small (serde and tokio, unless a feature is on)
+because registry interfaces depend on it. Each interface will have its own repo, mounted
+as a submodule at `registries/<id>`.
 
 - **One module per contract version** (`v1`, later `v2`). Each has the types, the
-  `Registry` trait, `serve` and `Client`. New optional fields and new target or signal
+  `Registry` trait, `serve` and `Client`. Everything is async: an interface implements
+  `Registry` with `async fn`s whose futures are `Send`, and `Client`'s calls are async
+  for every runner. New optional fields and new target or signal
   names don't change the number (unknown names are kept as `Other`); anything that
   breaks an older peer does.
 - **Four operations:** `versions` (what exists: pre-release, licence, targets, what it
@@ -669,17 +672,29 @@ depend on it. Each interface will have its own repo, mounted as a submodule at
   stores it and passes it back to `verify`.
 - **An interface** is `fn main() { pedagog_registry::v1::serve(MyRegistry::new()) }`: one
   request on stdin, one answer on stdout (JSON, which nobody writes by hand), logs on
-  stderr. Both carry `contract: 1`; another number is an error naming both. It exits 0
-  whenever it answered, errors included, so a non-zero exit is a crash.
+  stderr, on a single-threaded tokio runtime. Both carry `contract: 1`; another number is
+  an error naming both. It exits 0 whenever it answered, errors included, so a non-zero
+  exit is a crash.
 - **`Client`** runs an interface per call through a `Runner`: a process (`<program>
   <operation>`, for tests and local use) or a container (`<engine> run --rm -i <image>
   <operation>`, the engine from `PEDAGOG_ENGINE`, default podman). `verify` passes the
   file's and the signature's paths; the container runner mounts their folders read-only
-  under `/pedagog/verify/<role>` and rewrites the paths. Crashes, unreadable answers and
-  another contract come back as `CallError`s, with the end of the interface's log.
-- **Not yet:** fencing (only the registry's hosts, a time limit) and a client for an
-  instance's always-on registries through the api. That client will need its own way to
-  upload the files `verify` reads, since a Deployment can't mount the caller's folders.
+  under `/pedagog/verify/<role>` and rewrites the paths. Dropping a call kills its
+  process. Crashes, unreadable answers and another contract come back as `CallError`s,
+  with the end of the interface's log.
+- **Over HTTP**, for interfaces that stay up: with the feature `listen` (axum, tokio),
+  `<interface> listen` serves `POST /v1/<operation>`, taking the JSON stdin would and
+  answering the JSON stdout would, and `GET /ready`, on `PEDAGOG_LISTEN` (default
+  `0.0.0.0:8080`). The registry must be `Send + Sync + 'static`, since calls share it.
+  Each call is its own task with a time limit, `PEDAGOG_CALL_DEADLINE` seconds (default
+  15): past it the call is dropped, which cancels its upstream requests, and the answer
+  is `Unavailable`. A call whose caller hangs up is dropped too, and a panic answers 500.
+  `verify` is refused, since it reads files shared with the interface. With the feature
+  `http` (reqwest, plain HTTP), `Client::http(url)` calls one through an `HttpRunner`,
+  which waits 20 s; a non-2xx status is a crash.
+- **Not yet:** fencing (only the registry's hosts) and the instance running its enabled
+  interfaces and calling them through the api. `verify` over HTTP waits for builds from
+  locks, since a Deployment can't mount the caller's folders.
 
 ### Packages in Assignments and Recipes
 
