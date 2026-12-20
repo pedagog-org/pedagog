@@ -1080,15 +1080,16 @@ fn run_submit(args: SubmitArgs) -> Result<()> {
     if args.not_an_attempt {
         params.push(("attempt", "false"));
     }
+    if args.over_limit {
+        params.push(("over_limit", "true"));
+    }
     let course_id = segment(&course.id);
     let submitted = submit::send(&to, &course_id, &segment(&args.assignment), &params, &files)
         .map_err(|e| {
-            let skippable = e.contains("missing required files") || e.contains("the limit is");
-            if args.for_.is_some() && !args.skip_rules && skippable {
-                miette!("{e}\n  (staff can send it anyway with --skip-rules)")
-            } else {
-                miette!("{e}")
-            }
+            miette!(
+                "{}",
+                submit::hinted(&e, args.for_.is_some(), args.skip_rules)
+            )
         })?;
     for line in submit::describe(&submitted) {
         println!("{line}");

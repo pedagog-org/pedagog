@@ -265,6 +265,23 @@ pub fn outcome(run: &Run) -> (bool, Vec<String>) {
     (true, lines)
 }
 
+/// A refusal, with the flag that gets past it when staff send for a student
+/// (`for_`): --skip-rules for the rules, --over-limit or --not-an-attempt
+/// past their attempts.
+pub fn hinted(error: &str, for_: bool, skip_rules: bool) -> String {
+    let skippable = error.contains("missing required files") || error.contains("the limit is");
+    if for_ && !skip_rules && skippable {
+        format!("{error}\n  (staff can send it anyway with --skip-rules)")
+    } else if for_ && error.contains("has no attempts left") {
+        format!(
+            "{error}\n  (send it over their limit with --over-limit, or as not one of their \
+             attempts with --not-an-attempt)"
+        )
+    } else {
+        error.to_owned()
+    }
+}
+
 /// The receipt as lines for the terminal.
 pub fn describe(s: &Submitted) -> Vec<String> {
     let mut lines = vec![format!(
@@ -392,6 +409,23 @@ mod tests {
                 true,
                 vec!["graded; results aren't shown to students yet".to_owned()]
             )
+        );
+    }
+
+    #[test]
+    fn refusals_name_the_flag_that_gets_past_them() {
+        let over = "a@ufl.edu has no attempts left at Linked List: this would be attempt 4 of their 3. \
+                    Send it over their limit (over_limit=true), or as not one of their attempts (attempt=false)";
+        let said = hinted(over, true, false);
+        assert!(
+            said.contains("--over-limit") && said.contains("--not-an-attempt"),
+            "{said}"
+        );
+        assert_eq!(hinted(over, false, false), over, "not sending for anyone");
+        assert!(hinted("missing required files: a.py", true, false).contains("--skip-rules"));
+        assert_eq!(
+            hinted("missing required files: a.py", true, true),
+            "missing required files: a.py"
         );
     }
 

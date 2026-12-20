@@ -274,10 +274,13 @@ pub struct SubmitArgs {
     #[arg(long, requires = "for_")]
     pub skip_rules: bool,
 
-    /// With --for: don't use one of their attempts (by default it does, though
-    /// staff are never refused at the limit).
+    /// With --for: don't use one of their attempts (by default it does).
     #[arg(long, requires = "for_")]
     pub not_an_attempt: bool,
+
+    /// With --for: use one of their attempts though they have none left.
+    #[arg(long, requires = "for_", conflicts_with = "not_an_attempt")]
+    pub over_limit: bool,
 
     /// Wait for grading and print the outcome; fail if the run couldn't be graded.
     #[arg(short = 'w', long)]
@@ -858,6 +861,27 @@ mod tests {
         assert_eq!(
             submit(&["--for", "a@ufl.edu", "--not-an-attempt"]).ok(),
             Some(true)
+        );
+    }
+
+    #[test]
+    fn over_limit_goes_with_submitting_for_a_student_that_counts() {
+        let parse = |extra: &[&str]| {
+            let mut args = vec!["hammer", "submit", "ll", "a.py"];
+            args.extend_from_slice(extra);
+            Cli::try_parse_from(args).map(|c| match c.command {
+                Command::Submit(s) => s.over_limit,
+                _ => unreachable!(),
+            })
+        };
+        assert!(parse(&["--over-limit"]).is_err(), "needs --for");
+        assert_eq!(
+            parse(&["--for", "a@ufl.edu", "--over-limit"]).ok(),
+            Some(true)
+        );
+        assert!(
+            parse(&["--for", "a@ufl.edu", "--over-limit", "--not-an-attempt"]).is_err(),
+            "not one of their attempts goes over nothing"
         );
     }
 }
