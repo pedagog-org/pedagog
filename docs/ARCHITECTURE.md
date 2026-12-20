@@ -853,14 +853,14 @@ tests:
       test_sort.py:12, in test_sort
           sort(values)
     trace: "..."           # how the score was calculated; staff only
-    visibility: { score: visible, feedback: visible, stdout: visible, error: after_end }
+    visibility: { score: visible, feedback: visible, stdout: visible, error: after_end, name: visible }
 artifacts:
   - id: valgrind_log
     label: Valgrind output
     path: valgrind.log
 ```
 
-Per-test visibility is defined in the test suite source code, and only there. The `visibility` field is required on every test entry in the results file.
+Per-test visibility is defined in the test suite source code, and only there. The `visibility` field is required on every test entry in the results file; its `name` is optional (`visible` when absent).
 
 - **Parts** (format 3): an item may hold parts, to 8 levels below its test. A part's score is its own checks (its `points`) plus its parts', clamped; its `max` is its own points plus its parts' counted max. A student sees a part's score only where its own `visibility` and every level above allow it; a part whose score is hidden is left out of their totals (and "hidden until" says when). Its steps and parts show only where its `feedback` does too. `recipes/examples/subspaces-python` uses all of it (a reused rubric with `worth=`, a part with its own points, one hidden until release, one extra credit), and the end-to-end tests grade it.
 - **Limits:** results.yaml over 4 MiB is refused unread (the run is `invalid`), and parts deeper than 8 levels make the results invalid.
