@@ -82,6 +82,7 @@ pub(crate) fn shown(p: &Policy, user: Option<i64>, run: &GradingRun) -> Option<S
     Some(Shown {
         score: view.score,
         total: view.total,
+        points_total: view.points_total,
     })
 }
 
@@ -1507,6 +1508,15 @@ mod tests {
         let mine = json(get(&format!("{url}{BASE}/my-results"), &alice).await).await;
         assert_eq!(mine["results"]["tests"].as_array().unwrap().len(), 2);
         assert_eq!(mine["results"]["tests"][1]["error"], "assert 3 == 4");
+        assert_eq!(
+            (
+                mine["results"]["score"].as_f64(),
+                mine["results"]["total"].as_f64(),
+                mine["results"]["points_total"].as_f64()
+            ),
+            (Some(5.0), Some(6.0), Some(9.0)),
+            "released: edge's 3 points stay hidden for good"
+        );
         Ok(())
     }
 
@@ -1768,7 +1778,8 @@ mod tests {
                 RunState::Graded,
                 Some(Shown {
                     score: 2.0,
-                    total: 2.0
+                    total: 2.0,
+                    points_total: Some(9.0)
                 }),
                 1
             ),
@@ -1793,7 +1804,8 @@ mod tests {
             (
                 Some(Shown {
                     score: 2.0,
-                    total: 2.0
+                    total: 2.0,
+                    points_total: Some(9.0)
                 }),
                 None
             ),

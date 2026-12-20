@@ -184,6 +184,38 @@ pub struct StudentView {
     /// release, never). Ones worth nothing aren't mentioned at all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden: Vec<HiddenGroup>,
+    /// While some points are hidden: the total with them (`total` is the
+    /// shown tests').
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points_total: Option<f64>,
+}
+
+/// Points as said: `2`, `2.5`, `0.67`.
+pub fn points(n: f64) -> String {
+    let n = (n * 100.0).round() / 100.0;
+    if n.fract() == 0.0 {
+        format!("{n:.0}")
+    } else {
+        format!("{n}")
+    }
+}
+
+/// A student's score: "10 / 10", or while some points are hidden, "8 / 8 now
+/// · 10 points total".
+pub fn score_said(score: f64, total: f64, points_total: Option<f64>) -> String {
+    match points_total {
+        Some(all) => {
+            let one = (all - 1.0).abs() < f64::EPSILON;
+            format!(
+                "{} / {} now · {} point{} total",
+                points(score),
+                points(total),
+                points(all),
+                if one { "" } else { "s" }
+            )
+        }
+        None => format!("{} / {}", points(score), points(total)),
+    }
 }
 
 /// When hidden tests' results will show.
@@ -235,15 +267,9 @@ pub struct NamedHidden {
 }
 
 /// " · 6 points, plus up to 2 extra credit".
-fn worth_said(points: f64, extra_credit: f64) -> String {
-    let n = |n: f64| {
-        let n = (n * 100.0).round() / 100.0;
-        if n.fract() == 0.0 {
-            format!("{n:.0}")
-        } else {
-            format!("{n}")
-        }
-    };
+fn worth_said(pts_worth: f64, extra_credit: f64) -> String {
+    let n = points;
+    let points = pts_worth;
     let pts = || {
         let one = (points - 1.0).abs() < f64::EPSILON;
         format!("{} point{}", n(points), if one { "" } else { "s" })
@@ -460,6 +486,7 @@ pub fn student_view(
         hidden_until: Vec::new(),
         hidden_never: false,
         hidden: Vec::new(),
+        points_total: None,
     };
     let mut held = Vec::new();
     for (t, v) in results.tests.iter().zip(visibility) {
@@ -503,6 +530,12 @@ pub fn student_view(
         });
     }
     view.hidden = groups(held);
+    let hidden_points: f64 = view
+        .hidden
+        .iter()
+        .map(|g| g.points + g.named.iter().map(|t| t.points).sum::<f64>())
+        .sum();
+    view.points_total = (hidden_points > 0.0).then_some(view.total + hidden_points);
     for g in &view.hidden {
         match g.until {
             Until::Deadline => view.hidden_until.push("the deadline".to_owned()),
@@ -1080,6 +1113,29 @@ mod tests {
         // hidden, but its feedback shows), so there's nothing to say.
         let released = ScoresNote::of(&r, true, true);
         assert!(released.lines().is_empty(), "{:?}", released.lines());
+    }
+
+    #[test]
+    fn the_score_says_the_real_total_while_points_are_hidden() {
+        let r = kinds();
+        let said = |ended, released| {
+            let v = student_view(&r, &r.visibilities(), ended, released);
+            score_said(v.score, v.total, v.points_total)
+        };
+        assert_eq!(
+            said(false, false),
+            "0 / 12 now · 14 points total",
+            "g's 2 points wait for release"
+        );
+        assert_eq!(said(true, true), "0 / 14", "released: nothing hidden");
+        assert_eq!(score_said(1.0, 1.0, Some(1.0)), "1 / 1 now · 1 point total");
+        assert_eq!(score_said(8.5, 10.0, None), "8.5 / 10");
+
+        // Hidden extra credit isn't part of the total.
+        let mut extra = held_back();
+        extra.tests.retain(|t| t.node == "a" || t.node == "c");
+        let v = student_view(&extra, &extra.visibilities(), false, false);
+        assert_eq!(v.points_total, Some(3.0), "a's hidden part only");
     }
 
     #[test]

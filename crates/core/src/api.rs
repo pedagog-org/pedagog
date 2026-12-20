@@ -114,6 +114,16 @@ pub enum RunState {
 pub struct Shown {
     pub score: f64,
     pub total: f64,
+    /// While some points are hidden: the total with them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points_total: Option<f64>,
+}
+
+impl Shown {
+    /// "10 / 10", or "8 / 8 now · 10 points total".
+    pub fn said(&self) -> String {
+        crate::view::score_said(self.score, self.total, self.points_total)
+    }
 }
 
 /// A student's own standing on an assignment: the submission that counts
