@@ -176,17 +176,17 @@ fn host_target() -> Result<Target> {
 fn check_every_target(
     assignment: &AssignmentYaml,
     store: &RecipeStore,
-) -> std::result::Result<Vec<String>, ResolveError> {
+) -> std::result::Result<Vec<String>, Box<ResolveError>> {
     let mut missing = Vec::new();
     for target in Target::ALL {
         match resolve(assignment, store, target) {
             Ok(_) => {}
             Err(e @ ResolveError::MissingTarget { .. }) => missing.push((target, e)),
-            Err(e) => return Err(e),
+            Err(e) => return Err(Box::new(e)),
         }
     }
     if missing.len() == Target::ALL.len() {
-        return Err(missing.remove(0).1);
+        return Err(Box::new(missing.remove(0).1));
     }
     Ok(missing
         .iter()
@@ -1143,7 +1143,7 @@ fn run_upload(args: UploadArgs) -> Result<()> {
         let dirs = recipe_dirs(&args.recipes, args.quiet)?;
         let store = RecipeStore::load(&dirs)
             .map_err(|errs| miette!("failed to load {} recipe file(s)", errs.len()))?;
-        for warning in check_every_target(&assignment, &store).map_err(resolve_report)? {
+        for warning in check_every_target(&assignment, &store).map_err(|e| resolve_report(*e))? {
             emit_warning(
                 &warning,
                 "The instance builds on its own processor; on that one, the build fails.",
@@ -1302,7 +1302,7 @@ mod tests {
             &store_with_platform_files(&["linux-arm64", "linux-x64"]),
         );
         assert!(
-            matches!(none, Err(ResolveError::MissingTarget { .. })),
+            none.is_err_and(|e| matches!(*e, ResolveError::MissingTarget { .. })),
             "no target has every file"
         );
     }
