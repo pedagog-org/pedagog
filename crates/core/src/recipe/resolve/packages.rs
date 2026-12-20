@@ -140,6 +140,29 @@ pub fn resolve_packages(
     }
 }
 
+/// Until builds install packages, a valid list is accepted with this warning.
+pub fn packages_warning(packages: &[ResolvedPackage]) -> Option<String> {
+    let mut names: Vec<&str> = Vec::new();
+    for name in packages.iter().map(|p| p.package.name.as_str()) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    (!names.is_empty()).then(|| format!("packages aren't installed yet: {}", names.join(", ")))
+}
+
+/// Each problem on its line, with its help indented below it.
+pub fn packages_report(errors: &[PackageError]) -> String {
+    errors
+        .iter()
+        .map(|e| match e.help() {
+            Some(help) => format!("{e}\n  help: {help}"),
+            None => e.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 struct Context<'a> {
     store: &'a RecipeStore,
     selected: &'a [ToolchainRef],
@@ -747,6 +770,27 @@ mod tests {
     fn every_packages_problem_is_reported() {
         let errs = check("upload", "[]", "[npm:x@1, vscode:a.b@1, pypi:numpy]").unwrap_err();
         assert_eq!(errs.len(), 3, "{errs:?}");
+        let report = packages_report(&errs);
+        assert!(
+            report.starts_with("package npm:x@1: no registry has namespace \"npm\"\n  help: namespaces: vscode (open-vsx), pypi (pypi)\npackage vscode:a.b@1: "),
+            "{report}"
+        );
+        assert_eq!(report.lines().count(), 6, "{report}");
+    }
+
+    #[test]
+    fn valid_packages_warn_that_they_arent_installed_yet() {
+        let ok = check(
+            "workspace",
+            "[python:3.12]",
+            "[pypi:numpy@1.26.4, vscode:ms-python.python@2025.6.1]",
+        )
+        .unwrap();
+        assert_eq!(
+            packages_warning(&ok).unwrap(),
+            "packages aren't installed yet: numpy, ms-python.python"
+        );
+        assert_eq!(packages_warning(&[]), None);
     }
 
     #[test]

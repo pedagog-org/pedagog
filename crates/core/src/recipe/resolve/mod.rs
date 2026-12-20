@@ -24,7 +24,9 @@ mod error;
 mod packages;
 pub(crate) mod params;
 pub use error::{ConflictEntry, ResolveError};
-pub use packages::{PackageError, ResolvedPackage, resolve_packages};
+pub use packages::{
+    PackageError, ResolvedPackage, packages_report, packages_warning, resolve_packages,
+};
 use params::{interpolate, interpolate_args, resolve_params};
 
 const STUDENT_USER: &str = "student";
