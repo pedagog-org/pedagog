@@ -238,7 +238,7 @@ mod tests {
 
     #[test]
     fn newest_first_orders_semver_then_text() {
-        let mut vs = vec![
+        let mut vs = [
             version("0.3.99"),
             version("weird"),
             version("0.3.3113"),

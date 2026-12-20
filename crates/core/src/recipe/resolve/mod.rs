@@ -181,6 +181,7 @@ fn toolchain_layers(
     target: Target,
 ) -> Result<Vec<Layer>, ResolveError> {
     let picked = pick_toolchains(selections, testing, os.id, store)?;
+    check_yanks(&picked, os.id, store)?;
     check_versions(&picked)?;
     picked
         .into_iter()
@@ -331,6 +332,29 @@ fn add_picked<'a>(
             allow_coexist: pick.allow_coexist,
         }),
     }
+}
+
+/// Checks and builds refuse a yanked toolchain, and say what to use instead.
+fn check_yanks(picked: &[Picked], os: &OsId, store: &RecipeStore) -> Result<(), ResolveError> {
+    let Some(p) = picked.iter().find(|p| !p.recipe.yanked.is_empty()) else {
+        return Ok(());
+    };
+    let others = store
+        .toolchain_versions(&p.tc.id, os)
+        .into_iter()
+        .filter(|v| {
+            store
+                .toolchain(&p.tc.id, v, os)
+                .is_some_and(|r| r.yanked.is_empty())
+        })
+        .cloned()
+        .collect();
+    Err(ResolveError::Yanked {
+        tc: p.tc.clone(),
+        yanks: p.recipe.yanked.clone(),
+        alternatives: p.recipe.alternatives.clone(),
+        others,
+    })
 }
 
 /// One toolchain id at several versions is allowed only when each of those
@@ -637,6 +661,55 @@ mod tests {
         );
         assert_eq!(origins(&layers[2]), ["addon of gcc:13"]);
         assert_eq!(layers[2].steps[0].commands[0].0, "install gdb 14");
+    }
+
+    fn yank_store(alternatives: &str) -> RecipeStore {
+        let yank = format!(
+            "yanked:\n  - {{ reason: end-of-life, note: no more fixes, since: 2026-12-19 }}\nalternatives: {alternatives}\n"
+        );
+        let tcs = [
+            fix_tc(
+                "python",
+                "3.8",
+                "os-a",
+                &format!("{yank}addons:\n  gdb: [\"14\"]\n"),
+            ),
+            fix_tc(
+                "python",
+                "3.7",
+                "os-a",
+                &yank.replace("alternatives: [python:3.12]", ""),
+            ),
+            fix_tc("python", "3.12", "os-a", ""),
+            fix_tc("python", "3.11", "os-a", ""),
+            fix_tc("gdb", "14", "os-a", ""),
+        ];
+        let mut files: Vec<(&str, &str)> = vec![
+            ("os/a.yaml", FIX_OS),
+            ("platforms/workspace.yaml", FIX_PLATFORM),
+        ];
+        files.extend(tcs.iter().map(|(p, s)| (p.as_str(), s.as_str())));
+        crate::recipe::store::fixture_store(&files).unwrap()
+    }
+
+    #[test]
+    fn a_yanked_toolchain_is_refused_with_its_alternatives() {
+        let store = yank_store("[python:3.12]");
+        let err = resolve_toolchains(&store, "os-a", "[python:3.8+gdb:14]").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "toolchain python:3.8 is yanked (end-of-life) since 2026-12-19: no more fixes"
+        );
+        assert_eq!(err.help().unwrap(), "use python:3.12 instead");
+        assert!(resolve_toolchains(&store, "os-a", "[python:3.12]").is_ok());
+    }
+
+    #[test]
+    fn a_yanked_toolchain_without_alternatives_lists_the_other_versions() {
+        let store = yank_store("[]");
+        let err = resolve_toolchains(&store, "os-a", "[python:3.8]").unwrap_err();
+        assert!(matches!(err, ResolveError::Yanked { .. }), "{err}");
+        assert_eq!(err.help().unwrap(), "other python versions: 3.11, 3.12");
     }
 
     #[test]
