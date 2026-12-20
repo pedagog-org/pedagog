@@ -71,6 +71,10 @@ environment:
     - id: python                 # object form
       version: "3.12"
       addons: [pytest:8]
+  packages:                 # from registries; see "Packages in Assignments and Recipes"
+    - vscode:rust-lang.rust-analyzer@0.3.3113
+    - python:3.12/pypi:numpy@1.26.4              # <toolchain>/ when it belongs to one
+    - { id: pypi:sympy, version: 1.13.3, toolchain: python:3.12 }
   editor:                  # workspace platform only
     terminal: true         # default true; false sets student shell to /usr/sbin/nologin
     extensions:
@@ -380,6 +384,7 @@ An assignment selects addons per toolchain, as `gcc:13+gdb:12` or `{id, version,
 - Each addon must be a version its parent declares; it is layered right after its parent.
 - Exact duplicates (same id and version, top-level or addon) are installed once, at the first occurrence.
 - One toolchain at several versions is refused unless each version sets `coexist: true` in its recipe, or is marked with a trailing `!` (`gdb:15!`, or `allow_coexist: true`) on every assignment entry for it. The error lists each version's origins, its parents' declared versions and their overlap, both coexist flags, and a suggested fix.
+- A toolchain recipe may be **yanked** (`yanked: [{ reason, note, since }]`, no `versions`: the file is one version), with `alternatives: [python:3.12]` and `cleared` reviews like a package's. Resolution refuses a yanked toolchain and suggests its alternatives, or else the versions that aren't yanked.
 
 ### Building and Running a Container Locally
 
@@ -567,6 +572,39 @@ PyPI), each a small program Pedagog calls through a versioned Rust contract
 - **Not yet:** fencing (only the registry's hosts, a time limit) and a client for an
   instance's always-on registries through the api. That client will need its own way to
   upload the files `verify` reads, since a Deployment can't mount the caller's folders.
+
+### Packages in Assignments and Recipes
+
+Assignments list packages apart from toolchains (`environment.packages`). Parsing and the
+checks against the recipes exist; locks, installs and the registry programs come in later
+steps of the [plan](plans/2026-12-19-packages-and-registries.md), so builds don't install
+packages yet, and nothing calls the checks outside tests.
+
+- **References:** `<namespace>:<id>@<version>`, with `<toolchain>/` in front when the
+  package belongs to one, or the map form. The namespace picks the registry (`vscode` →
+  `open-vsx`). Ids and versions are the registry's own text; versions are compared as
+  semver where they read as one (`1.2` → `1.2.0`).
+- **`recipes/registries/<id>.yaml`:** `namespace`, `contract` (refused unless Pedagog
+  speaks it, saying whether to update Pedagog or the program), `program` (`image`
+  pinned by digest, `build` from a Containerfile in the recipes, or both), `network`
+  hosts, `needs` (`platform:` kind, `toolchain:` id), `context.requires` templates
+  (`{platform.<key>}`, `{toolchain.<id>}`) and `install.build`/`install.session`
+  commands (`{file}`, `{files}`). A template may only name what `needs` declares, and
+  every platform recipe of the needed kind must `provide` the keys it names.
+- **`recipes/packages/<registry>/<id>.yaml`:** `licence`, `cached` versions (`depends`,
+  and per target `linux-arm64`/`linux-x64`, or one `any`, a file's `url`, `sha256`,
+  `size` and opaque `provenance`), `yanked` (`versions`: `*`, one version or a semver
+  range; `reason`: `licence`, `security`, `broken`, `end-of-life`; `note`; `since`),
+  `cleared` (`signal`, the exact `value` reviewed, `since`, `by`, `note`) and
+  `alternatives`. A recipe may only yank or clear.
+- **Platform recipes** declare `provides` (`vscode: "1.127.0"`) for registries' context.
+- **`resolve_packages`** finds each package's registry and checks it: the platform the
+  registry needs; its toolchain, inferred when the assignment selects exactly one
+  (addons count), otherwise named; an exact version; no yank; not listed twice for one
+  toolchain. Every package's problem is reported, each with a `help()` listing the ways
+  to write it (each matching toolchain, the cached versions newest first, the
+  alternatives). It returns each package's registry, version, toolchain, whether it's
+  cached, and the registry's expanded `context.requires`.
 
 ---
 
