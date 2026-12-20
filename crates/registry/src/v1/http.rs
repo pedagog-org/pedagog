@@ -9,7 +9,7 @@ use reqwest::header::CONTENT_TYPE;
 use super::{Call, Client, Output, Runner};
 
 /// Longer than an interface's own default deadline (60 s), so it answers first.
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(90);
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 
 impl Client<HttpRunner> {
     /// An interface listening at `url` (`http://registry-open-vsx:8080`).
@@ -36,7 +36,7 @@ impl HttpRunner {
         }
     }
 
-    /// How long to wait for an answer (90 s by default).
+    /// How long to wait for an answer (20 s by default, past the interface's 15 s deadline so its answer arrives first).
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self

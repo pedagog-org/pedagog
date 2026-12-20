@@ -670,7 +670,7 @@ as a submodule at `registries/<id>`.
   `<interface> listen` serves `POST /v1/<operation>`, taking the JSON stdin would and
   answering the JSON stdout would, and `GET /ready`, on `PEDAGOG_LISTEN` (default
   `0.0.0.0:8080`). Each call runs on a blocking thread with a time limit,
-  `PEDAGOG_CALL_DEADLINE` seconds (default 60), past which the answer is `Unavailable`;
+  `PEDAGOG_CALL_DEADLINE` seconds (default 15; clients wait 20 s), past which the answer is `Unavailable`;
   a panic answers 500. `verify` is refused, since it reads files shared with the
   interface. With the feature `http` (reqwest, blocking), `Client::http(url)` calls one
   through an `HttpRunner`, off the async runtime; a non-2xx status is a crash.

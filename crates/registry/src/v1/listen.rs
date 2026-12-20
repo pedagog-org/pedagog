@@ -18,7 +18,7 @@ use super::{Error, Registry};
 const LISTEN: &str = "PEDAGOG_LISTEN";
 const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
 const CALL_DEADLINE: &str = "PEDAGOG_CALL_DEADLINE";
-const DEFAULT_CALL_DEADLINE: u64 = 60;
+const DEFAULT_CALL_DEADLINE: u64 = 15;
 
 pub(crate) fn listen(registry: impl Registry + Send + Sync + 'static) -> ! {
     match run(Arc::new(registry)) {
@@ -145,7 +145,7 @@ mod tests {
 
     #[test]
     fn the_deadline_is_whole_seconds_above_zero() {
-        assert_eq!(deadline(None), Ok(Duration::from_secs(60)));
+        assert_eq!(deadline(None), Ok(Duration::from_secs(15)));
         assert_eq!(deadline(Some("5")), Ok(Duration::from_secs(5)));
         for bad in ["0", "-1", "1.5", "soon"] {
             let error = deadline(Some(bad)).unwrap_err();

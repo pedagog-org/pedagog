@@ -18,7 +18,7 @@ pub fn serve(registry: impl Registry) -> ! {
 /// With the argument `listen`, answers over HTTP until stopped instead:
 /// `POST /v1/<operation>` takes and answers the same JSON, and `GET /ready`
 /// says it's up. `PEDAGOG_LISTEN` is the address (default `0.0.0.0:8080`),
-/// `PEDAGOG_CALL_DEADLINE` each call's time limit in seconds (default 60).
+/// `PEDAGOG_CALL_DEADLINE` each call's time limit in seconds (default 15).
 /// `verify` is refused, since it reads files shared with the interface.
 #[cfg(feature = "listen")]
 pub fn serve(registry: impl Registry + Send + Sync + 'static) -> ! {
