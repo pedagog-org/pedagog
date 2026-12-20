@@ -183,7 +183,7 @@ The block was called `assignment:` before. Uploads stored under the old name sti
 
 Besides `dates`, the block has **limits** (`core::recipe::policy`, values parsed in `core::recipe::limits` with no extra dependency):
 
-- **For every assignment:** `attempts` (a number or `unlimited`) and `which_attempt_counts` (`latest | highest`). Policies stored before the keys were renamed (`count_attempt`, `attempt_submissions`, `count_attempt_submission`) still read; they are written under the new names. An attempt is one fresh try: one submission for an upload, a workspace of its own for a workspace.
+- **For every assignment:** `attempts` (a number or `unlimited`) and `which_attempt_counts` (`latest | highest`). An attempt is one fresh try: one submission for an upload, a workspace of its own for a workspace.
 - **The `workspace:` group** (workspace assignments only; jobs' upload check refuses it on any other platform): `time_limit`, `pausable`, `new_attempt`, `submissions_per_attempt`, `which_submission_counts`, `warnings`, `view_files` and `resources`.
 - Lengths are written in days, hours, minutes and seconds (`90m`, `1h30m`, `45s`). Unknown keys are refused in every group.
 - Every key but `resources` has a course override and a student's own (see Assignment Uploads, Policy). Enforcing attempts and counting, and sessions themselves, come later ([plan](plans/2026-12-15-workspace-sessions.md)).

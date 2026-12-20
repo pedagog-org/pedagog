@@ -23,12 +23,8 @@ pub struct AssignmentPolicy {
     /// How many attempts a student gets (default unlimited).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempts: Option<Limit>,
-    /// Which attempt counts (default latest). Its old name reads too.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        alias = "count_attempt"
-    )]
+    /// Which attempt counts (default latest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub which_attempt_counts: Option<Counting>,
     /// Workspace assignments only (refused on others at upload).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,18 +90,10 @@ pub struct WorkspacePolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_attempt: Option<NewAttempt>,
     /// How many submissions an attempt takes.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        alias = "attempt_submissions"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submissions_per_attempt: Option<Limit>,
     /// Which submission of an attempt counts.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        alias = "count_attempt_submission"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub which_submission_counts: Option<Counting>,
     /// When warnings come before the end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -193,12 +181,7 @@ pub struct PolicyEdits {
     pub dates: DateEdits,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempts: Option<Limit>,
-    /// Stored edits may have its old name.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        alias = "count_attempt"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub which_attempt_counts: Option<Counting>,
     #[serde(default, skip_serializing_if = "WorkspaceEdits::is_empty")]
     pub workspace: WorkspaceEdits,
@@ -215,18 +198,9 @@ pub struct WorkspaceEdits {
     pub pausable: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_attempt: Option<NewAttempt>,
-    /// Stored edits may have these two's old names.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        alias = "attempt_submissions"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submissions_per_attempt: Option<Limit>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        alias = "count_attempt_submission"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub which_submission_counts: Option<Counting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warnings: Option<Warnings>,
@@ -1123,36 +1097,15 @@ mod tests {
     }
 
     #[test]
-    fn stored_policies_with_the_old_key_names_still_read() {
-        let file: AssignmentPolicy = serde_json::from_str(
-            r#"{"count_attempt": "highest", "workspace": {"attempt_submissions": 2, "count_attempt_submission": "highest"}}"#,
-        )
-        .unwrap();
-        assert_eq!(file.which_attempt_counts, Some(Counting::Highest));
-        let w = file.workspace.clone().unwrap();
-        assert_eq!(w.submissions_per_attempt, Some(Limit::Max(2)));
-        assert_eq!(w.which_submission_counts, Some(Counting::Highest));
-        assert_eq!(
-            serde_json::to_string(&file).unwrap(),
-            r#"{"dates":{},"which_attempt_counts":"highest","workspace":{"submissions_per_attempt":2,"which_submission_counts":"highest"}}"#,
-            "written with the new names"
-        );
-        let edits: PolicyEdits = serde_json::from_str(
-            r#"{"count_attempt": "latest", "workspace": {"attempt_submissions": "unlimited", "count_attempt_submission": "latest"}}"#,
-        )
-        .unwrap();
-        assert_eq!(edits.key("which_attempt_counts").as_deref(), Some("latest"));
-        assert_eq!(
-            edits.key("submissions_per_attempt").as_deref(),
-            Some("unlimited")
-        );
-        assert_eq!(
-            edits.key("which_submission_counts").as_deref(),
-            Some("latest")
-        );
-        assert_eq!(
-            serde_json::to_string(&edits).unwrap(),
-            r#"{"dates":{},"which_attempt_counts":"latest","workspace":{"submissions_per_attempt":"unlimited","which_submission_counts":"latest"}}"#
+    fn the_old_key_names_are_refused_with_the_valid_ones() {
+        let err = policy("count_attempt: highest\n").unwrap_err();
+        assert!(err.contains("unknown field `count_attempt`"), "{err}");
+        assert!(err.contains("`which_attempt_counts`"), "{err}");
+        let err = policy("workspace:\n  attempt_submissions: 2\n").unwrap_err();
+        assert!(err.contains("unknown field `attempt_submissions`"), "{err}");
+        assert!(
+            err.contains("`submissions_per_attempt`") && err.contains("`which_submission_counts`"),
+            "{err}"
         );
     }
 
