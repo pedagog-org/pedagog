@@ -16,7 +16,7 @@ use axum::response::{IntoResponse, Json, Response};
 use pedagog_core::recipe::assignment::{AssignmentYaml, Isolation};
 use pedagog_core::recipe::render::containerfile::Containerfile;
 use pedagog_core::recipe::render::{AssignmentFiles, FromSource, Needed, Render, RenderOptions};
-use pedagog_core::recipe::resolve::resolve;
+use pedagog_core::recipe::resolve::{packages_report, packages_warning, resolve, resolve_packages};
 use pedagog_core::recipe::store::RecipeStore;
 use pedagog_core::text::tail;
 use pedagog_store::db::assignments as db;
@@ -217,6 +217,8 @@ fn check(
     let spec = resolve(&assignment, &store, crate::config::BUILD_TARGET)
         .map_err(|e| unprocessable(e.to_string()))?
         .with_files(files.clone());
+    let packages = resolve_packages(&assignment, &store)
+        .map_err(|errs| unprocessable(packages_report(&errs)))?;
     let containerfile = Containerfile::render(
         &spec,
         &RenderOptions {
@@ -241,6 +243,7 @@ fn check(
             hosts.join(", ")
         ));
     }
+    warnings.extend(packages_warning(&packages));
     if files.solution.is_none() {
         warnings.push("no reference solution: validation will be skipped".to_owned());
     }
@@ -740,6 +743,95 @@ mod tests {
         assert_eq!(checked.warnings.len(), 2, "{:?}", checked.warnings);
         assert!(checked.warnings[0].contains("pypi.org:443"));
         assert!(checked.warnings[1].contains("validation will be skipped"));
+    }
+
+    /// jobs' recipes plus a registry with namespace `vscode`, in a fresh folder.
+    fn recipes_with_a_registry(name: &str) -> PathBuf {
+        fn copy(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for entry in std::fs::read_dir(from).unwrap() {
+                let path = entry.unwrap().path();
+                let target = to.join(path.file_name().unwrap());
+                if path.is_dir() {
+                    copy(&path, &target);
+                } else {
+                    std::fs::copy(&path, &target).unwrap();
+                }
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("jobs-registry-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for sub in ["os", "platforms", "toolchains"] {
+            copy(&recipes().join(sub), &dir.join(sub));
+        }
+        let digest = "sha256:".to_owned() + &"ab".repeat(32);
+        std::fs::create_dir_all(dir.join("registries")).unwrap();
+        std::fs::write(
+            dir.join("registries/open-vsx.yaml"),
+            format!("id: open-vsx\nnamespace: vscode\ncontract: 1\nprogram: {{ image: \"ghcr.io/x/open-vsx:1@{digest}\" }}\nneeds: {{ platform: workspace }}\ninstall: {{ build: \"i {{file}}\", session: \"i {{file}}\" }}\n"),
+        )
+        .unwrap();
+        dir
+    }
+
+    fn with_packages(packages: &str) -> Vec<u8> {
+        let original =
+            std::fs::read_to_string(recipes().join("examples/linked-list-python/assignment.yml"))
+                .unwrap();
+        let yml = original.replacen(
+            "environment:\n",
+            &format!("environment:\n  packages: {packages}\n"),
+            1,
+        );
+        assert_ne!(yml, original);
+        example(&[], Some(&yml))
+    }
+
+    #[test]
+    fn valid_packages_are_accepted_with_a_warning() {
+        let dir = recipes_with_a_registry("valid");
+        let bytes = with_packages("[vscode:rust-lang.rust-analyzer@0.3.3113]");
+        let checked = check_upload(&bytes, &LIMITS, &dir, REGISTRY);
+        let _ = std::fs::remove_dir_all(&dir);
+        let checked = checked.unwrap();
+        assert_eq!(
+            checked.warnings,
+            ["packages aren't installed yet: rust-lang.rust-analyzer"]
+        );
+    }
+
+    #[test]
+    fn bad_packages_are_refused_with_their_suggestions() {
+        let dir = recipes_with_a_registry("bad");
+        let unknown = check_upload(
+            &with_packages("[npm:left-pad@1.3.0]"),
+            &LIMITS,
+            &dir,
+            REGISTRY,
+        );
+        let missing = check_upload(
+            &with_packages("[vscode:rust-lang.rust-analyzer]"),
+            &LIMITS,
+            &dir,
+            REGISTRY,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = unknown.unwrap_err();
+        assert_eq!(err.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            err.error,
+            "package npm:left-pad@1.3.0: no registry has namespace \"npm\"\n  help: namespaces: vscode (open-vsx)"
+        );
+        let err = missing.unwrap_err();
+        assert!(err.error.contains("needs an exact version\n  help: write it as vscode:rust-lang.rust-analyzer@<version>"), "{}", err.error);
+        let err =
+            check_upload(&with_packages("[numpy]"), &LIMITS, &recipes(), REGISTRY).unwrap_err();
+        assert_eq!(
+            err.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "doesn't parse"
+        );
+        assert!(err.error.contains("namespace"), "{}", err.error);
     }
 
     #[test]
