@@ -102,8 +102,8 @@ fn routes(changes: &[Change]) -> Routes {
         }
         if let Some(rest) = p.strip_prefix("crates/") {
             match rest.split('/').next().unwrap_or_default() {
-                // The api image serves the web UI's files.
-                "web" => (r.web, r.api) = (true, true),
+                // Served by trunk from the PR's checkout, not the api image.
+                "web" => r.web = true,
                 "api" | "store" | "telemetry" => r.api = true,
                 "jobs" | "k8s" => r.jobs = true,
                 "hammer" => r.hammer = true,
@@ -172,7 +172,12 @@ pub(crate) fn review(pr: u32, fresh: bool, assignment: Option<&str>) -> Result<(
         .args(["ls-tree", "-r", "HEAD"])
         .current_dir(&dir))?;
     let node = node_images()?;
-    let api_key = key(&dir, &inputs(&listing, &API_INPUTS))?;
+    // The api's key is its server's and its web UI's: `<server>-<web>`.
+    let api_key = format!(
+        "{}-{}",
+        key(&dir, &inputs(&listing, &API_INPUTS))?,
+        key(&dir, &inputs(&listing, &WEB_INPUTS))?
+    );
     let api = act(
         &dev(&node, API.repo),
         &api_key,
@@ -232,6 +237,7 @@ pub(crate) fn review(pr: u32, fresh: bool, assignment: Option<&str>) -> Result<(
         None
     };
     let uploaded = steps.time("accounts", || accounts(fresh || reset, assignment))?;
+    let web_dev = web_dev(&dev(&node, API.repo), api, &api_key, routes.web);
     let mut cluster = vec![
         format!("api {}", said(api, &dev(&node, API.repo))),
         format!("jobs {}", said(jobs, &dev(&node, JOBS.repo))),
@@ -247,12 +253,12 @@ pub(crate) fn review(pr: u32, fresh: bool, assignment: Option<&str>) -> Result<(
             url: &info.url,
             head: &info.head,
             dir: &dir,
-            web_dev: false,
+            web_dev,
             hammer: hammer.as_deref(),
             assignment: uploaded.as_deref(),
             cluster: &cluster,
             forwards: answers(API_PORT) && answers(MAILPIT_PORT),
-            port_3000_taken: false,
+            port_3000_taken: web_dev && answers(3000),
         })
     );
     steps.done(started.elapsed());
@@ -267,7 +273,12 @@ struct Inputs {
 }
 
 const API_INPUTS: Inputs = Inputs {
-    crates: &["api", "core", "store", "telemetry", "web"],
+    crates: &["api", "core", "store", "telemetry"],
+    paths: &[],
+};
+/// The web UI's files, which the api image also carries.
+const WEB_INPUTS: Inputs = Inputs {
+    crates: &["web", "core"],
     paths: &[],
 };
 const JOBS_INPUTS: Inputs = Inputs {
@@ -400,8 +411,25 @@ fn act(dev: &Dev, want: &str, tagged: bool, changed: bool) -> Act {
     match dev {
         Dev::Built(k) if k == want => Act::Keep,
         _ if tagged => Act::Retag,
+        // Only the web UI differs: trunk serves the PR's.
+        Dev::Built(k) if server(k) == server(want) => Act::Keep,
         Dev::Untracked if !changed => Act::Keep,
         _ => Act::Build,
+    }
+}
+
+/// The server part of an api key (`<server>-<web>`); a jobs key is all server.
+fn server(key: &str) -> &str {
+    key.split('-').next().unwrap_or(key)
+}
+
+/// Whether the api the review keeps serves a web UI other than the PR's, so
+/// the PR's has to come from trunk. `web_changed`: the PR touches the web UI.
+fn web_dev(dev: &Dev, act: Act, want: &str, web_changed: bool) -> bool {
+    match (act, dev) {
+        (Act::Build | Act::Retag, _) | (Act::Keep, Dev::Missing) => false,
+        (Act::Keep, Dev::Built(k)) => k != want,
+        (Act::Keep, Dev::Untracked) => web_changed,
     }
 }
 
@@ -409,7 +437,7 @@ fn said(act: Act, dev: &Dev) -> &'static str {
     match (act, dev) {
         (Act::Build, _) => "built from the PR",
         (Act::Retag, _) => "from an earlier build of the same files",
-        (Act::Keep, Dev::Built(_)) => "kept (already the PR's)",
+        (Act::Keep, Dev::Built(_)) => "kept (the PR's, or all but its web UI)",
         (Act::Keep, _) => "kept (the PR doesn't change it)",
     }
 }
@@ -929,7 +957,8 @@ mod tests {
                 .map(|l| l.split_whitespace().nth(2).unwrap().to_owned())
                 .collect()
         };
-        assert_eq!(objects(&API_INPUTS), ["a1", "a2", "a4", "a8", "a9"]);
+        assert_eq!(objects(&API_INPUTS), ["a1", "a2", "a4", "a8"]);
+        assert_eq!(objects(&WEB_INPUTS), ["a1", "a4", "a8", "a9"]);
         assert_eq!(objects(&JOBS_INPUTS), ["a1", "a3", "a4", "a7", "a8", "b1"]);
     }
 
@@ -961,6 +990,20 @@ mod tests {
         assert_eq!(act(&Dev::Untracked, "k1", false, true), Act::Build);
         assert_eq!(act(&Dev::Missing, "k1", false, false), Act::Build);
         assert_eq!(act(&Dev::Missing, "k1", true, false), Act::Retag);
+    }
+
+    #[test]
+    fn a_web_only_difference_keeps_the_api_and_serves_the_web_ui_with_trunk() {
+        let deployed = Dev::Built("s1-w0".into());
+        assert_eq!(act(&deployed, "s1-w1", false, false), Act::Keep);
+        assert!(web_dev(&deployed, Act::Keep, "s1-w1", false));
+        assert!(!web_dev(&deployed, Act::Keep, "s1-w0", false));
+        assert_eq!(act(&deployed, "s2-w0", false, false), Act::Build);
+        assert!(!web_dev(&deployed, Act::Build, "s2-w1", true));
+        assert!(web_dev(&Dev::Untracked, Act::Keep, "s1-w1", true));
+        assert!(!web_dev(&Dev::Untracked, Act::Keep, "s1-w1", false));
+        let r = routes(&changed(&["crates/web/src/pages/login.rs"]));
+        assert!(r.web && !r.api && !r.jobs);
     }
 
     #[test]
