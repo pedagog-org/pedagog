@@ -18,7 +18,7 @@ use pedagog_core::recipe::policy::{
     Rules, spoken, workspace_key,
 };
 use pedagog_core::results::Results;
-use pedagog_core::view::every_score_shown;
+use pedagog_core::view::which_counts_said;
 use pedagog_store::db::assignments as db;
 use pedagog_store::{Assignment, CourseRole};
 use serde::Deserialize;
@@ -81,21 +81,17 @@ impl Policy {
     }
 
     /// Whether the student `user` may be told which submission counts: under
-    /// highest, only once every score they're graded on is visible to them,
-    /// read from the validation results, else a graded run's, else unknown
-    /// (hidden), as which counts would tell them about the hidden tests.
+    /// highest, once results are released, or before that once every score
+    /// they're graded on is visible to them (read from the validation results,
+    /// else a graded run's, else unknown), as which counts would otherwise
+    /// tell them about the hidden tests.
     pub fn which_counts_shown(&self, user: Option<i64>) -> bool {
-        if !self.highest_for(user) {
-            return true;
-        }
-        let Some(results) = self.tests.as_ref().or(self.graded.as_ref()) else {
-            return false;
-        };
-        every_score_shown(
-            results,
-            self.dates_for(user).ended(OffsetDateTime::now_utc()),
-            self.released_at.is_some(),
-        )
+        !self.highest_for(user)
+            || which_counts_said(
+                self.tests.as_ref().or(self.graded.as_ref()),
+                self.dates_for(user).ended(OffsetDateTime::now_utc()),
+                self.released_at.is_some(),
+            )
     }
 
     /// `user`'s clock: their window and time limit.

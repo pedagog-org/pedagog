@@ -1620,14 +1620,17 @@ mod tests {
         // Stress on release: the end isn't enough.
         validation(Some(scores_visible_but_stress("after_publish"))).await?;
         assert!(hidden().await, "ended, not released");
+        // A score hidden forever keeps it unsaid until release...
+        validation(Some(scores_visible_but_stress("hidden"))).await?;
+        assert!(hidden().await, "hidden, not released");
         sqlx::query("UPDATE assignments SET released_at = now() WHERE id = $1")
             .bind(a)
             .execute(&pool)
             .await?;
+        // ...and release names it, hidden scores or not.
+        assert!(!hidden().await, "released, though a score stays hidden");
+        validation(Some(scores_visible_but_stress("after_publish"))).await?;
         assert!(!hidden().await, "released");
-
-        validation(Some(scores_visible_but_stress("hidden"))).await?;
-        assert!(hidden().await, "hidden never shows");
         Ok(())
     }
 

@@ -275,6 +275,14 @@ pub fn every_score_shown(results: &Results, ended: bool, released: bool) -> bool
     view.hidden_until.is_empty() && !view.hidden_never
 }
 
+/// Whether a student may be told which of their submissions counts under
+/// `highest`: once results are released, or before that once every score is
+/// shown ([`every_score_shown`] of `results`, the build's; `None`: unknown,
+/// so not).
+pub fn which_counts_said(results: Option<&Results>, ended: bool, released: bool) -> bool {
+    released || results.is_some_and(|r| every_score_shown(r, ended, released))
+}
+
 /// A test with every part shown, its error as the framework reported it
 /// (staff, and the reference solution's results).
 pub fn full_test(t: &TestResult) -> ShownTest {
@@ -434,6 +442,17 @@ mod tests {
         );
         assert!(every_score_shown(&after_publish, false, true), "released");
         assert!(!every_score_shown(&with("hidden"), true, true), "never");
+
+        // Which counts is said once every score shows, or on release.
+        let hidden = with("hidden");
+        assert!(!which_counts_said(Some(&hidden), true, false));
+        assert!(which_counts_said(Some(&hidden), false, true), "released");
+        assert!(which_counts_said(Some(&after_end), true, false));
+        assert!(!which_counts_said(None, true, false), "unknown");
+        assert!(
+            which_counts_said(None, false, true),
+            "unknown, but released"
+        );
         // A part's own score visibility tightens its test's (row space waits for release).
         let parts = format_3();
         assert!(parts.tests[0].visibility.score == Visibility::Visible);
