@@ -1,5 +1,5 @@
 # Session pods run student code. Only Traefik reaches them, and they reach only
-# the api (the agent's endpoint, at an address the controller gives them): no
+# the api (the daemon's endpoint, at an address the controller gives them): no
 # DNS, no jobs. Each session's own egress (session.network) is added as its own
 # policy when that arrives.
 apiVersion: networking.k8s.io/v1

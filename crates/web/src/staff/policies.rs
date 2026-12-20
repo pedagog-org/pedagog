@@ -7,11 +7,13 @@ use leptos::prelude::*;
 use leptos_router::components::A;
 use leptos_router::hooks::use_params_map;
 use pedagog_core::api::{
-    DateField, FitWarning, PolicyShown, Setting, StaffAssignmentPage, StudentPolicyView,
+    DateField, FitWarning, ParamSetting, PolicyShown, Setting, StaffAssignmentPage,
+    StudentPolicyView,
 };
 use pedagog_core::recipe::policy::workspace_key;
 
 use super::policies_limits::{own_limits, said as said_limit};
+use super::policies_params as params;
 use super::policies_popups::{PolicyPopup, Which, misfit_line};
 use super::table::fuzzy;
 use crate::cache::{Kind, invalidate, use_cached};
@@ -37,8 +39,13 @@ pub fn said_late(value: &str) -> String {
     }
 }
 
-/// A student's own policy in a line: "due Dec 22 · 11:59 PM, late until …".
-pub fn own_line(d: &StudentPolicyView, said: impl Fn(&str) -> String) -> String {
+/// A student's own policy in a line: "due Dec 22 · 11:59 PM, late until …",
+/// with their runtime params named as the assignment's `params` declare them.
+pub fn own_line(
+    d: &StudentPolicyView,
+    said: impl Fn(&str) -> String,
+    params: &[ParamSetting],
+) -> String {
     let late = |v: &str| match v {
         "none" => "no late work".to_owned(),
         "always" => "late work any time".to_owned(),
@@ -52,6 +59,7 @@ pub fn own_line(d: &StudentPolicyView, said: impl Fn(&str) -> String) -> String 
     .into_iter()
     .flatten()
     .chain(own_limits(&d.limits))
+    .chain(params::own_params(&d.params, params))
     .collect::<Vec<_>>()
     .join(", ")
 }
@@ -167,6 +175,7 @@ pub fn Policies() -> impl IntoView {
                                         <h3 class="h3">"Workspace"</h3>
                                         <dl class="kv dates-kv">
                                             {d.limits.iter().filter(|s| workspace_key(&s.key)).map(limit_row).collect_view()}
+                                            {d.param_lines().iter().map(|l| param_row(l)).collect_view()}
                                             {d.resources.clone().map(|r| view! {
                                                 <dt>"Resources"</dt>
                                                 <dd>{r}</dd>
@@ -203,6 +212,9 @@ pub fn Policies() -> impl IntoView {
                         }.into_any(),
                         Some(Ok(list)) => {
                             let list = StoredValue::new(list);
+                            let declared = StoredValue::new(
+                                policy.get().and_then(Result::ok).map(|p| p.params).unwrap_or_default(),
+                            );
                             view! {
                                 <div class="card-pad" style="padding-bottom: 0">
                                     <div class="search">
@@ -235,7 +247,7 @@ pub fn Policies() -> impl IntoView {
                                                                 </span>
                                                             })}
                                                         </span>
-                                                        <span class="small">{own_line(&d, said)}</span>
+                                                        <span class="small">{declared.with_value(|p| own_line(&d, said, p))}</span>
                                                         <span class="xs faint">
                                                             {(!d.note.is_empty()).then(|| format!("“{}” · ", d.note))}
                                                             {format!("set {}", said(&d.set_at))}
@@ -270,7 +282,8 @@ pub fn Policies() -> impl IntoView {
 }
 
 /// A line's name, with a dot when it's edited for this assignment.
-fn name(label: &'static str, edited: bool) -> impl IntoView {
+fn name(label: impl Into<String>, edited: bool) -> impl IntoView {
+    let label = label.into();
     view! {
         <dt>
             {edited.then(|| view! { <span class="edit-dot" aria-hidden="true"></span> })}
@@ -287,6 +300,18 @@ fn value(now: String, file: Option<String>) -> impl IntoView {
             <span>{now}</span>
             {file.map(|f| view! { <span class="lrow-was" data-tip="Edited for this assignment">"· "<s>{f}</s></span> })}
         </dd>
+    }
+}
+
+/// A line of runtime params (one, or a group's): edited if any of them is.
+fn param_row(line: &[&ParamSetting]) -> impl IntoView + use<> {
+    let edited = line.iter().any(|p| p.from == "course");
+    view! {
+        {name(params::line_name(line), edited)}
+        {value(
+            params::line_said(line, |p| p.value.clone()),
+            edited.then(|| params::line_said(line, |p| p.file.clone())),
+        )}
     }
 }
 
@@ -380,22 +405,33 @@ mod tests {
                 v.to_owned()
             }
         };
-        assert_eq!(own_line(&d, plain), "due D, no late work");
+        assert_eq!(own_line(&d, plain, &[]), "due D, no late work");
         let forever = StudentPolicyView {
             late_due: Some("always".into()),
             ..d
         };
-        assert_eq!(own_line(&forever, plain), "due D, late work any time");
+        assert_eq!(own_line(&forever, plain, &[]), "due D, late work any time");
         let extra = StudentPolicyView {
             limits: [("time_limit", "1.5x"), ("attempts", "2")]
                 .into_iter()
                 .map(|(k, v)| (k.to_owned(), v.to_owned()))
                 .collect(),
+            params: [("terminal".to_owned(), "false".to_owned())].into(),
             ..forever
         };
+        let terminal = ParamSetting {
+            name: "terminal".into(),
+            label: "Terminal".into(),
+            group: None,
+            info: None,
+            kind: pedagog_core::recipe::runtime::RuntimeKind::Bool,
+            value: "true".into(),
+            from: "default".into(),
+            file: "true".into(),
+        };
         assert_eq!(
-            own_line(&extra, plain),
-            "due D, late work any time, 2 attempts, 1.5× the time"
+            own_line(&extra, plain, &[terminal]),
+            "due D, late work any time, 2 attempts, 1.5× the time, terminal: off"
         );
     }
 

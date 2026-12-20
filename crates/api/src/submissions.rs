@@ -649,6 +649,7 @@ mod tests {
                 session_image_ref: None,
                 settings: &settings,
                 policy,
+                runtime_params: "[]",
                 uploaded_by: None,
                 rebuild_of: None,
             },

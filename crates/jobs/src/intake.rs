@@ -17,6 +17,7 @@ use pedagog_core::recipe::assignment::{AssignmentYaml, Isolation};
 use pedagog_core::recipe::render::containerfile::Containerfile;
 use pedagog_core::recipe::render::{AssignmentFiles, FromSource, Needed, Render, RenderOptions};
 use pedagog_core::recipe::resolve::{packages_report, packages_warning, resolve, resolve_packages};
+use pedagog_core::recipe::runtime::RuntimeParam;
 use pedagog_core::recipe::store::RecipeStore;
 use pedagog_core::text::tail;
 use pedagog_store::db::assignments as db;
@@ -157,6 +158,8 @@ pub struct Checked {
     /// The ingredients its build `vend`s.
     pub ingredients: Vec<Needed>,
     pub has_solution: bool,
+    /// The platform's runtime params, with the file's values.
+    pub runtime_params: Vec<RuntimeParam>,
     pub warnings: Vec<String>,
 }
 
@@ -228,6 +231,7 @@ fn check(
     )
     .to_string();
     let ingredients = spec.needed_ingredients(FromSource::PrebuiltBase);
+    let runtime_params = spec.runtime_params().to_vec();
 
     let mut warnings = Vec::new();
     let hosts: Vec<String> = assignment
@@ -262,6 +266,7 @@ fn check(
         containerfile,
         ingredients,
         has_solution: files.solution.is_some(),
+        runtime_params,
         warnings,
     })
 }
@@ -493,8 +498,10 @@ impl Plan {
             has_solution: checked.has_solution,
             settings: RunSettings::of(&checked.assignment),
             policy: serde_json::to_string(checked.assignment.policy_block())?,
+            runtime_params: serde_json::to_string(&checked.runtime_params)?,
             uploaded_by: None,
             rebuild_of: None,
+            warnings: checked.warnings,
         })
     }
 }
@@ -738,6 +745,60 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_build_records_its_runtime_params_with_the_files_values() {
+        let yml = |params: &str| {
+            format!(
+                "id: x\nname: X\nenvironment:\n  os: ubuntu-22\n  platform:\n    kind: workspace\n    params: {{{params}}}\n"
+            )
+        };
+        let checked = check_upload(
+            &example(&[], Some(&yml("file_uploads: true"))),
+            &LIMITS,
+            &recipes(),
+            REGISTRY,
+        )
+        .unwrap();
+        assert!(
+            !checked.containerfile.contains("file_uploads"),
+            "not baked in"
+        );
+        let a = Assignment {
+            id: 1,
+            course_id: "c".into(),
+            slug: "x".into(),
+            name: "X".into(),
+            current_build_id: None,
+        };
+        let plan = Plan::from_checked(checked, &a, 1, "k".into()).unwrap();
+        let stored: Vec<serde_json::Value> = serde_json::from_str(&plan.runtime_params).unwrap();
+        let file: Vec<(&str, &serde_json::Value)> = stored
+            .iter()
+            .map(|p| (p["name"].as_str().unwrap(), &p["file"]))
+            .collect();
+        assert_eq!(
+            file,
+            [
+                ("file_uploads", &serde_json::json!(true)),
+                ("file_downloads", &serde_json::Value::Null),
+                ("terminal", &serde_json::Value::Null),
+            ]
+        );
+        let err = check_upload(
+            &example(&[], Some(&yml("terminal: 'off'"))),
+            &LIMITS,
+            &recipes(),
+            REGISTRY,
+        )
+        .unwrap_err();
+        assert_eq!(err.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            err.error.contains("expected true or false"),
+            "{}",
+            err.error
+        );
+    }
+
+    #[test]
     fn a_workspace_group_is_refused_on_an_upload_assignment() {
         let yml = |kind: &str| {
             format!(
@@ -833,6 +894,19 @@ mod tests {
         assert_eq!(
             checked.warnings,
             ["packages aren't installed yet: rust-lang.rust-analyzer"]
+        );
+        let assignment = Assignment {
+            id: 1,
+            course_id: "c".into(),
+            slug: "ll".into(),
+            name: "LL".into(),
+            current_build_id: None,
+        };
+        let plan = Plan::from_checked(checked, &assignment, 1, "k".into()).unwrap();
+        assert_eq!(
+            plan.warnings,
+            ["packages aren't installed yet: rust-lang.rust-analyzer"],
+            "the build keeps them"
         );
     }
 

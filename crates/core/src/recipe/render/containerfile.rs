@@ -321,6 +321,7 @@ mod tests {
             runtime: Runtime {
                 user: "student".to_owned(),
                 entrypoint: entrypoint.iter().map(|s| (*s).to_owned()).collect(),
+                params: Vec::new(),
             },
             ports,
             network,

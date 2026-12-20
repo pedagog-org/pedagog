@@ -10,13 +10,14 @@ use crate::recipe::os::PkgArg;
 use crate::recipe::platform::{PlatformKind, PlatformSpec, check_submission_dir};
 use crate::recipe::primitives::ingredient::pins;
 use crate::recipe::primitives::{
-    ArgHook, Command, Ingredient, OsId, ParamVal, Pin, PkgName, Step, Target, ToolchainId,
-    ToolchainRef,
+    ArgHook, Command, HookParams, Ingredient, OsId, ParamVal, Pin, PkgName, Step, Target,
+    ToolchainId, ToolchainRef,
 };
 use crate::recipe::render::{
     AssignmentFiles, BuildPlan, ImageSpec, Layer, LayerSource, ResolvedStep, Runtime,
     SessionSettings, ToolchainOrigin,
 };
+use crate::recipe::runtime::{self, RuntimeParam};
 use crate::recipe::store::RecipeStore;
 use crate::recipe::toolchain::ToolchainRecipe;
 
@@ -27,7 +28,7 @@ pub use error::{ConflictEntry, ResolveError};
 pub use packages::{
     PackageError, ResolvedPackage, packages_report, packages_warning, resolve_packages,
 };
-use params::{interpolate, interpolate_args, resolve_params};
+use params::{interpolate, interpolate_args, resolve_one};
 
 const STUDENT_USER: &str = "student";
 
@@ -84,6 +85,7 @@ pub fn resolve(
         runtime: Runtime {
             user: STUDENT_USER.to_owned(),
             entrypoint: platform.entrypoint,
+            params: platform.runtime_params,
         },
         ports: platform.ports,
         network: env.network.clone(),
@@ -140,6 +142,7 @@ struct PlatformArtifact {
     layer: Layer,
     entrypoint: Vec<String>,
     ports: Vec<u16>,
+    runtime_params: Vec<RuntimeParam>,
 }
 
 fn platform_artifact(
@@ -155,7 +158,9 @@ fn platform_artifact(
                 kind: spec.kind.clone(),
                 os: os.id.clone(),
             })?;
-    let params = resolve_params(&platform.hooks.build.params, &spec.params)
+    let params = build_params(&platform.hooks.build.params, &spec.params)
+        .map_err(ResolveError::InvalidParams)?;
+    let runtime_params = runtime::of_platform(&platform.hooks.build.params, &spec.params)
         .map_err(ResolveError::InvalidParams)?;
     if spec.kind == PlatformKind::Workspace {
         check_submission_dir(&params).map_err(ResolveError::InvalidParams)?;
@@ -176,7 +181,22 @@ fn platform_artifact(
         },
         entrypoint,
         ports,
+        runtime_params,
     })
+}
+
+/// The platform's build params, resolved: the file's over the recipe's
+/// defaults. Runtime params are left to the session (the file may set them,
+/// as their file layer).
+fn build_params(decls: &HookParams, file: &Params) -> Result<Params, String> {
+    if let Some(key) = file.keys().find(|k| !decls.contains_key(k)) {
+        return Err(format!("unknown param {key:?}"));
+    }
+    decls
+        .iter()
+        .filter(|(_, p)| !p.runtime)
+        .map(|(key, p)| Ok((key.clone(), resolve_one(key, &p.def, file.get(key))?)))
+        .collect()
 }
 
 fn toolchain_layers(
@@ -580,6 +600,40 @@ mod tests {
             let err = resolve_with(bad).unwrap_err().to_string();
             assert!(err.contains("submission_dir"), "{bad}: {err}");
         }
+    }
+
+    #[test]
+    fn runtime_params_take_the_files_values_and_stay_out_of_the_build() {
+        let platform = "platform: workspace\nos: os-a\nhooks:\n  build:\n    params:\n      port: {type: int, default: 8080}\n      terminal: {type: bool, default: true, runtime: true, label: Terminal}\n    steps:\n      - run: ['echo {port}']\n  entrypoint: [run, '{port}']\n";
+        let store = crate::recipe::store::fixture_store(&[
+            ("os/a.yaml", FIX_OS),
+            ("platforms/workspace.yaml", platform),
+        ])
+        .unwrap();
+        let resolve_with = |params: &str| {
+            let yaml = format!(
+                "id: t\nname: T\nenvironment:\n  os: os-a\n  platform:\n    kind: workspace\n    params: {{{params}}}\n"
+            );
+            let a: AssignmentYaml = serde_yaml::from_str(&yaml).unwrap();
+            resolve(&a, &store, Target::LinuxArm64)
+        };
+        let ImageSpec::Full { runtime, .. } = resolve_with("terminal: false, port: 9000").unwrap()
+        else {
+            panic!("expected Full")
+        };
+        assert_eq!(runtime.entrypoint, ["run", "9000"]);
+        assert_eq!(runtime.params.len(), 1);
+        assert_eq!(
+            runtime.params[0].file,
+            Some(crate::recipe::runtime::RuntimeValue::Bool(false))
+        );
+        let err = resolve_with("terminal: 'no'").err().unwrap().to_string();
+        assert!(
+            err.contains("terminal") && err.contains("true or false"),
+            "{err}"
+        );
+        let err = resolve_with("shell: zsh").err().unwrap().to_string();
+        assert!(err.contains("unknown param \"shell\""), "{err}");
     }
 
     const FIX_OS: &str = "id: os-a\nupstream: base:1\nimage: pedagog/a:1\nhooks:\n  build:\n    init: []\n  pkg:\n    install:\n      args: [packages]\n      steps: []\n";
@@ -1058,7 +1112,7 @@ mod tests {
             "# ----- Toolchain: python:3.12 -----",
             "# Install pedagog-pytest 2",
             "COPY starter/ /pedagog/starter/",
-            "ENTRYPOINT [\"/usr/bin/code-server\"",
+            "ENTRYPOINT [\"/usr/local/bin/pedagog-start\"",
         ] {
             assert!(session.contains(present), "{present} missing: {session}");
         }
@@ -1142,5 +1196,152 @@ mod tests {
                 }
             }
         }
+    }
+
+    // ---- The workspace platform's start-up script (real recipe) -------------
+
+    /// The scripts the workspace platform writes (`pedagog-start`, then
+    /// `pedagog-shell`), saved to a fresh scratch folder with a stub
+    /// `code-server` that prints its arguments, one per line.
+    fn start_up_scripts() -> Option<PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        let store = load_store()?;
+        let ImageSpec::Full { plan, runtime, .. } =
+            resolve(&assignment(""), &store, Target::LinuxArm64).unwrap()
+        else {
+            panic!("expected Full")
+        };
+        assert_eq!(runtime.entrypoint[0], "/usr/local/bin/pedagog-start");
+        let names: Vec<&str> = runtime.params.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["file_uploads", "file_downloads", "terminal"]);
+        let step = plan
+            .platform
+            .steps
+            .iter()
+            .find(|s| s.name.as_deref() == Some("Write the start-up script"))
+            .expect("the workspace platform writes a start-up script");
+        let text = &step.commands[0].0;
+        let between = |tag: &str| {
+            let open = format!("<< '{tag}'\n");
+            let from = text.find(&open).unwrap() + open.len();
+            let to = from + text[from..].find(&format!("\n{tag}\n")).unwrap();
+            format!("{}\n", &text[from..to])
+        };
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "pedagog-start-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("pedagog-start"), between("START")).unwrap();
+        std::fs::write(dir.join("pedagog-shell"), between("SHELL")).unwrap();
+        let stub = dir.join("bin/code-server");
+        std::fs::write(&stub, "#!/bin/sh\nfor a in \"$@\"; do echo \"$a\"; done\n").unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Some(dir)
+    }
+
+    /// Runs one of the scripts with `sh`, given only these runtime params.
+    fn run_script(
+        dir: &std::path::Path,
+        script: &str,
+        params: &[(&str, &str)],
+        args: &[&str],
+    ) -> std::process::Output {
+        let path = format!(
+            "{}:{}",
+            dir.join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        std::process::Command::new("sh")
+            .arg(dir.join(script))
+            .args(args)
+            .env_clear()
+            .env("PATH", path)
+            .envs(params.iter().copied())
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn the_start_up_script_passes_code_server_the_flags_for_each_combination() {
+        let Some(dir) = start_up_scripts() else {
+            return;
+        };
+        let args = ["--bind-addr", "0.0.0.0:8080", "/home/student/workspace"];
+        for uploads in ["true", "false"] {
+            for downloads in ["true", "false"] {
+                for terminal in ["true", "false"] {
+                    let params = [
+                        ("PEDAGOG_PARAM_FILE_UPLOADS", uploads),
+                        ("PEDAGOG_PARAM_FILE_DOWNLOADS", downloads),
+                        ("PEDAGOG_PARAM_TERMINAL", terminal),
+                    ];
+                    let out = run_script(&dir, "pedagog-start", &params, &args);
+                    let mut want = Vec::new();
+                    if downloads == "false" {
+                        want.push("--disable-file-downloads");
+                    }
+                    if uploads == "false" {
+                        want.push("--disable-file-uploads");
+                    }
+                    want.extend(args);
+                    let got = String::from_utf8_lossy(&out.stdout);
+                    assert!(out.status.success(), "{params:?}: {out:?}");
+                    assert_eq!(got.lines().collect::<Vec<_>>(), want, "{params:?}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_start_up_script_refuses_a_missing_or_unreadable_param() {
+        let Some(dir) = start_up_scripts() else {
+            return;
+        };
+        let all = [
+            ("PEDAGOG_PARAM_FILE_UPLOADS", "true"),
+            ("PEDAGOG_PARAM_FILE_DOWNLOADS", "true"),
+            ("PEDAGOG_PARAM_TERMINAL", "true"),
+        ];
+        let missing = run_script(&dir, "pedagog-start", &all[..2], &["x"]);
+        assert_eq!(missing.status.code(), Some(64));
+        assert!(missing.stdout.is_empty(), "code-server never starts");
+        assert_eq!(
+            String::from_utf8_lossy(&missing.stderr),
+            "pedagog-start: PEDAGOG_PARAM_TERMINAL is ''; expected true or false\n"
+        );
+        let mut yes = all;
+        yes[0].1 = "yes";
+        let unreadable = run_script(&dir, "pedagog-start", &yes, &["x"]);
+        assert_eq!(unreadable.status.code(), Some(64));
+        assert!(unreadable.stdout.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_students_shell_runs_only_while_the_terminal_is_on() {
+        let Some(dir) = start_up_scripts() else {
+            return;
+        };
+        let on = run_script(
+            &dir,
+            "pedagog-shell",
+            &[("PEDAGOG_PARAM_TERMINAL", "true")],
+            &["-c", "echo a shell"],
+        );
+        assert_eq!(String::from_utf8_lossy(&on.stdout), "a shell\n");
+        for off in [&[("PEDAGOG_PARAM_TERMINAL", "false")][..], &[]] {
+            let out = run_script(&dir, "pedagog-shell", off, &["-c", "echo a shell"]);
+            assert_eq!(out.status.code(), Some(1), "{off:?}");
+            assert!(out.stdout.is_empty(), "{off:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr),
+                "The terminal is turned off for this assignment.\n"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

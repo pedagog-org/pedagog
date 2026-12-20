@@ -377,6 +377,7 @@ pub async fn build(
         session_image_ref: b.session_image_ref.clone(),
         error: b.error.clone(),
         validation_problems: b.validation_problems.clone(),
+        upload_warnings: b.upload_warnings.clone(),
         validation_warnings: results.as_ref().map(Results::warnings).unwrap_or_default(),
         build_ms: b.build_ms,
         validation_ms: b.validation_ms,
@@ -397,10 +398,18 @@ pub struct LogQuery {
     phase: String,
     /// Only the last this many lines.
     tail: Option<usize>,
+    /// Follow the running phase, as server-sent events.
+    follow: Option<String>,
 }
 
+/// How long a followed log may stay open: longer than any phase's deadline
+/// (a viewer's EventSource reconnects if it's cut).
+const FOLLOW_FOR: std::time::Duration = std::time::Duration::from_secs(2 * 3600);
+
 /// `GET …/builds/{id}/log?phase=build|validation[&tail=n]`: a phase's log as
-/// text (staff), from jobs.
+/// text (staff), from jobs: the stored log, or a running phase's so far. With
+/// `&follow`, the running phase's lines as server-sent events (`lines`, then
+/// `end`), passed through from jobs as they come.
 pub async fn log(
     State(state): State<AppState>,
     current: CurrentUser,
@@ -416,14 +425,38 @@ pub async fn log(
             format!("phase must be build or validation, not {:?}", q.phase),
         ));
     }
-    let url = format!(
-        "{}/internal/builds/{build}/log/{}{}",
-        state.config.jobs_url,
-        q.phase,
+    let follow = q.follow.is_some();
+    let query = if follow {
+        "?follow".to_owned()
+    } else {
         q.tail.map(|n| format!("?tail={n}")).unwrap_or_default()
+    };
+    let url = format!(
+        "{}/internal/builds/{build}/log/{}{query}",
+        state.config.jobs_url, q.phase,
     );
-    let reply = state.jobs.get(url).send().await.map_err(unreachable)?;
+    let mut ask = state.jobs.get(url);
+    if follow {
+        ask = ask.timeout(FOLLOW_FOR);
+    }
+    let reply = ask.send().await.map_err(unreachable)?;
     let status = status_of(&reply);
+    if follow && status.is_success() {
+        let chunks = futures::stream::unfold(reply, |mut r| async move {
+            match r.chunk().await {
+                Ok(Some(c)) => Some((Ok::<_, std::io::Error>(c), r)),
+                _ => None,
+            }
+        });
+        return Ok((
+            [
+                (header::CONTENT_TYPE, "text/event-stream"),
+                (header::CACHE_CONTROL, "no-cache"),
+            ],
+            axum::body::Body::from_stream(chunks),
+        )
+            .into_response());
+    }
     let content_type = reply
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -607,6 +640,7 @@ mod tests {
                 ),
                 settings: &settings,
                 policy: "{}",
+                runtime_params: "[]",
                 uploaded_by: None,
                 rebuild_of: None,
             },
@@ -714,6 +748,7 @@ mod tests {
             session_image_ref: None,
             settings: &settings,
             policy: "{}",
+            runtime_params: "[]",
             uploaded_by: Some(prof.id),
             rebuild_of: None,
         };
@@ -728,6 +763,8 @@ mod tests {
             finish_validation(&pool, b, ValidationStatus::Passed, Some(results), &[]).await?;
             ids.push(b);
         }
+        let host_rules = "network host rules aren't enforced yet (egress proxy pending); unreachable during validation: pypi.org:443";
+        record_upload_warnings(&pool, ids[2], &[host_rules.to_owned()]).await?;
         log_stored(&pool, ids[2], LogPhase::Build, 12).await?;
         let flying = start_build(&pool, &new("d")).await?;
         let (url, outbox, jobs) = serve_full(pool.clone()).await;
@@ -769,6 +806,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(build.build_log_lines, Some(12));
+        assert_eq!(
+            build.upload_warnings,
+            [host_rules],
+            "kept apart from validation's"
+        );
+        assert_eq!(
+            build.validation_warnings.len(),
+            2,
+            "{:?}",
+            build.validation_warnings
+        );
+        assert!(
+            build
+                .validation_warnings
+                .iter()
+                .any(|w| w.contains("doesn't sanitize errors"))
+        );
         assert_eq!(build.tests.len(), 1);
         assert!(
             build
@@ -842,6 +896,63 @@ mod tests {
         let items = &home["courses"][0]["staff_items"];
         assert_eq!(items[0]["kind"], "building", "{items}");
         assert_eq!(items[0]["build"], flying);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn staff_follow_a_running_phase_until_it_ends(pool: PgPool) -> sqlx::Result<()> {
+        use pedagog_store::db::assignments::*;
+        course_with_staff(&pool).await?;
+        let a = upsert_assignment(&pool, "cop3502-f26", "linked-list", "Linked List").await?;
+        let up = record_upload(&pool, a.id, "tree", "k", 1).await?;
+        let settings = BuildSettings {
+            platform: PlatformKind::Upload,
+            isolation: Isolation::Process,
+            egress: r#"{"mode":"deny"}"#.into(),
+            submission: "{}".into(),
+        };
+        let build = start_build(
+            &pool,
+            &NewBuild {
+                assignment_id: a.id,
+                upload_id: up.id,
+                image_hash: "a",
+                image_ref: "a",
+                settings: &settings,
+                policy: "{}",
+                runtime_params: "[]",
+                session_image_ref: None,
+                uploaded_by: None,
+                rebuild_of: None,
+            },
+        )
+        .await?;
+        let (url, outbox, _) = serve_full(pool.clone()).await;
+        let follow = format!(
+            "{url}/courses/cop3502-f26/assignments/linked-list/builds/{build}/log?phase=build&follow"
+        );
+
+        let ta = login(&url, &outbox, "ta@ufl.edu").await;
+        let mut stream = get(&follow, &ta).await;
+        assert_eq!(stream.status(), 200);
+        assert_eq!(stream.headers()["content-type"], "text/event-stream");
+        let first = stream.chunk().await.unwrap().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&first),
+            format!("event: lines\ndata: {{\"lines\":[\"build of {build}\"]}}\n\n"),
+            "lines arrive before the phase ends"
+        );
+        let mut rest = String::new();
+        while let Some(chunk) = stream.chunk().await.unwrap() {
+            rest.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        assert_eq!(
+            rest, "event: end\ndata: {\"running\":true}\n\n",
+            "the stream ends with the phase"
+        );
+
+        let alice = login(&url, &outbox, "alice@ufl.edu").await;
+        assert_eq!(get(&follow, &alice).await.status(), 403, "staff only");
         Ok(())
     }
 }

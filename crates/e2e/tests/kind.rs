@@ -1,9 +1,10 @@
 //! End to end on the kind cluster, through the api: personas log in with codes
-//! from Mailpit into a fresh course; upload → Kaniko build → validation →
-//! verdict; egress; submissions → admission → grading; roles; policies;
-//! regrades and their notices; visibility before and after release;
-//! activation; the highest of three uploads counting, and the attempts limit;
-//! sessions' routes through ForwardAuth and their closed namespace.
+//! from Mailpit into a fresh course; upload → Kaniko build (its log followed
+//! live) → validation → verdict; egress; submissions → admission → grading;
+//! roles; policies; regrades and their notices; visibility before and after
+//! release; activation; the highest of three uploads counting, and the
+//! attempts limit; sessions' routes through ForwardAuth and their closed
+//! namespace.
 //!
 //! `cargo xtask e2e [FILTER…]` runs it (it needs `kind-up`, both images loaded
 //! and `kind-deploy`); without `PEDAGOG_E2E` set it skips itself, so
@@ -2715,6 +2716,113 @@ fn web_policies(e: &Env) -> Result<String> {
     Ok("gave a student a later due date on the Policies tab; past the course's deadline, their submission was on time".into())
 }
 
+/// Staff follow a real build's log: lines arrive while it's still running,
+/// the stream ends with the phase, and the stored log is the same log;
+/// `upload --wait --logs` prints each phase's lines.
+fn build_log_streams(e: &Env) -> Result<String> {
+    use std::io::BufRead;
+    const ID: &str = "live-logs";
+    let dir = e.file(ID);
+    copy_dir(&root().join(UPLOAD_EXAMPLE), &dir)?;
+    replace_in(
+        &dir.join("assignment.yml"),
+        &format!("id: {UPLOAD_ID}"),
+        &format!("id: {ID}"),
+    )?;
+    let dir = dir.display().to_string();
+    let (_, out) = e.upload(&dir, &[])?;
+    let build = first_number_after(&out, "build ")
+        .ok_or_else(|| format!("no build: {out}"))?
+        .to_owned();
+    let status = || {
+        sql(&format!(
+            "SELECT build_status FROM assignment_builds WHERE id = {build}"
+        ))
+        .unwrap_or_default()
+    };
+
+    let mut follow = e
+        .prof
+        .hammer(&["builds", "log", ID, &build, "-c", &e.course, "--follow"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|x| x.to_string())?;
+    let stdout = follow.stdout.take().ok_or("no stdout")?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout)
+            .lines()
+            .map_while(|l| l.ok())
+        {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let first = rx
+        .recv_timeout(Duration::from_secs(300))
+        .map_err(|_| "no line within 5 minutes".to_owned())?;
+    let while_first = status();
+    let mut lines = vec![first];
+    while let Ok(line) = rx.recv_timeout(Duration::from_secs(900)) {
+        lines.push(line);
+    }
+    let ended = follow.wait_with_output().map_err(|x| x.to_string())?;
+    require(ended.status.success(), || {
+        format!(
+            "following failed: {}",
+            String::from_utf8_lossy(&ended.stderr)
+        )
+    })?;
+    require(while_first == "running", || {
+        format!("the first line came when the build was '{while_first}'")
+    })?;
+    wait_for(Duration::from_secs(120), || status() != "running");
+    let after = status();
+    require(after == "succeeded", || {
+        format!("the build is '{after}' after its log ended")
+    })?;
+    let (stored_ok, stored) = e
+        .prof
+        .says(&["builds", "log", ID, &build, "-c", &e.course])?;
+    require(
+        stored_ok && stored.lines().next() == Some(lines[0].as_str()),
+        || format!("the stored log doesn't start like the followed one: {stored}"),
+    )?;
+    require(stored.lines().count() == lines.len(), || {
+        format!(
+            "followed {} lines, stored {}",
+            lines.len(),
+            stored.lines().count()
+        )
+    })?;
+
+    let (passed, out) = e.upload(&dir, &["--wait", "--logs"])?;
+    let again = first_number_after(&out, "build ").unwrap_or_default();
+    let (_, log) = e
+        .prof
+        .says(&["builds", "log", ID, again, "-c", &e.course])?;
+    let (_, validation) = e.prof.says(&[
+        "builds",
+        "log",
+        ID,
+        again,
+        "-c",
+        &e.course,
+        "--phase",
+        "validation",
+    ])?;
+    let shows = |log: &str| log.lines().next().is_some_and(|l| out.contains(l));
+    require(passed && shows(&log) && shows(&validation), || {
+        format!("--logs didn't print both phases' logs: {out}")
+    })?;
+    Ok(format!(
+        "build {build}'s {} log lines followed live (the first while it ran); --wait --logs printed build {again}'s",
+        lines.len()
+    ))
+}
+
 type Check = fn(&Env) -> Result<String>;
 
 /// A check: what it builds on, its lane (checks in a lane share state, such as
@@ -2762,6 +2870,7 @@ const BROWSER: &str = "browser";
 const STAFF: &str = "staff";
 const NESTED: &str = "nested";
 const SESSIONS: &str = "sessions";
+const LOGS: &str = "logs";
 
 const CHECKS: &[Spec] = &[
     spec("example_validates", example_validates, &[], WORKSPACE),
@@ -2946,6 +3055,7 @@ const CHECKS: &[Spec] = &[
     ),
     spec("web_members", web_members, &[], BROWSER),
     spec("nested_feedback", nested_feedback, &[], NESTED),
+    spec("build_log_streams", build_log_streams, &[], LOGS),
     spec("staff_web_upload", staff_web_upload, &[], STAFF),
     spec(
         "staff_make_current",

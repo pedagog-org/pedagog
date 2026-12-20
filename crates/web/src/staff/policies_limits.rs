@@ -182,7 +182,7 @@ pub fn LimitRow(
     /// Whose value is below: "The file’s", "The assignment’s".
     whose: &'static str,
     /// The line whose choices are open; one at a time.
-    open: RwSignal<Option<&'static str>>,
+    open: RwSignal<Option<String>>,
     #[prop(optional)] times: bool,
 ) -> impl IntoView {
     let below = StoredValue::new(below);
@@ -190,7 +190,7 @@ pub fn LimitRow(
     let now = move || mode(key, pick.get().as_deref());
     let choose = move |m: &str| pick.set(below.with_value(|b| pick_for(key, m, b)));
     let edited = move || pick.with(Option::is_some);
-    let is_open = move || open.get() == Some(key);
+    let is_open = move || open.with(|o| o.as_deref() == Some(key));
     let input = move || {
         let v = pick.get()?;
         let (kind, shown, hint) = match now() {
@@ -226,7 +226,7 @@ pub fn LimitRow(
     let picks = StoredValue::new(choices(key, times));
     view! {
         <button type="button" class="lrow" aria-expanded=move || is_open().to_string()
-            on:click=move |_| open.update(|o| *o = if *o == Some(key) { None } else { Some(key) })>
+            on:click=move |_| open.update(|o| *o = if o.as_deref() == Some(key) { None } else { Some(key.to_owned()) })>
             <span class="lrow-ic"><Icon name=icon(key)/></span>
             <span class="lrow-name">
                 {move || edited().then(|| view! { <span class="edit-dot" aria-hidden="true"></span> })}

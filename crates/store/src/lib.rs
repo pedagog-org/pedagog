@@ -117,6 +117,9 @@ pub struct AssignmentBuild {
     /// The file's `assignment:` policy as JSON text; `None` for builds from
     /// before it was saved (the default policy).
     pub policy: Option<String>,
+    /// The platform's runtime params as a JSON array; `None` for builds from
+    /// before they were saved (none).
+    pub runtime_params: Option<String>,
     pub uploaded_by: Option<i64>,
     pub uploaded_by_email: Option<String>,
     pub rebuild_of: Option<i64>,
@@ -131,6 +134,8 @@ pub struct AssignmentBuild {
     /// Each phase's log length, while its log is kept (`None`: no log).
     pub build_log_lines: Option<i32>,
     pub validation_log_lines: Option<i32>,
+    /// What intake warned about when it checked the upload for this build.
+    pub upload_warnings: Vec<String>,
 }
 
 /// A build's run settings as stored; `jobs` owns what the JSON means.
