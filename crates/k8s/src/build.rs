@@ -25,6 +25,7 @@ use kube::api::{
 };
 
 use pedagog_core::env::Env;
+use pedagog_core::recipe::primitives::Target;
 
 use crate::KubeClient;
 
@@ -57,6 +58,8 @@ pub struct BuildEnv {
     pub cache_repo: Option<String>,
     /// Kaniko unpacks the base image and every layer onto its own disk.
     pub disk: crate::Disk,
+    /// What the build is for: its pod runs only on nodes of that processor.
+    pub target: Target,
 }
 
 /// What a Job builds, for its name and labels.
@@ -599,6 +602,10 @@ fn kaniko_job(env: &BuildEnv, name: &str, kind: JobKind, req: &BuildRequest, cm:
         containers: vec![kaniko],
         restart_policy: Some("Never".into()),
         volumes: Some(volumes),
+        node_selector: Some(BTreeMap::from([(
+            "kubernetes.io/arch".to_owned(),
+            env.target.node_arch().to_owned(),
+        )])),
         ..Default::default()
     };
 
@@ -684,6 +691,7 @@ mod tests {
                 request: "2Gi".into(),
                 limit: "8Gi".into(),
             },
+            target: Target::LinuxArm64,
         }
     }
 
@@ -697,6 +705,7 @@ mod tests {
                 request: "2Gi".into(),
                 limit: "8Gi".into(),
             },
+            target: Target::LinuxArm64,
         }
     }
 
@@ -756,6 +765,22 @@ mod tests {
         let long = JobKey::assignment(&"x".repeat(80), "0123456789abcdef").name();
         assert!(long.len() <= 63, "{long}");
         assert!(long.ends_with("-0123456789ab"), "{long}");
+    }
+
+    #[test]
+    fn builds_run_on_nodes_of_their_target() {
+        let env = BuildEnv {
+            target: Target::LinuxX64,
+            ..prod_env()
+        };
+        let pod = os_job(&env, "reg/x:1").spec.unwrap().template.spec.unwrap();
+        assert_eq!(
+            pod.node_selector
+                .unwrap()
+                .get("kubernetes.io/arch")
+                .map(String::as_str),
+            Some("amd64")
+        );
     }
 
     #[test]

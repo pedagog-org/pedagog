@@ -131,6 +131,10 @@ fn render_layer(to: &mut String, layer: &Layer) {
                 .collect::<Vec<_>>()
                 .join(" ")
         );
+        // `vend` looks in this target's folder first.
+        if let Some(t) = layer.ingredients.iter().find_map(|p| p.target) {
+            let _ = writeln!(to, "ENV PEDAGOG_TARGET={t}");
+        }
     }
     for step in &layer.steps {
         render_step(to, step);
@@ -419,12 +423,17 @@ mod tests {
         else {
             unreachable!()
         };
-        let pin = |output: &str, sha: &str| crate::recipe::primitives::Pin {
+        let pin = |output: &str, sha: &str, target| crate::recipe::primitives::Pin {
             output: output.into(),
             sha256: sha.into(),
+            target,
         };
-        plan.os.ingredients = vec![pin("os.tar", "11")];
-        plan.platform.ingredients = vec![pin("code-server.deb", "22")];
+        plan.os.ingredients = vec![pin("os.tar", "11", None)];
+        plan.platform.ingredients = vec![pin(
+            "code-server.deb",
+            "22",
+            Some(crate::recipe::primitives::Target::LinuxX64),
+        )];
         let spec = ImageSpec::Full {
             plan,
             upstream,
@@ -438,7 +447,7 @@ mod tests {
         assert_eq!(
             spec.needed_ingredients(FromSource::PrebuiltBase),
             [Needed {
-                path: "platform/workspace/code-server.deb".into(),
+                path: "platform/workspace/linux-x64/code-server.deb".into(),
                 sha256: "22".into()
             }],
             "the base image already has the os layer"
@@ -448,7 +457,7 @@ mod tests {
 
     #[test]
     fn a_layers_pinned_ingredients_come_before_its_steps() {
-        let render = |pin: &str| {
+        let render = |pin: &str, target| {
             let ImageSpec::Full {
                 mut plan,
                 upstream,
@@ -465,6 +474,7 @@ mod tests {
             plan.platform.ingredients = vec![crate::recipe::primitives::Pin {
                 output: "code-server.deb".into(),
                 sha256: pin.into(),
+                target,
             }];
             let spec = ImageSpec::Full {
                 plan,
@@ -478,7 +488,7 @@ mod tests {
             };
             Containerfile::render(&spec, &opts(None, FromSource::PrebuiltBase)).to_string()
         };
-        let out = render("aa");
+        let out = render("aa", None);
         let env = out
             .find("ENV PEDAGOG_INGREDIENTS=\"code-server.deb=sha256:aa\"")
             .expect(&out);
@@ -488,10 +498,17 @@ mod tests {
             "before the step that vends it"
         );
         assert_ne!(
-            render("aa"),
-            render("bb"),
+            render("aa", None),
+            render("bb", None),
             "a new file changes the Containerfile"
         );
+        assert!(
+            !out.contains("PEDAGOG_TARGET"),
+            "the same file for every target"
+        );
+        let x64 = render("aa", Some(crate::recipe::primitives::Target::LinuxX64));
+        let target = x64.find("ENV PEDAGOG_TARGET=linux-x64").expect(&x64);
+        assert!(target < x64.find("RUN install cs").unwrap());
     }
 
     #[test]
