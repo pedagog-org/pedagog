@@ -212,7 +212,7 @@ pub fn ParamRow(
                 <label class="lrow-pick">
                     <input type="radio" name=group prop:checked=move || now() == m2 on:change=move |_| choose(&m)/>
                     <span>{text}</span>
-                    {numeric.then(|| move || number.with_value(|n| n()))}
+                    {numeric.then_some(move || number.with_value(|n| n()))}
                 </label>
             }
         };
