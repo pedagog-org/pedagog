@@ -509,8 +509,8 @@ or one file per target under `files:` (`linux-arm64`, `linux-x64`):
 # toolchains/ubuntu-22/pedagog-pytest/3.yaml: the same file everywhere
 ingredients:
   - output: pedagog-pytest-bundle.tar.gz
-    sha256: 4251d4e1…
-    github: { repo: pedagog-org/python-pytest, asset: "pedagog-pytest-*-bundle.tar.gz", tag: … }
+    sha256: b82367ec…
+    github: { repo: pedagog-org/python-pytest, asset: pedagog-pytest-3.1.0-bundle.tar.gz, tag: v3.1.0 }
 
 # platforms/ubuntu-22/workspace.yaml: one per target
 ingredients:
@@ -518,11 +518,16 @@ ingredients:
     files:
       linux-arm64:
         sha256: 19831ffc…
-        github: { repo: pedagog-org/code-server, asset: "code-server_*_arm64.deb", tag: v4.127.0-pedagog.1 }
+        github: { repo: pedagog-org/code-server, asset: code-server_4.127.0-pedagog.1_arm64.deb, tag: v4.127.0-pedagog.1 }
       linux-x64:
         sha256: 92a1b4a3…
-        github: { repo: pedagog-org/code-server, asset: "code-server_*_amd64.deb", tag: v4.127.0-pedagog.1 }
+        github: { repo: pedagog-org/code-server, asset: code-server_4.127.0-pedagog.1_amd64.deb, tag: v4.127.0-pedagog.1 }
 ```
+
+- **Name release assets exactly:** an exact `asset` downloads straight from the release
+  (`github.com/<repo>/releases/download/<tag>/<asset>`). A pattern (`*`) needs GitHub's API
+  to resolve, and its anonymous limit (60 requests an hour per address) is shared by CI
+  runners and campus networks. `jobs`' tests refuse a pattern in the pinned recipes.
 
 - **A build's target** is its machine's processor. `jobs` builds for its own (it's built
   per processor), and its Kaniko pods carry a `kubernetes.io/arch` nodeSelector so they
