@@ -7,6 +7,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use pedagog_core::api::{Released, Unreleased};
 use pedagog_core::recipe::policy::{
     Acceptance, AssignmentPolicy, DateEdits, Dates, Deadline, LateEdit, Open, PolicyEdits,
 };
@@ -279,7 +280,12 @@ pub async fn release(
         }
     };
     tracing::info!(by = current.user.id, %course, assignment = %slug, told, "results released");
-    Ok(Json(serde_json::json!({ "released": true, "already": was, "told": told })).into_response())
+    Ok(Json(Released {
+        released: true,
+        already: was,
+        told,
+    })
+    .into_response())
 }
 
 /// Take a release back (students may already have seen the results).
@@ -294,10 +300,10 @@ pub async fn unrelease(
         .await
         .map_err(|e| internal("taking the release back", e))?;
     tracing::info!(by = current.user.id, %course, assignment = %slug, "release taken back");
-    Ok(Json(serde_json::json!({
-        "released": false,
-        "warning": was.then_some("students may already have seen the released results"),
-    }))
+    Ok(Json(Unreleased {
+        released: false,
+        warning: was.then(|| "students may already have seen the released results".to_owned()),
+    })
     .into_response())
 }
 
