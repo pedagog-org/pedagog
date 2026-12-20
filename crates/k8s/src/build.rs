@@ -26,10 +26,14 @@ use kube::api::{
 
 use pedagog_core::env::Env;
 use pedagog_core::recipe::primitives::Target;
+use pedagog_core::recipe::render::{SESSION_ARG, SESSION_STAGE};
 
 use crate::KubeClient;
 
 const KANIKO_IMAGE: &str = "gcr.io/kaniko-project/executor:v1.24.0";
+const KANIKO_CONTAINER: &str = "kaniko";
+/// The init container that builds a workspace's session image.
+const SESSION_CONTAINER: &str = "kaniko-session";
 const RECIPES_PATH: &str = "/pedagog/recipes";
 /// Where the OS layer's init step installs `vend` from.
 const VEND_PATH: &str = "/pedagog/recipes/lib/vend";
@@ -174,6 +178,9 @@ pub struct IngredientFetch {
 #[derive(Clone, Debug)]
 pub struct BuildRequest {
     pub dest: String,
+    /// Where a workspace's session image goes. Built first, from the
+    /// Containerfile's session stage; `dest` is then built on it.
+    pub session: Option<String>,
     pub containerfile: String,
     pub context: Context,
     /// Fetched (and checked) before the build; nothing else is there to `vend`.
@@ -455,7 +462,8 @@ impl Builder {
         self.capture_logs(key.kind, &key.name()).await
     }
 
-    /// Best-effort pod logs for a Job (empty string if unavailable).
+    /// Best-effort pod logs for a Job (empty string if unavailable). A
+    /// workspace build's two Kaniko runs are joined, session image first.
     async fn capture_logs(&self, kind: JobKind, job_name: &str) -> String {
         let pods = self.client_for(kind).pods();
         let lp = ListParams::default().labels(&format!("batch.kubernetes.io/job-name={job_name}"));
@@ -463,14 +471,43 @@ impl Builder {
             return String::new();
         };
         for pod in list {
-            if let Some(name) = pod.metadata.name
-                && let Ok(logs) = pods.logs(&name, &LogParams::default()).await
-            {
-                return logs;
+            let Some(name) = pod.metadata.name.clone() else {
+                continue;
+            };
+            if !has_container(&pod, SESSION_CONTAINER) {
+                if let Ok(logs) = pods.logs(&name, &LogParams::default()).await {
+                    return logs;
+                }
+                continue;
+            }
+            let mut joined = Vec::new();
+            for container in [SESSION_CONTAINER, KANIKO_CONTAINER] {
+                let lp = LogParams {
+                    container: Some(container.into()),
+                    ..Default::default()
+                };
+                if let Ok(logs) = pods.logs(&name, &lp).await
+                    && !logs.is_empty()
+                {
+                    joined.push(logs);
+                }
+            }
+            if !joined.is_empty() {
+                return joined.join("\n");
             }
         }
         String::new()
     }
+}
+
+fn has_container(pod: &k8s_openapi::api::core::v1::Pod, name: &str) -> bool {
+    pod.spec.as_ref().is_some_and(|s| {
+        s.init_containers
+            .iter()
+            .flatten()
+            .chain(&s.containers)
+            .any(|c| c.name == name)
+    })
 }
 
 fn phase(job: &Job) -> Phase {
@@ -575,14 +612,14 @@ fn kaniko_job(env: &BuildEnv, name: &str, kind: JobKind, req: &BuildRequest, cm:
             WORKSPACE
         }
     };
-    let kaniko = Container {
-        name: "kaniko".into(),
+    let kaniko = |name: &str, dest: &str, extra: Vec<String>| Container {
+        name: name.into(),
         image: Some(KANIKO_IMAGE.into()),
         args: Some(
             vec![
                 format!("--dockerfile={DOCKERFILE_DIR}/{DOCKERFILE_NAME}"),
                 format!("--context=dir://{context_dir}"),
-                format!("--destination={}", req.dest),
+                format!("--destination={dest}"),
                 "--insecure".into(),
                 "--insecure-pull".into(),
                 format!("--ignore-path={RECIPES_PATH}"),
@@ -590,12 +627,34 @@ fn kaniko_job(env: &BuildEnv, name: &str, kind: JobKind, req: &BuildRequest, cm:
             ]
             .into_iter()
             .chain(cache_args(env))
+            .chain(extra)
             .collect(),
         ),
-        volume_mounts: Some(mounts),
+        volume_mounts: Some(mounts.clone()),
         resources: Some(disk_resources(&env.disk)),
         ..Default::default()
     };
+    // The session image first; the full image then builds on the pushed one
+    // instead of building the session stage again.
+    let extra = match &req.session {
+        Some(session) => {
+            init.push(kaniko(
+                SESSION_CONTAINER,
+                session,
+                vec![
+                    format!("--target={SESSION_STAGE}"),
+                    // Frees the unpacked image before the second build unpacks it again.
+                    "--cleanup".into(),
+                ],
+            ));
+            vec![
+                format!("--build-arg={SESSION_ARG}={session}"),
+                "--skip-unused-stages".into(),
+            ]
+        }
+        None => Vec::new(),
+    };
+    let kaniko = kaniko(KANIKO_CONTAINER, &req.dest, extra);
 
     let pod = PodSpec {
         init_containers: (!init.is_empty()).then_some(init),
@@ -712,6 +771,7 @@ mod tests {
     fn os_req(dest: &str) -> BuildRequest {
         BuildRequest {
             dest: dest.into(),
+            session: None,
             containerfile: "FROM scratch\n".into(),
             context: Context::Containerfile,
             ingredients: Vec::new(),
@@ -723,6 +783,7 @@ mod tests {
     fn assignment_req() -> BuildRequest {
         BuildRequest {
             dest: "reg/pedagog/assignments/ll:abc".into(),
+            session: None,
             containerfile: "FROM scratch\n".into(),
             context: Context::Archive {
                 url: "http://garage/presigned".into(),
@@ -959,6 +1020,75 @@ mod tests {
                 .unwrap();
             assert_eq!(ws.read_only, Some(true));
         }
+    }
+
+    #[test]
+    fn a_workspace_build_pushes_its_session_image_first_then_builds_on_it() {
+        let req = BuildRequest {
+            session: Some("reg/pedagog/assignments/ll:abc-session".into()),
+            ..assignment_req()
+        };
+        let pod = kaniko_job(&prod_env(), "j", JobKind::AssignmentBuild, &req, "j-cf")
+            .spec
+            .unwrap()
+            .template
+            .spec
+            .unwrap();
+        let init = pod.init_containers.unwrap();
+        let names: Vec<&str> = init.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["fetch-ingredients", "fetch-context", "kaniko-session"],
+            "after the context and ingredients it needs"
+        );
+        let session = init[2].args.clone().unwrap();
+        for arg in [
+            "--destination=reg/pedagog/assignments/ll:abc-session",
+            "--target=session",
+            "--cleanup",
+            "--cache=true",
+            "--context=dir:///workspace",
+        ] {
+            assert!(session.contains(&arg.to_owned()), "{arg}: {session:?}");
+        }
+        assert_eq!(init[2].volume_mounts, pod.containers[0].volume_mounts);
+        let full = pod.containers[0].args.clone().unwrap();
+        for arg in [
+            "--destination=reg/pedagog/assignments/ll:abc",
+            "--build-arg=SESSION=reg/pedagog/assignments/ll:abc-session",
+            "--skip-unused-stages",
+        ] {
+            assert!(full.contains(&arg.to_owned()), "{arg}: {full:?}");
+        }
+        assert!(!full.iter().any(|a| a.starts_with("--target")), "{full:?}");
+    }
+
+    #[test]
+    fn other_builds_run_kaniko_once() {
+        let pod = kaniko_job(
+            &prod_env(),
+            "j",
+            JobKind::AssignmentBuild,
+            &assignment_req(),
+            "j-cf",
+        )
+        .spec
+        .unwrap()
+        .template
+        .spec
+        .unwrap();
+        assert!(
+            !pod.init_containers
+                .unwrap()
+                .iter()
+                .any(|c| c.name == "kaniko-session")
+        );
+        let args = pod.containers[0].args.clone().unwrap();
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.contains("SESSION") || a == "--skip-unused-stages")
+        );
     }
 
     #[test]
