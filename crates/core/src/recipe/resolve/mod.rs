@@ -1019,6 +1019,74 @@ mod tests {
         }
     }
 
+    /// An archive-style example rendered as jobs renders it, with its files.
+    fn example_containerfile(name: &str) -> Option<String> {
+        use crate::recipe::render::{Render, RenderOptions, containerfile::Containerfile};
+        let dir = recipes_dir()?.join("examples").join(name);
+        let store = load_store()?;
+        let a: AssignmentYaml =
+            serde_yaml::from_str(&std::fs::read_to_string(dir.join("assignment.yml")).unwrap())
+                .unwrap();
+        let files = AssignmentFiles::detect(&a.files, |d| dir.join(d).is_dir()).unwrap();
+        let spec = resolve(&a, &store, Target::LinuxArm64)
+            .unwrap()
+            .with_files(files);
+        let opts = RenderOptions {
+            registry: Some("reg".into()),
+            from: crate::recipe::render::FromSource::PrebuiltBase,
+        };
+        Some(Containerfile::render(&spec, &opts).to_string())
+    }
+
+    #[test]
+    fn a_workspace_examples_session_stage_has_its_environment_but_no_grading_files() {
+        let Some(out) = example_containerfile("linked-list-python") else {
+            return;
+        };
+        let (session, grading) = out
+            .split_once("\nFROM ${SESSION} AS grading\n")
+            .expect(&out);
+        for absent in ["/pedagog/tests", "/pedagog/solution", "tests/", "solution/"] {
+            assert!(
+                !session.contains(absent),
+                "{absent} in the session stage: {session}"
+            );
+        }
+        for present in [
+            "# ----- Platform: workspace -----",
+            "# Install code-server",
+            "# ----- Toolchain: python:3.12 -----",
+            "# Install pedagog-pytest 2",
+            "COPY starter/ /pedagog/starter/",
+            "ENTRYPOINT [\"/usr/bin/code-server\"",
+        ] {
+            assert!(session.contains(present), "{present} missing: {session}");
+        }
+        assert!(
+            grading.contains("COPY --chown=grader:grader tests/ /pedagog/tests/"),
+            "{grading}"
+        );
+        assert!(
+            grading.contains("COPY --chown=grader:grader solution/ /pedagog/solution/"),
+            "{grading}"
+        );
+    }
+
+    #[test]
+    fn an_upload_example_has_no_session_stage() {
+        let Some(out) = example_containerfile("linked-list-python-upload") else {
+            return;
+        };
+        assert!(
+            !out.contains("AS session") && !out.contains("${SESSION}"),
+            "{out}"
+        );
+        assert!(
+            out.contains("COPY --chown=grader:grader tests/ /pedagog/tests/"),
+            "{out}"
+        );
+    }
+
     #[test]
     fn every_os_resolves_to_base_and_every_example_to_full() {
         let Some(dir) = recipes_dir() else { return };

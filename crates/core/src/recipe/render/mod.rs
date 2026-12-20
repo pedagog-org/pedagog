@@ -93,6 +93,9 @@ pub enum BuildPhase {
     OsCleanup,
     #[strum(serialize = "ASSIGNMENT FILES")]
     AssignmentFiles,
+    /// Tests and solution, after the session image (workspaces only).
+    #[strum(serialize = "GRADING FILES")]
+    GradingFiles,
 }
 
 /// The archive directories baked into the image, by source path inside the
@@ -163,6 +166,11 @@ pub const TESTS_DIR: &str = "/pedagog/tests";
 pub const SOLUTION_DIR: &str = "/pedagog/solution";
 /// Owns the baked tests and solution; see the OS init contract.
 pub const GRADER_USER: &str = "grader";
+/// A workspace Containerfile's first stage: the session image.
+pub const SESSION_STAGE: &str = "session";
+/// The build arg naming what the grading stage builds on: the session stage
+/// locally, the pushed session image in the cluster.
+pub const SESSION_ARG: &str = "SESSION";
 
 /// Runtime metadata for the final image: the user the entrypoint runs as and the
 /// entrypoint command.

@@ -67,8 +67,26 @@ impl Render for Describe {
                     }
                     root.push(node);
                 }
-                if let Some(node) = files_node(files) {
-                    root.push(node);
+                if session.is_some() {
+                    // The session image stops before the grading files.
+                    let starter = AssignmentFiles {
+                        starter: files.starter.clone(),
+                        ..Default::default()
+                    };
+                    let grading = AssignmentFiles {
+                        starter: None,
+                        ..files.clone()
+                    };
+                    root.extend(files_node(
+                        &starter,
+                        BuildPhase::AssignmentFiles.to_string(),
+                    ));
+                    root.extend(files_node(
+                        &grading,
+                        format!("{} (not in the session image)", BuildPhase::GradingFiles),
+                    ));
+                } else {
+                    root.extend(files_node(files, BuildPhase::AssignmentFiles.to_string()));
                 }
                 let mut rt = runtime_node(runtime, ports, network, testing.as_ref());
                 if let Some(session) = session {
@@ -110,11 +128,11 @@ fn layer_node(layer: &Layer) -> Node {
     node
 }
 
-fn files_node(files: &AssignmentFiles) -> Option<Node> {
+fn files_node(files: &AssignmentFiles, title: String) -> Option<Node> {
     if files.is_empty() {
         return None;
     }
-    let mut node = Node::new(paint(HEADER, &BuildPhase::AssignmentFiles.to_string()));
+    let mut node = Node::new(paint(HEADER, &title));
     for (src, dest, note) in [
         (&files.starter, STARTER_DIR, "read-only"),
         (&files.tests, TESTS_DIR, "grader only"),
@@ -238,6 +256,10 @@ impl Node {
             label: label.into(),
             children: vec![],
         }
+    }
+
+    fn extend(&mut self, child: Option<Node>) {
+        self.children.extend(child);
     }
 
     fn push(&mut self, child: Node) {
@@ -497,13 +519,28 @@ Assignment: hw1
         ));
         assert!(
             out.contains(
-                "├── ASSIGNMENT FILES\n│   ├── src/ → /pedagog/starter (read-only)\n│   └── tests/ → /pedagog/tests (grader only)\n"
+                "├── ASSIGNMENT FILES\n│   └── src/ → /pedagog/starter (read-only)\n\
+                 ├── GRADING FILES (not in the session image)\n│   └── tests/ → /pedagog/tests (grader only)\n"
             ),
             "{out}"
         );
         assert!(
             out.contains("testing: pytest:1 (isolation: process)"),
             "{out}"
+        );
+
+        if let ImageSpec::Full { session, .. } = &mut spec {
+            *session = None;
+        }
+        let out = plain(Describe::render(
+            &spec,
+            &opts(None, FromSource::PrebuiltBase),
+        ));
+        assert!(
+            out.contains(
+                "├── ASSIGNMENT FILES\n│   ├── src/ → /pedagog/starter (read-only)\n│   └── tests/ → /pedagog/tests (grader only)\n"
+            ),
+            "without a session, one phase: {out}"
         );
     }
 }

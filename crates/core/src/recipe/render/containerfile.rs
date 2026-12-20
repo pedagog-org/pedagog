@@ -2,7 +2,8 @@ use std::fmt::Write;
 
 use super::{
     AssignmentFiles, BuildPhase, BuildPlan, FromSource, GRADER_USER, ImageSpec, Layer, LayerSource,
-    Render, RenderOptions, ResolvedStep, Runtime, SOLUTION_DIR, STARTER_DIR, TESTS_DIR,
+    Render, RenderOptions, ResolvedStep, Runtime, SESSION_ARG, SESSION_STAGE, SOLUTION_DIR,
+    STARTER_DIR, TESTS_DIR,
 };
 
 pub struct Containerfile(String);
@@ -24,6 +25,9 @@ impl Render for Containerfile {
     //   6. files        — archive starter/tests/solution; last, so editing tests
     //                     only rebuilds this layer
     // Then runtime metadata: EXPOSE ports, then USER + ENTRYPOINT (see render_runtime).
+    //
+    // A workspace splits in two stages: `session` (everything but the tests and
+    // solution, so the runtime comes before them) and `grading`, built on it.
     fn render(spec: &ImageSpec, opts: &RenderOptions) -> Self {
         let mut to = String::new();
         match spec {
@@ -38,16 +42,37 @@ impl Render for Containerfile {
                 runtime,
                 ports,
                 files,
+                session,
                 ..
             } => {
-                render_from(&mut to, &opts.full_from(upstream, base_image));
+                let from = opts.full_from(upstream, base_image);
+                if session.is_some() {
+                    let _ = writeln!(to, "ARG {SESSION_ARG}={SESSION_STAGE}");
+                    render_from(&mut to, &format!("{from} AS {SESSION_STAGE}"));
+                } else {
+                    render_from(&mut to, &from);
+                }
                 render_phases(&mut to, plan, opts.from);
-                render_files(&mut to, files);
+                if session.is_some() {
+                    render_files(
+                        &mut to,
+                        &AssignmentFiles {
+                            starter: files.starter.clone(),
+                            ..Default::default()
+                        },
+                        BuildPhase::AssignmentFiles,
+                    );
+                } else {
+                    render_files(&mut to, files, BuildPhase::AssignmentFiles);
+                }
 
                 for port in ports {
                     let _ = writeln!(to, "EXPOSE {port}");
                 }
                 render_runtime(&mut to, runtime);
+                if session.is_some() {
+                    render_grading(&mut to, files, runtime);
+                }
             }
         }
         Containerfile(to)
@@ -73,11 +98,11 @@ fn render_phases(to: &mut String, plan: &BuildPlan, from: FromSource) {
 /// COPY the archive's directories from the build context. Tests and solution go
 /// to grader-owned 0700 dirs (no one else can traverse them); starter is
 /// root-owned and read-only.
-fn render_files(to: &mut String, files: &AssignmentFiles) {
+fn render_files(to: &mut String, files: &AssignmentFiles, phase: BuildPhase) {
     if files.is_empty() {
         return;
     }
-    let _ = writeln!(to, "\n# ===== PHASE: {} =====", BuildPhase::AssignmentFiles);
+    let _ = writeln!(to, "\n# ===== PHASE: {phase} =====");
     let mut fixups = Vec::new();
     if let Some(src) = &files.starter {
         let _ = writeln!(to, "COPY {src}/ {STARTER_DIR}/");
@@ -97,6 +122,22 @@ fn render_files(to: &mut String, files: &AssignmentFiles) {
         fixups.push(format!("chmod 0700 {}", private.join(" ")));
     }
     render_run(to, &fixups.join(" && "));
+}
+
+/// The grading stage: the session image plus the tests and solution. Their
+/// `chmod` needs root; the entrypoint carries over from the session stage.
+fn render_grading(to: &mut String, files: &AssignmentFiles, runtime: &Runtime) {
+    let _ = writeln!(to, "\nFROM ${{{SESSION_ARG}}} AS grading");
+    let grading = AssignmentFiles {
+        starter: None,
+        ..files.clone()
+    };
+    if grading.is_empty() {
+        return;
+    }
+    let _ = writeln!(to, "USER root");
+    render_files(to, &grading, BuildPhase::GradingFiles);
+    let _ = writeln!(to, "USER {}", runtime.user);
 }
 
 fn render_phase(to: &mut String, phase: BuildPhase, layers: &[&Layer]) {
@@ -614,6 +655,99 @@ mod tests {
             out.contains("COPY --chown=grader:grader reference/ /pedagog/solution/\n"),
             "{out}"
         );
+    }
+
+    fn workspace_with(files: AssignmentFiles) -> String {
+        let mut spec =
+            full_spec(&["code-server"], vec![8080], NetworkSpec::Allow).with_files(files);
+        if let ImageSpec::Full { session, plan, .. } = &mut spec {
+            *session = Some(crate::recipe::render::SessionSettings::default());
+            plan.toolchain.push(Layer {
+                source: LayerSource::Toolchain {
+                    tc: "pedagog-pytest:3".to_owned().try_into().unwrap(),
+                    origins: vec![],
+                },
+                steps: vec![step("Install pedagog-pytest 3", &["install helper"])],
+                ingredients: Vec::new(),
+            });
+        }
+        Containerfile::render(&spec, &opts(None, FromSource::PrebuiltBase)).to_string()
+    }
+
+    fn all_files() -> AssignmentFiles {
+        AssignmentFiles {
+            starter: Some("starter".into()),
+            tests: Some("tests".into()),
+            solution: Some("solution".into()),
+        }
+    }
+
+    /// The Containerfile up to the grading stage: what the session image has.
+    fn session_stage(out: &str) -> &str {
+        &out[..out.find("\nFROM ${SESSION} AS grading").expect(out)]
+    }
+
+    #[test]
+    fn the_session_image_has_no_tests_or_solution() {
+        let out = workspace_with(all_files());
+        let session = session_stage(&out);
+        assert!(
+            out.starts_with("ARG SESSION=session\nFROM pedagog/ubuntu:22 AS session\n"),
+            "{out}"
+        );
+        assert!(!session.contains("/pedagog/tests"), "{session}");
+        assert!(!session.contains("/pedagog/solution"), "{session}");
+        assert!(!session.contains("grader"), "{session}");
+        assert!(
+            session
+                .contains("COPY starter/ /pedagog/starter/\nRUN chmod -R go-w /pedagog/starter\n"),
+            "the starter files: {session}"
+        );
+        assert!(
+            session.contains("RUN install helper"),
+            "the test framework: {session}"
+        );
+        assert!(
+            session.contains("RUN install cs"),
+            "the platform: {session}"
+        );
+        assert!(
+            session.ends_with("EXPOSE 8080\n\nUSER student\nENTRYPOINT [\"code-server\"]\n"),
+            "the runtime ends the session stage: {session}"
+        );
+    }
+
+    #[test]
+    fn the_grading_stage_adds_tests_and_solution_to_the_session_image() {
+        let out = workspace_with(all_files());
+        let grading = &out[session_stage(&out).len()..];
+        assert_eq!(
+            grading,
+            "\nFROM ${SESSION} AS grading\n\
+             USER root\n\
+             \n# ===== PHASE: GRADING FILES =====\n\
+             COPY --chown=grader:grader tests/ /pedagog/tests/\n\
+             COPY --chown=grader:grader solution/ /pedagog/solution/\n\
+             RUN chmod 0700 /pedagog/tests /pedagog/solution\n\
+             USER student\n"
+        );
+    }
+
+    #[test]
+    fn a_workspace_without_tests_has_an_empty_grading_stage() {
+        let out = workspace_with(AssignmentFiles {
+            starter: Some("starter".into()),
+            ..Default::default()
+        });
+        assert!(out.ends_with("\nFROM ${SESSION} AS grading\n"), "{out}");
+        assert!(!out.contains("USER root"), "{out}");
+    }
+
+    #[test]
+    fn uploads_stay_one_stage() {
+        let out = render_with(all_files());
+        assert!(!out.contains("AS session"), "{out}");
+        assert!(!out.contains("${SESSION}"), "{out}");
     }
 
     #[test]
