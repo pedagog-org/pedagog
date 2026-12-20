@@ -60,9 +60,17 @@ calls to them through the api.
     the CDN's 302 redirects.
   - The e2e runs the replay as a Deployment and adds a NetworkPolicy, in the e2e only,
     that lets `pedagog-registries` reach it (the fence blocks private ranges).
-  - It enables with `--env OPEN_VSX_URL=http://open-vsx-replay…`, then checks
-    `signals([])`, `versions` and `lock` for a recorded extension that has a dependency:
-    the files' URLs, sha256 and sizes, the dependency included.
+  - It enables with `--env OPEN_VSX_URL=http://open-vsx-replay…` (stored with the
+    registry, as a self-hosted Open VSX would be set), then checks `signals([])`,
+    `versions` and `lock` for the recorded extension: the files' URLs, sha256 and sizes,
+    its dependency and pack included.
+- **The recorded extension is `ms-python.debugpy`,** which a Python course would use. It
+  has per-platform builds (`linux-x64`, `linux-arm64`), a signature, and a dependency
+  (`ms-python.python`). That dependency is an extension pack, one of whose members
+  (`ms-python.vscode-pylance`) isn't on Open VSX.
+- **Lock resolves packs and dependencies differently:** a missing dependency is an error
+  (`NotFound`), but a missing pack member is left out with a note in the lock, since a
+  pack is a convenience bundle.
   - A script in the interface repo re-records from the real Open VSX by hand.
 
 ## Design
@@ -165,11 +173,6 @@ calls to them through the api.
 
 ## Open questions
 
-- **The replay's upstream on enable:** `--env OPEN_VSX_URL=…` stored with the registry
-  (recommended, since it's also how a self-hosted Open VSX would be used), or an e2e-only
-  patch of the Deployment that jobs might later undo.
-- **Which extension to record:** a small one with a dependency, to exercise dependency
-  resolution, and with signatures (most Open VSX extensions since 2023 have them).
 - **ghcr visibility:** the first push creates a private package, and an org admin must
   make it public by hand.
 
