@@ -3,7 +3,7 @@
 //! `submissions`, `queue`).
 
 use sqlx::PgPool;
-use sqlx::migrate::MigrateError;
+use sqlx::migrate::{Migrate, MigrateError, Migrator};
 use sqlx::postgres::PgPoolOptions;
 
 pub mod accounts;
@@ -45,9 +45,41 @@ pub async fn lock(conn: &mut sqlx::PgConnection, key: &str) -> sqlx::Result<()> 
     Ok(())
 }
 
+static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+
 /// Apply the embedded migrations (idempotent — safe to run at every startup).
 pub async fn run_migrations(pool: &PgPool) -> Result<(), MigrateError> {
-    sqlx::migrate!("./migrations").run(pool).await
+    MIGRATOR.run(pool).await
+}
+
+/// Revert every applied migration above `to` with its down, newest first;
+/// the versions reverted. `to` is 0 (revert them all) or a migration this
+/// build knows, so a typo can't revert everything.
+pub async fn migrate_down(pool: &PgPool, to: i64) -> Result<Vec<i64>, MigrateError> {
+    if to != 0 && !MIGRATOR.version_exists(to) {
+        return Err(MigrateError::VersionNotPresent(to));
+    }
+    let before = applied(pool).await?;
+    MIGRATOR.undo(pool, to).await?;
+    let after = applied(pool).await?;
+    Ok(before
+        .into_iter()
+        .rev()
+        .filter(|v| !after.contains(v))
+        .collect())
+}
+
+/// The latest migration this build knows.
+pub fn latest_migration() -> i64 {
+    MIGRATOR.iter().map(|m| m.version).max().unwrap_or(0)
+}
+
+/// Applied migration versions, oldest first.
+async fn applied(pool: &PgPool) -> Result<Vec<i64>, MigrateError> {
+    let mut conn = pool.acquire().await?;
+    conn.ensure_migrations_table(&MIGRATOR.table_name).await?;
+    let applied = conn.list_applied_migrations(&MIGRATOR.table_name).await?;
+    Ok(applied.into_iter().map(|m| m.version).collect())
 }
 
 /// Run settings for builds made in tests.
@@ -96,6 +128,123 @@ pub(crate) fn test_build<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The schema outside sqlx's own table, one line per object, and each
+    /// table's row count (a down must undo the rows its up inserted too).
+    async fn schema(pool: &PgPool) -> Vec<String> {
+        sqlx::query_scalar::<_, String>(
+            r#"
+            SELECT format('relation %s %s', c.relkind, c.relname)
+              FROM pg_class c
+             WHERE c.relnamespace = 'public'::regnamespace AND c.relname NOT LIKE '\_sqlx\_migrations%'
+            UNION ALL
+            SELECT format('column %s.%s %s %s %s', table_name, column_name, data_type,
+                          is_nullable, column_default)
+              FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name <> '_sqlx_migrations'
+            UNION ALL
+            SELECT 'index ' || indexdef
+              FROM pg_indexes
+             WHERE schemaname = 'public' AND tablename <> '_sqlx_migrations'
+            UNION ALL
+            SELECT format('constraint %s %s %s', conrelid::regclass, conname,
+                          pg_get_constraintdef(oid))
+              FROM pg_constraint
+             WHERE connamespace = 'public'::regnamespace
+               AND conrelid::regclass::text <> '_sqlx_migrations'
+            UNION ALL
+            SELECT format('type %s %s %s', t.typname, t.typtype,
+                          (SELECT string_agg(enumlabel, ',' ORDER BY enumsortorder)
+                             FROM pg_enum WHERE enumtypid = t.oid))
+              FROM pg_type t
+              LEFT JOIN pg_class c ON c.oid = t.typrelid
+             WHERE t.typnamespace = 'public'::regnamespace
+               AND (t.typrelid = 0 OR c.relkind = 'c')
+               AND t.typname NOT LIKE '\_%'
+            UNION ALL
+            SELECT format('function %s %s', p.oid::regprocedure, md5(pg_get_functiondef(p.oid)))
+              FROM pg_proc p
+             WHERE p.pronamespace = 'public'::regnamespace
+            UNION ALL
+            SELECT format('trigger %s', pg_get_triggerdef(t.oid))
+              FROM pg_trigger t
+              JOIN pg_class c ON c.oid = t.tgrelid
+             WHERE NOT t.tgisinternal AND c.relnamespace = 'public'::regnamespace
+            UNION ALL
+            SELECT 'extension ' || extname FROM pg_extension
+            UNION ALL
+            SELECT format('rows %s %s', c.relname,
+                          (xpath('/row/n/text()',
+                                 query_to_xml(format('SELECT count(*) AS n FROM %I', c.relname),
+                                              false, true, '')))[1]::text)
+              FROM pg_class c
+             WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
+               AND c.relname <> '_sqlx_migrations'
+            ORDER BY 1
+            "#,
+        )
+        .fetch_all(pool)
+        .await
+        .expect("schema")
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn every_migration_s_down_undoes_its_up(pool: PgPool) -> Result<(), MigrateError> {
+        let empty = schema(&pool).await;
+        let mut previous = 0;
+        for version in MIGRATOR
+            .iter()
+            .filter(|m| m.migration_type.is_up_migration())
+        {
+            let version = version.version;
+            let before = schema(&pool).await;
+            MIGRATOR.run_to(version, &pool).await?;
+            let after = schema(&pool).await;
+            assert_eq!(migrate_down(&pool, previous).await?, [version]);
+            assert_eq!(
+                schema(&pool).await,
+                before,
+                "{version}'s down undoes its up"
+            );
+            MIGRATOR.run_to(version, &pool).await?;
+            assert_eq!(
+                schema(&pool).await,
+                after,
+                "{version} applies again after its down"
+            );
+            previous = version;
+        }
+        assert_eq!(previous, latest_migration());
+
+        let full = schema(&pool).await;
+        let all: Vec<i64> = (1..=latest_migration()).rev().collect();
+        assert_eq!(migrate_down(&pool, 0).await?, all, "down to 0 reverts all");
+        assert_eq!(schema(&pool).await, empty);
+        run_migrations(&pool).await?;
+        assert_eq!(schema(&pool).await, full, "up again after all the downs");
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn migrating_down_reverts_only_above_a_known_version(
+        pool: PgPool,
+    ) -> Result<(), MigrateError> {
+        let latest = latest_migration();
+        assert!(matches!(
+            migrate_down(&pool, latest + 1).await,
+            Err(MigrateError::VersionNotPresent(v)) if v == latest + 1
+        ));
+        assert!(matches!(
+            migrate_down(&pool, -1).await,
+            Err(MigrateError::VersionNotPresent(-1))
+        ));
+        assert_eq!(migrate_down(&pool, latest).await?, [] as [i64; 0]);
+        assert_eq!(migrate_down(&pool, latest - 2).await?, [latest, latest - 1]);
+        assert_eq!(applied(&pool).await?.last(), Some(&(latest - 2)));
+        run_migrations(&pool).await?;
+        assert_eq!(applied(&pool).await?.last(), Some(&latest));
+        Ok(())
+    }
 
     #[sqlx::test]
     async fn a_lock_is_held_until_the_transaction_ends(pool: PgPool) -> sqlx::Result<()> {
