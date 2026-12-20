@@ -101,6 +101,55 @@ pub struct ShownTest {
     /// the call chain), not the framework's raw one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub error_sanitized: bool,
+    /// What a student can't see of it now beyond its score: its details
+    /// (feedback, output and error all), and maybe its name too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withheld: Option<Withheld>,
+}
+
+/// A test whose score a student sees but not its details: a score-only test
+/// (its name hidden too) or one with its details hidden.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum Withheld {
+    ScoreOnly,
+    /// `until`: when they all show, if that's one time.
+    Details {
+        until: Option<Until>,
+    },
+}
+
+impl Withheld {
+    /// "score only", "details after the deadline", "details hidden".
+    pub fn said(self) -> &'static str {
+        match self {
+            Withheld::ScoreOnly => "score only",
+            Withheld::Details {
+                until: Some(Until::Deadline),
+            } => "details after the deadline",
+            Withheld::Details {
+                until: Some(Until::Release),
+            } => "details when results are released",
+            Withheld::Details { .. } => "details hidden",
+        }
+    }
+
+    /// What `v` withholds of a test whose score shows (`shown` decides one
+    /// visibility now): nothing unless every detail is hidden.
+    fn of(v: &TestVisibility, shown: &dyn Fn(Visibility) -> bool) -> Option<Withheld> {
+        let details = [v.feedback, v.stdout, v.error];
+        if details.iter().any(|d| shown(*d)) {
+            return None;
+        }
+        if !shown(v.name) {
+            return Some(Withheld::ScoreOnly);
+        }
+        let until =
+            Until::of(v.feedback).filter(|u| details.iter().all(|d| Until::of(*d) == Some(*u)));
+        Some(Withheld::Details {
+            until: until.filter(|u| *u != Until::Never),
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -451,6 +500,7 @@ pub fn student_view(
             error: (shown(v.error) && !t.error_for_students().is_empty())
                 .then(|| t.error_for_students().to_owned()),
             error_sanitized: !t.error_sanitized.is_empty(),
+            withheld: Withheld::of(v, &shown),
         });
     }
     view.hidden = groups(held);
@@ -481,6 +531,90 @@ pub fn which_counts_said(results: Option<&Results>, ended: bool, released: bool)
     released || results.is_some_and(|r| every_score_shown(r, ended, released))
 }
 
+/// What a student's submissions list says about the tests behind its scores
+/// (from the current build's results): tests whose details or name and
+/// details are hidden, and what's worth points that isn't included yet.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScoresNote {
+    pub details_hidden: usize,
+    pub score_only: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<HiddenGroup>,
+}
+
+impl ScoresNote {
+    pub fn of(results: &Results, ended: bool, released: bool) -> ScoresNote {
+        let view = student_view(results, &results.visibilities(), ended, released);
+        let kinds = |k: fn(&Withheld) -> bool| {
+            view.tests
+                .iter()
+                .filter(|t| t.withheld.as_ref().is_some_and(k))
+                .count()
+        };
+        ScoresNote {
+            details_hidden: kinds(|w| matches!(w, Withheld::Details { .. })),
+            score_only: kinds(|w| *w == Withheld::ScoreOnly),
+            hidden: view.hidden,
+        }
+    }
+
+    /// "Scores include 2 tests with hidden details and 1 score-only test.",
+    /// then a line per timing: "2 hidden tests (5 points) aren't included:
+    /// results when released."
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        let n =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let kinds: Vec<String> = [
+            (self.details_hidden > 0).then(|| {
+                n(
+                    self.details_hidden,
+                    "test with hidden details",
+                    "tests with hidden details",
+                )
+            }),
+            (self.score_only > 0)
+                .then(|| n(self.score_only, "score-only test", "score-only tests")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if !kinds.is_empty() {
+            lines.push(format!("Scores include {}.", kinds.join(" and ")));
+        }
+        for g in &self.hidden {
+            let tests = g.tests + g.named.len();
+            let points = g.points + g.named.iter().map(|t| t.points).sum::<f64>();
+            let extra = g.extra_credit + g.named.iter().map(|t| t.extra_credit).sum::<f64>();
+            let what = match (tests, g.parts) {
+                (t, 0) => n(t, "hidden test", "hidden tests"),
+                (0, p) => n(p, "hidden part", "hidden parts"),
+                (t, p) => format!(
+                    "{} and {}",
+                    n(t, "hidden test", "hidden tests"),
+                    n(p, "hidden part", "hidden parts")
+                ),
+            };
+            let worth = worth_said(points, extra);
+            let verb = if tests + g.parts == 1 {
+                "isn't"
+            } else {
+                "aren't"
+            };
+            let when = match g.until {
+                Until::Deadline => "results after the deadline",
+                Until::Release => "results when released",
+                Until::Never => "results not shown",
+            };
+            lines.push(format!(
+                "{what} ({}) {verb} included: {when}.",
+                worth.trim_start_matches(" · ")
+            ));
+        }
+        lines
+    }
+}
+
 /// A test with every part shown, its error as the framework reported it
 /// (staff, and the reference solution's results).
 pub fn full_test(t: &TestResult) -> ShownTest {
@@ -495,6 +629,7 @@ pub fn full_test(t: &TestResult) -> ShownTest {
         stdout: (!t.stdout.is_empty()).then(|| t.stdout.clone()),
         error: (!t.error.is_empty()).then(|| t.error.clone()),
         error_sanitized: false,
+        withheld: None,
     }
 }
 
@@ -866,6 +1001,102 @@ mod tests {
             named.lines(),
             ["bonus round · 1 point, plus up to 2 extra credit · results when released"],
             "no count line when every one is named"
+        );
+    }
+
+    /// One test of each kind a student can tell apart.
+    fn kinds() -> Results {
+        let t = |node: &str, number: &str, vis: serde_json::Value| {
+            serde_json::json!({"node": node, "name": format!("test {node}"), "number": number,
+                "status": "fail", "score": 0.0, "max": 2.0, "visibility": vis})
+        };
+        let v = |score: &str, feedback: &str, stdout: &str, error: &str, name: &str| serde_json::json!({"score": score, "feedback": feedback, "stdout": stdout, "error": error, "name": name});
+        serde_json::from_value(serde_json::json!({
+            "summary": {"score": 0.0, "total": 14.0},
+            "tests": [
+                t("a", "1", v("visible", "visible", "visible", "after_end", "visible")),
+                t("b", "2", v("visible", "after_end", "after_end", "after_end", "visible")),
+                t("c", "3", v("visible", "after_publish", "after_publish", "after_publish", "visible")),
+                t("d", "4", v("visible", "after_end", "hidden", "after_publish", "visible")),
+                t("e", "5", v("visible", "after_end", "after_end", "after_end", "hidden")),
+                t("f", "6", v("visible", "visible", "visible", "visible", "hidden")),
+                t("g", "7", v("after_publish", "visible", "visible", "visible", "visible"))
+            ]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn students_tell_visible_details_hidden_score_only_and_hidden_tests_apart() {
+        let r = kinds();
+        let v = student_view(&r, &r.visibilities(), false, false);
+        let seen: Vec<(&str, Option<&str>)> = v
+            .tests
+            .iter()
+            .map(|t| (t.name.as_str(), t.withheld.map(Withheld::said)))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("test a", None),
+                ("test b", Some("details after the deadline")),
+                ("test c", Some("details when results are released")),
+                ("test d", Some("details hidden")),
+                ("Test 5", Some("score only")),
+                ("Test 6", None),
+            ],
+            "the default (only the error waits) is a visible test; a hidden name \
+             with details shown is a visible test by number"
+        );
+        assert_eq!(lines(&v), ["test g · 2 points · results when released"]);
+
+        let note = ScoresNote::of(&r, false, false);
+        assert_eq!(
+            note.lines(),
+            [
+                "Scores include 3 tests with hidden details and 1 score-only test.",
+                "1 hidden test (2 points) isn't included: results when released."
+            ]
+        );
+
+        // After the deadline: b's details show, d's error and stdout still don't.
+        let ended = student_view(&r, &r.visibilities(), true, false);
+        assert_eq!(ended.tests[1].withheld, None);
+        assert_eq!(
+            ended.tests[2].withheld.map(Withheld::said),
+            Some("details when results are released")
+        );
+        // Released: some of every test's details show (d's stdout stays
+        // hidden, but its feedback shows), so there's nothing to say.
+        let released = ScoresNote::of(&r, true, true);
+        assert!(released.lines().is_empty(), "{:?}", released.lines());
+    }
+
+    #[test]
+    fn the_list_note_says_only_what_there_is() {
+        assert!(ScoresNote::default().lines().is_empty());
+        let note = ScoresNote {
+            details_hidden: 0,
+            score_only: 2,
+            hidden: vec![HiddenGroup {
+                until: Until::Deadline,
+                tests: 1,
+                parts: 1,
+                points: 3.0,
+                extra_credit: 1.0,
+                named: vec![NamedHidden {
+                    name: "edge".into(),
+                    points: 2.0,
+                    extra_credit: 0.0,
+                }],
+            }],
+        };
+        assert_eq!(
+            note.lines(),
+            [
+                "Scores include 2 score-only tests.",
+                "2 hidden tests and 1 hidden part (5 points, plus up to 1 extra credit) aren't included: results after the deadline."
+            ]
         );
     }
 }
