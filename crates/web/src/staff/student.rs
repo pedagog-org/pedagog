@@ -897,6 +897,7 @@ mod browser {
                 feedback: part(Visibility::Visible, true),
                 stdout: part(Visibility::Visible, true),
                 error: part(Visibility::AfterPublish, false),
+                name: part(Visibility::Visible, true),
             },
             items: vec![],
             feedback: String::new(),
@@ -923,6 +924,7 @@ mod browser {
                 stdout: None,
                 error: (!error.is_empty()).then(|| error.into()),
                 error_sanitized: !sanitized.is_empty(),
+                withheld: None,
             },
         }
     }

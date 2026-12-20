@@ -10,11 +10,13 @@ use pedagog_core::api::{
     Attempts, MyResults, RunState, StudentAssignmentPage, SubmissionRow, SubmitReply, SubmitRules,
     Window,
 };
+use pedagog_core::view::ScoresNote;
 
 use crate::api::Problem;
 use crate::cache::{Kind, invalidate, use_cached};
 use crate::components::dropzone::{Dropzone, Takes};
-use crate::components::results::Results;
+use crate::components::icons::Icon;
+use crate::components::results::{Results, with_deadline};
 use crate::components::steps::{Progress, progress};
 use crate::components::{Badge, Failed, Loading, When, moments};
 use crate::describe::{history_badge, size, window_badge};
@@ -180,7 +182,18 @@ fn StudentAssignment() -> impl IntoView {
                             Some(Ok(Some(r))) => view! { <Outcome mine=r tracked=tracked deadline=deadline course=course.get_untracked()/> }.into_any(),
                         }
                     }}
-                    <History history=history course=course slug=slug picked=picked/>
+                    <History history=history course=course slug=slug picked=picked
+                        note=Signal::derive(move || match page.get() {
+                            Some(Ok(p)) => p.scores_note,
+                            _ => None,
+                        })
+                        deadline=Signal::derive(move || match page.get() {
+                            Some(Ok(p)) => p.assignment.dates.late_due.or(p.assignment.dates.due)
+                                .as_deref()
+                                .and_then(crate::time::moment)
+                                .map(|m| m.text),
+                            _ => None,
+                        })/>
                 </div>
                 {move || match page.get() {
                     Some(Ok(p)) => view! { <Submit page=p receipt=receipt base=Signal::derive(base) refresh=refresh/> }.into_any(),
@@ -341,13 +354,13 @@ fn capitalized(s: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The rows shown at once (the latest, and the one that counts if older),
-/// and the rest, latest first.
+/// The rows shown at once (the latest, and the one that counts or is the
+/// best you can see, if older), and the rest, latest first.
 fn split_history(rows: Vec<SubmissionRow>) -> (Vec<SubmissionRow>, Vec<SubmissionRow>) {
     let mut shown = Vec::new();
     let mut rest = Vec::new();
     for (i, r) in rows.into_iter().enumerate() {
-        if i == 0 || r.counts {
+        if i == 0 || r.counts || r.best_you_can_see {
             shown.push(r);
         } else {
             rest.push(r);
@@ -369,10 +382,16 @@ fn History(
     course: Signal<String>,
     slug: Signal<String>,
     picked: Signal<Option<i64>>,
+    /// What the list says about the tests behind its scores.
+    note: Signal<Option<ScoresNote>>,
+    /// When the deadline is, in words, for "the deadline" in the note.
+    deadline: Signal<Option<String>>,
 ) -> impl IntoView {
     let row = move |h: SubmissionRow| view! { <HistoryRow h=h course=course.get_untracked() slug=slug.get_untracked() picked=picked.get_untracked()/> };
     move || match history.get() {
         Some(Ok(rows)) if !rows.is_empty() => {
+            let starred = rows.iter().any(|r| r.best_you_can_see);
+            let note = note.get().unwrap_or_default();
             let (shown, rest) = split_history(rows);
             let more = rest.len();
             view! {
@@ -389,6 +408,24 @@ fn History(
                                 <ul style="list-style: none; padding: 0; margin: 0">{rest.into_iter().map(row).collect_view()}</ul>
                             </details>
                         })}
+                        {note.kinds().map(|k| view! {
+                            <p class="hidden-note kinds-note" style="margin: 0">
+                                <Icon name="eyeoff"/>
+                                <span>{k}</span>
+                            </p>
+                        })}
+                        {note.hidden_lines().into_iter().map(|line| view! {
+                            <p class="hidden-note hidden-tests-note" style="margin: 0">
+                                <Icon name="lock"/>
+                                <span>{with_deadline(line, deadline.get())}</span>
+                            </p>
+                        }).collect_view()}
+                        {starred.then(|| view! {
+                            <p class="hidden-note best-note" style="margin: 0">
+                                <Icon name="info"/>
+                                <span>{BEST_NOTE}</span>
+                            </p>
+                        })}
                     </div>
                 </section>
             }
@@ -397,6 +434,10 @@ fn History(
         _ => ().into_any(),
     }
 }
+
+/// Under the list while one is marked best you can see.
+const BEST_NOTE: &str =
+    "Hidden tests count too, so the submission that counts may not be the one marked ★.";
 
 /// Under a submission in your list: what staff did with it, else its files.
 fn submission_note(h: &SubmissionRow) -> String {
@@ -449,6 +490,7 @@ fn HistoryRow(
                 <span class="row g-2">
                     <Badge words=history_badge(h.status, h.shown)/>
                     {h.counts.then(|| view! { <span class="badge b-accent"><span class="gl" aria-hidden="true">"★"</span>"Counts"</span> })}
+                    {h.best_you_can_see.then(|| view! { <span class="badge b-outline best"><span class="gl" aria-hidden="true">"★"</span>"Best you can see"</span> })}
                 </span>
             </A>
             <DownloadLink href=download_url(&course, h.id) label=label/>
@@ -792,6 +834,7 @@ mod tests {
             status: None,
             counts: true,
             activated_by: Some("ta@ufl.edu".into()),
+            best_you_can_see: false,
             retimed_by: Some("prof@ufl.edu".into()),
             shown: None,
             files: 1,
@@ -839,9 +882,9 @@ mod tests {
         assert_eq!((t.status, t.position), (Some(RunState::Grading), None));
     }
 
-    #[test]
-    fn the_history_shows_the_latest_and_the_one_that_counts() {
-        let row = |id, counts| SubmissionRow {
+    /// A graded submission in your list.
+    pub(super) fn row(id: i64, counts: bool) -> SubmissionRow {
+        SubmissionRow {
             id,
             counted_at: String::new(),
             late: None,
@@ -850,6 +893,7 @@ mod tests {
             status: Some(RunState::Graded),
             counts,
             activated_by: None,
+            best_you_can_see: false,
             retimed_by: None,
             shown: None,
             files: 1,
@@ -857,7 +901,11 @@ mod tests {
             created_at: None,
             score: None,
             total: None,
-        };
+        }
+    }
+
+    #[test]
+    fn the_history_shows_the_latest_and_the_one_that_counts() {
         let ids = |rows: &[SubmissionRow]| rows.iter().map(|r| r.id).collect::<Vec<_>>();
         let (shown, rest) = split_history(vec![
             row(4, false),
@@ -872,6 +920,16 @@ mod tests {
         );
         let (shown, rest) = split_history(vec![row(2, true), row(1, false)]);
         assert_eq!((ids(&shown), ids(&rest)), (vec![2], vec![1]));
+        let best = SubmissionRow {
+            best_you_can_see: true,
+            ..row(2, false)
+        };
+        let (shown, rest) = split_history(vec![row(3, false), best, row(1, false)]);
+        assert_eq!(
+            (ids(&shown), ids(&rest)),
+            (vec![3, 2], vec![1]),
+            "the best you can see stays in view"
+        );
         assert_eq!(
             download_url("cop3502-f26", 7),
             "/api/courses/cop3502-f26/submissions/7/download"
@@ -897,7 +955,7 @@ mod tests {
 mod browser {
     use pedagog_core::api::{Receipt as Kept, Submitted};
     use pedagog_core::results::Status;
-    use pedagog_core::view::{ShownTest, StudentView};
+    use pedagog_core::view::{HiddenGroup, ShownTest, StudentView, Until};
     use wasm_bindgen_test::*;
 
     use super::*;
@@ -924,6 +982,7 @@ mod browser {
                 .then(|| "linked_list.py, line 2: SyntaxError: expected ':'".into()),
             results,
             counts_hidden: false,
+            deadline: None,
         }
     }
 
@@ -939,6 +998,7 @@ mod browser {
             stdout: None,
             error: Some("AttributeError".into()).filter(|_| status == Status::Fail),
             error_sanitized: false,
+            withheld: None,
         };
         StudentView {
             tests: vec![
@@ -947,8 +1007,32 @@ mod browser {
             ],
             score: 5.0,
             total: 6.0,
-            hidden_until: vec!["the deadline".into()],
-            hidden_never: false,
+            hidden_until: vec!["the deadline".into(), "release".into()],
+            hidden_never: true,
+            points_total: None,
+            hidden: vec![
+                hidden(Until::Deadline, 1, 0, 2.0, 0.0),
+                HiddenGroup {
+                    named: vec![pedagog_core::view::NamedHidden {
+                        name: "handles empty list".into(),
+                        points: 2.0,
+                        extra_credit: 0.0,
+                    }],
+                    ..hidden(Until::Release, 2, 1, 6.0, 2.0)
+                },
+                hidden(Until::Never, 1, 0, 3.0, 0.0),
+            ],
+        }
+    }
+
+    fn hidden(until: Until, tests: usize, parts: usize, points: f64, extra: f64) -> HiddenGroup {
+        HiddenGroup {
+            until,
+            tests,
+            parts,
+            points,
+            extra_credit: extra,
+            named: Vec::new(),
         }
     }
 
@@ -965,8 +1049,182 @@ mod browser {
         assert_eq!(text(&page, ".score .big"), "5");
         assert_eq!(all(&page, "details.test").len(), 2);
         assert_eq!(all(&page, "details.test[open]").len(), 1, "the failing one");
-        assert!(text(&page, ".hidden-note").contains("until the deadline"));
         assert_eq!(all(&page, ".badge.b-accent").len(), 1, "it counts");
+        assert_eq!(
+            text(&page, ".score .of"),
+            "/ 6",
+            "nothing worth points hidden"
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn the_score_says_the_real_total_while_points_are_hidden() {
+        let before = outcome(mine(
+            RunState::Graded,
+            Some(StudentView {
+                points_total: Some(17.0),
+                ..graded()
+            }),
+        ));
+        assert_eq!(text(&before, ".score .big"), "5");
+        assert_eq!(text(&before, ".score .of"), "/ 6 now · 17 points total");
+
+        // Released, nothing hidden: just the score.
+        let after = outcome(mine(
+            RunState::Graded,
+            Some(StudentView {
+                score: 14.0,
+                total: 17.0,
+                points_total: None,
+                hidden: vec![],
+                hidden_until: vec![],
+                hidden_never: false,
+                ..graded()
+            }),
+        ));
+        assert_eq!(text(&after, ".score .of"), "/ 17");
+
+        let row = |points_total| SubmissionRow {
+            shown: Some(pedagog_core::api::Shown {
+                score: 5.0,
+                total: 6.0,
+                points_total,
+            }),
+            ..super::tests::row(1, true)
+        };
+        let list = history(vec![row(Some(17.0))]);
+        assert!(
+            list.inner_html().contains("5 / 6 now · 17 points total"),
+            "the list row too"
+        );
+        let released = history(vec![row(None)]);
+        assert!(released.inner_html().contains("5 / 6"));
+        assert!(!released.inner_html().contains("now ·"));
+    }
+
+    #[wasm_bindgen_test]
+    fn tests_say_when_their_details_or_name_are_hidden() {
+        use pedagog_core::view::Withheld;
+        let mut view = graded();
+        view.tests[0].withheld = Some(Withheld::Details {
+            until: Some(Until::Deadline),
+        });
+        view.tests[1].name = "Test 4".into();
+        view.tests[1].error = None;
+        view.tests[1].withheld = Some(Withheld::ScoreOnly);
+        let page = outcome(mine(RunState::Graded, Some(view)));
+        let said: Vec<String> = all(&page, ".withheld")
+            .iter()
+            .map(|n| n.text_content().unwrap_or_default())
+            .collect();
+        assert_eq!(said, ["details after the deadline", "score only"]);
+        assert_eq!(text(&page, "details.test:nth-of-type(2) .tname"), "Test 4");
+        assert!(page.inner_html().contains("Details after the deadline."));
+        assert!(!page.inner_html().contains("No details for this test."));
+
+        let visible = outcome(mine(RunState::Graded, Some(graded())));
+        assert!(
+            all(&visible, ".withheld").is_empty(),
+            "a visible test says nothing"
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn the_deadline_carries_its_date_as_a_tooltip() {
+        use pedagog_core::view::Withheld;
+        let mut view = graded();
+        view.tests[0].withheld = Some(Withheld::Details {
+            until: Some(Until::Deadline),
+        });
+        let page = mount(move || {
+            view! { <crate::components::results::Results view=view deadline=Some("Fri, Oct 23 · 11:59 PM".to_owned())/> }
+        });
+        let tips = all(&page, ".tip-term");
+        assert_eq!(
+            tips.len(),
+            3,
+            "the hidden line, the label and the sentence inside"
+        );
+        for tip in &tips {
+            assert_eq!(tip.text_content().unwrap_or_default(), "the deadline");
+            assert_eq!(
+                tip.get_attribute("data-tip").as_deref(),
+                Some("Fri, Oct 23 · 11:59 PM")
+            );
+            assert_eq!(
+                tip.get_attribute("tabindex").as_deref(),
+                Some("0"),
+                "keyboard too"
+            );
+        }
+        assert!(!page.inner_html().contains("(Fri"), "not inline");
+        assert_eq!(
+            text(&page, ".hidden-note"),
+            "1 hidden test · 2 points · results after the deadline"
+        );
+
+        let list = noted(
+            vec![super::tests::row(1, true)],
+            Some(ScoresNote {
+                hidden: vec![hidden(Until::Deadline, 1, 0, 2.0, 0.0)],
+                ..ScoresNote::default()
+            }),
+        );
+        assert_eq!(
+            all(&list, ".hidden-tests-note .tip-term")[0]
+                .get_attribute("data-tip")
+                .as_deref(),
+            Some("Fri, Oct 23 · 11:59 PM")
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn hidden_tests_are_a_line_per_timing_with_a_lock() {
+        let page = outcome(mine(RunState::Graded, Some(graded())));
+        let lines: Vec<String> = all(&page, ".hidden-note")
+            .iter()
+            .map(|n| n.text_content().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "1 hidden test · 2 points · results after the deadline",
+                "handles empty list · 2 points · results when released",
+                "2 hidden tests and 1 hidden part · 6 points, plus up to 2 extra credit · results when released",
+                "1 hidden test · 3 points · results not shown",
+            ]
+        );
+        assert_eq!(all(&page, ".hidden-note svg").len(), 4, "a lock on each");
+        assert_eq!(
+            all(&page, "details.test").len(),
+            2,
+            "hidden tests aren't listed as tests"
+        );
+
+        let mut unnamed = graded();
+        unnamed.tests[1].name = "Test 4".into();
+        let none = outcome(mine(
+            RunState::Graded,
+            Some(StudentView {
+                hidden: vec![],
+                hidden_until: vec![],
+                hidden_never: false,
+                ..unnamed
+            }),
+        ));
+        assert!(
+            all(&none, ".hidden-note").is_empty(),
+            "nothing worth points hidden: nothing said"
+        );
+        let names: Vec<String> = all(&none, ".tname")
+            .iter()
+            .map(|n| n.text_content().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            names,
+            ["append", "Test 4"],
+            "a hidden name goes by its number"
+        );
     }
 
     #[wasm_bindgen_test]
@@ -1137,6 +1395,7 @@ mod browser {
             },
             rules: Some(SubmitRules::default()),
             highest: false,
+            scores_note: None,
         }
     }
 
@@ -1165,5 +1424,77 @@ mod browser {
         );
         let button = &all(&none, "button.btn-block")[0];
         assert!(button.has_attribute("disabled"));
+    }
+
+    fn history(rows: Vec<SubmissionRow>) -> web_sys::HtmlElement {
+        noted(rows, None)
+    }
+
+    fn noted(rows: Vec<SubmissionRow>, note: Option<ScoresNote>) -> web_sys::HtmlElement {
+        mount(move || {
+            let (rows, _) = signal_local(Some(Ok(rows)));
+            view! {
+                <leptos_router::components::Router>
+                    <History history=rows course=Signal::derive(|| "c".to_owned())
+                        slug=Signal::derive(|| "ll".to_owned()) picked=Signal::derive(|| None)
+                        note=Signal::derive(move || note.clone())
+                        deadline=Signal::derive(|| Some("Fri, Oct 23 · 11:59 PM".to_owned()))/>
+                </leptos_router::components::Router>
+            }
+        })
+    }
+
+    #[wasm_bindgen_test]
+    fn the_list_says_what_its_scores_include_and_leave_out() {
+        use super::tests::row;
+        let note = ScoresNote {
+            details_hidden: 2,
+            score_only: 1,
+            hidden: vec![hidden(Until::Release, 2, 0, 5.0, 0.0)],
+        };
+        let page = noted(vec![row(1, true)], Some(note));
+        assert_eq!(
+            text(&page, ".kinds-note"),
+            "Scores include 2 tests with hidden details and 1 score-only test."
+        );
+        assert_eq!(
+            text(&page, ".hidden-tests-note"),
+            "2 hidden tests (5 points) aren't included: results when released."
+        );
+        assert_eq!(all(&page, ".hidden-tests-note svg").len(), 1, "a lock");
+
+        // Every score shown, no score-only tests: nothing to say.
+        let none = noted(vec![row(1, true)], Some(ScoresNote::default()));
+        assert!(all(&none, ".kinds-note, .hidden-tests-note").is_empty());
+    }
+
+    #[wasm_bindgen_test]
+    fn the_best_you_can_see_is_starred_until_which_counts_is_named() {
+        use super::tests::row;
+        // Under highest, before it's named: none counts; ★ on the best shown.
+        let before = history(vec![
+            row(3, false),
+            SubmissionRow {
+                best_you_can_see: true,
+                ..row(2, false)
+            },
+        ]);
+        let best = all(&before, ".badge.best");
+        assert_eq!(best.len(), 1);
+        assert_eq!(best[0].text_content().unwrap(), "★Best you can see");
+        assert!(
+            all(&before, ".badge.b-accent").is_empty(),
+            "nothing says Counts"
+        );
+        assert_eq!(
+            text(&before, ".best-note"),
+            "Hidden tests count too, so the submission that counts may not be the one marked ★."
+        );
+
+        // Named (or under latest): Counts on the real one, no ★ and no note.
+        let named = history(vec![row(3, false), row(2, true)]);
+        assert!(all(&named, ".badge.best").is_empty());
+        assert!(all(&named, ".best-note").is_empty());
+        assert_eq!(text(&named, ".badge.b-accent"), "★Counts");
     }
 }

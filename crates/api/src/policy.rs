@@ -143,6 +143,17 @@ impl Policy {
             )
     }
 
+    /// What `user`'s submissions list says about the tests behind its
+    /// scores, from the same results (`None` without any).
+    pub fn scores_note(&self, user: Option<i64>) -> Option<pedagog_core::view::ScoresNote> {
+        let results = self.tests.as_ref().or(self.graded.as_ref())?;
+        Some(pedagog_core::view::ScoresNote::of(
+            results,
+            self.dates_for(user).ended(OffsetDateTime::now_utc()),
+            self.released_at.is_some(),
+        ))
+    }
+
     /// `user`'s clock: their window and time limit.
     pub fn clock_for(&self, user: Option<i64>) -> Clock {
         let own = user.and_then(|u| self.students.get(&u));
