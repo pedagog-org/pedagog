@@ -386,6 +386,30 @@ impl Rules {
         }
     }
 
+    /// [`Rules::of`] the policies as stored: the build's file (`None`
+    /// without a build), the course's edits and a student's own, as JSON.
+    pub fn of_json(file: Option<&str>, course: &str, own: Option<&str>) -> Result<Rules, String> {
+        let file: AssignmentPolicy = match file {
+            Some(f) => serde_json::from_str(f).map_err(|e| format!("the file's policy: {e}"))?,
+            None => AssignmentPolicy::default(),
+        };
+        let course: PolicyEdits =
+            serde_json::from_str(course).map_err(|e| format!("the course's policy: {e}"))?;
+        let own: Option<PolicyEdits> = own
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|e| format!("a student's own policy: {e}"))?;
+        Ok(Rules::of(&file, &course, own.as_ref()))
+    }
+
+    /// The counting rules within and across attempts.
+    pub fn counting(&self) -> crate::counting::Rule {
+        crate::counting::Rule {
+            attempt: self.count_attempt,
+            submission: self.count_attempt_submission,
+        }
+    }
+
     /// A key's value in effect, as text (`none` for no time limit).
     pub fn key(&self, key: &str) -> String {
         match key {
@@ -1133,6 +1157,21 @@ mod tests {
             general.problems(&PlatformKind::Upload).is_empty(),
             "attempts are for every assignment"
         );
+    }
+
+    #[test]
+    fn rules_read_from_stored_json() {
+        let r = Rules::of_json(
+            Some(r#"{"dates":{},"attempts":3,"count_attempt":"highest"}"#),
+            r#"{"dates":{},"attempts":"unlimited"}"#,
+            Some(r#"{"dates":{},"attempts":5}"#),
+        )
+        .unwrap();
+        assert_eq!(r.attempts, Limit::Max(5));
+        assert_eq!(r.counting().attempt, Counting::Highest);
+        assert_eq!(Rules::of_json(None, "{}", None).unwrap(), Rules::default());
+        let err = Rules::of_json(None, r#"{"attempts":0}"#, None).unwrap_err();
+        assert!(err.starts_with("the course's policy"), "{err}");
     }
 
     #[test]
