@@ -909,6 +909,7 @@ mod browser {
                 stdout: None,
                 error: (!error.is_empty()).then(|| error.into()),
                 error_sanitized: !sanitized.is_empty(),
+                withheld: None,
             },
         }
     }

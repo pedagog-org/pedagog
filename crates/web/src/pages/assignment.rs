@@ -10,6 +10,7 @@ use pedagog_core::api::{
     Attempts, MyResults, RunState, StudentAssignmentPage, SubmissionRow, SubmitReply, SubmitRules,
     Window,
 };
+use pedagog_core::view::ScoresNote;
 
 use crate::api::Problem;
 use crate::cache::{Kind, invalidate, use_cached};
@@ -181,7 +182,11 @@ fn StudentAssignment() -> impl IntoView {
                             Some(Ok(Some(r))) => view! { <Outcome mine=r tracked=tracked deadline=deadline course=course.get_untracked()/> }.into_any(),
                         }
                     }}
-                    <History history=history course=course slug=slug picked=picked/>
+                    <History history=history course=course slug=slug picked=picked
+                        note=Signal::derive(move || match page.get() {
+                            Some(Ok(p)) => p.scores_note,
+                            _ => None,
+                        })/>
                 </div>
                 {move || match page.get() {
                     Some(Ok(p)) => view! { <Submit page=p receipt=receipt base=Signal::derive(base) refresh=refresh/> }.into_any(),
@@ -370,11 +375,14 @@ fn History(
     course: Signal<String>,
     slug: Signal<String>,
     picked: Signal<Option<i64>>,
+    /// What the list says about the tests behind its scores.
+    note: Signal<Option<ScoresNote>>,
 ) -> impl IntoView {
     let row = move |h: SubmissionRow| view! { <HistoryRow h=h course=course.get_untracked() slug=slug.get_untracked() picked=picked.get_untracked()/> };
     move || match history.get() {
         Some(Ok(rows)) if !rows.is_empty() => {
             let starred = rows.iter().any(|r| r.best_you_can_see);
+            let note = note.get().unwrap_or_default();
             let (shown, rest) = split_history(rows);
             let more = rest.len();
             view! {
@@ -391,6 +399,18 @@ fn History(
                                 <ul style="list-style: none; padding: 0; margin: 0">{rest.into_iter().map(row).collect_view()}</ul>
                             </details>
                         })}
+                        {note.kinds().map(|k| view! {
+                            <p class="hidden-note kinds-note" style="margin: 0">
+                                <Icon name="eyeoff"/>
+                                <span>{k}</span>
+                            </p>
+                        })}
+                        {note.hidden_lines().into_iter().map(|line| view! {
+                            <p class="hidden-note hidden-tests-note" style="margin: 0">
+                                <Icon name="lock"/>
+                                <span>{line}</span>
+                            </p>
+                        }).collect_view()}
                         {starred.then(|| view! {
                             <p class="hidden-note best-note" style="margin: 0">
                                 <Icon name="info"/>
@@ -968,6 +988,7 @@ mod browser {
             stdout: None,
             error: Some("AttributeError".into()).filter(|_| status == Status::Fail),
             error_sanitized: false,
+            withheld: None,
         };
         StudentView {
             tests: vec![
@@ -1018,6 +1039,33 @@ mod browser {
         assert_eq!(all(&page, "details.test").len(), 2);
         assert_eq!(all(&page, "details.test[open]").len(), 1, "the failing one");
         assert_eq!(all(&page, ".badge.b-accent").len(), 1, "it counts");
+    }
+
+    #[wasm_bindgen_test]
+    fn tests_say_when_their_details_or_name_are_hidden() {
+        use pedagog_core::view::Withheld;
+        let mut view = graded();
+        view.tests[0].withheld = Some(Withheld::Details {
+            until: Some(Until::Deadline),
+        });
+        view.tests[1].name = "Test 4".into();
+        view.tests[1].error = None;
+        view.tests[1].withheld = Some(Withheld::ScoreOnly);
+        let page = outcome(mine(RunState::Graded, Some(view)));
+        let said: Vec<String> = all(&page, ".withheld")
+            .iter()
+            .map(|n| n.text_content().unwrap_or_default())
+            .collect();
+        assert_eq!(said, ["details after the deadline", "score only"]);
+        assert_eq!(text(&page, "details.test:nth-of-type(2) .tname"), "Test 4");
+        assert!(page.inner_html().contains("Details after the deadline."));
+        assert!(!page.inner_html().contains("No details for this test."));
+
+        let visible = outcome(mine(RunState::Graded, Some(graded())));
+        assert!(
+            all(&visible, ".withheld").is_empty(),
+            "a visible test says nothing"
+        );
     }
 
     #[wasm_bindgen_test]
@@ -1237,6 +1285,7 @@ mod browser {
             },
             rules: Some(SubmitRules::default()),
             highest: false,
+            scores_note: None,
         }
     }
 
@@ -1268,15 +1317,44 @@ mod browser {
     }
 
     fn history(rows: Vec<SubmissionRow>) -> web_sys::HtmlElement {
+        noted(rows, None)
+    }
+
+    fn noted(rows: Vec<SubmissionRow>, note: Option<ScoresNote>) -> web_sys::HtmlElement {
         mount(move || {
             let (rows, _) = signal_local(Some(Ok(rows)));
             view! {
                 <leptos_router::components::Router>
                     <History history=rows course=Signal::derive(|| "c".to_owned())
-                        slug=Signal::derive(|| "ll".to_owned()) picked=Signal::derive(|| None)/>
+                        slug=Signal::derive(|| "ll".to_owned()) picked=Signal::derive(|| None)
+                        note=Signal::derive(move || note.clone())/>
                 </leptos_router::components::Router>
             }
         })
+    }
+
+    #[wasm_bindgen_test]
+    fn the_list_says_what_its_scores_include_and_leave_out() {
+        use super::tests::row;
+        let note = ScoresNote {
+            details_hidden: 2,
+            score_only: 1,
+            hidden: vec![hidden(Until::Release, 2, 0, 5.0, 0.0)],
+        };
+        let page = noted(vec![row(1, true)], Some(note));
+        assert_eq!(
+            text(&page, ".kinds-note"),
+            "Scores include 2 tests with hidden details and 1 score-only test."
+        );
+        assert_eq!(
+            text(&page, ".hidden-tests-note"),
+            "2 hidden tests (5 points) aren't included: results when released."
+        );
+        assert_eq!(all(&page, ".hidden-tests-note svg").len(), 1, "a lock");
+
+        // Every score shown, no score-only tests: nothing to say.
+        let none = noted(vec![row(1, true)], Some(ScoresNote::default()));
+        assert!(all(&none, ".kinds-note, .hidden-tests-note").is_empty());
     }
 
     #[wasm_bindgen_test]

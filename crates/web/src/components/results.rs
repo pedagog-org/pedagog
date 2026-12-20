@@ -89,6 +89,15 @@ pub fn hidden_lines(g: &HiddenGroup, deadline: Option<&str>) -> Vec<String> {
         .collect()
 }
 
+/// Inside a test whose details are hidden: "Details after the deadline.",
+/// "Score only.".
+pub fn withheld_sentence(said: &str) -> String {
+    let mut c = said.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect::<String>() + ".")
+        .unwrap_or_default()
+}
+
 /// How many levels of a test's items and parts indent; deeper ones show
 /// their path instead, so they stay readable on a phone.
 pub const INDENT_LEVELS: usize = 4;
@@ -224,6 +233,7 @@ pub fn Test(
     let error = test.error.filter(|s| !s.is_empty());
     let sanitized = test.error_sanitized;
     let nothing = feedback.is_empty() && stdout.is_none() && error.is_none();
+    let withheld = test.withheld.map(|w| w.said());
     view! {
         <details class="test" open=failed>
             <summary>
@@ -231,6 +241,7 @@ pub fn Test(
                 <span class="stack" style="min-width: 0">
                     <span class="tname">{test.name}</span>
                     {note.map(|n| view! { <span class="small muted">{n}</span> })}
+                    {withheld.map(|w| view! { <span class="small muted withheld">{w}</span> })}
                 </span>
                 <Badge words=badge/>
                 <span class="pts">{pts}</span>
@@ -276,7 +287,10 @@ pub fn Test(
                 } else {
                     view! { <div class="part"><div class="part-h">"Error"</div><pre class="code" style="color: var(--fail)">{err}</pre></div> }.into_any()
                 })}
-                {nothing.then(|| view! { <p class="small faint">"No details for this test."</p> })}
+                {match withheld {
+                    Some(w) => Some(view! { <p class="small faint">{withheld_sentence(w)}</p> }.into_any()),
+                    None => nothing.then(|| view! { <p class="small faint">"No details for this test."</p> }.into_any()),
+                }}
             </div>
         </details>
     }
@@ -513,6 +527,7 @@ mod tests {
             stdout: None,
             error: None,
             error_sanitized: false,
+            withheld: None,
         };
         assert_eq!(test_badge(&test(Some(1.0))).text, "Extra credit");
         assert_eq!(test_badge(&test(None)).text, "Fail");
@@ -531,6 +546,15 @@ mod tests {
             )
         );
         assert_eq!(split_error("just this\n"), ("just this", None));
+    }
+
+    #[test]
+    fn a_withheld_label_reads_as_a_sentence_inside_the_test() {
+        assert_eq!(
+            withheld_sentence("details after the deadline"),
+            "Details after the deadline."
+        );
+        assert_eq!(withheld_sentence("score only"), "Score only.");
     }
 
     #[test]
