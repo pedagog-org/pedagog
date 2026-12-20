@@ -114,6 +114,16 @@ pub enum RunState {
 pub struct Shown {
     pub score: f64,
     pub total: f64,
+    /// While some points are hidden: the total with them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points_total: Option<f64>,
+}
+
+impl Shown {
+    /// "10 / 10", or "8 / 8 now · 10 points total".
+    pub fn said(&self) -> String {
+        crate::view::score_said(self.score, self.total, self.points_total)
+    }
 }
 
 /// A student's own standing on an assignment: the submission that counts
@@ -215,6 +225,10 @@ pub struct StudentAssignmentPage {
     /// not their latest.
     #[serde(default)]
     pub highest: bool,
+    /// What their submissions list says about the tests behind its scores,
+    /// from the current build's results (`None`: none to read).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scores_note: Option<crate::view::ScoresNote>,
 }
 
 /// One of your courses on Home, with what needs you.
@@ -341,6 +355,10 @@ pub struct SubmissionRow {
     pub status: Option<RunState>,
     pub counts: bool,
     pub activated_by: Option<String>,
+    /// While which counts isn't said (under `highest`): the one the rule
+    /// would pick on the scores the student can see.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub best_you_can_see: bool,
     /// Staff who last changed its counted time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retimed_by: Option<String>,
@@ -390,6 +408,9 @@ pub struct MyResults {
     /// and saying which would tell them about tests hidden from them.
     #[serde(default)]
     pub counts_hidden: bool,
+    /// Their deadline (RFC 3339, UTC), for "after the deadline".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<String>,
 }
 
 #[cfg(test)]
@@ -800,6 +821,7 @@ pub struct StaffVisibility {
     pub feedback: PartShown,
     pub stdout: PartShown,
     pub error: PartShown,
+    pub name: PartShown,
 }
 
 /// A test as staff see it: everything, with what reaches the student.

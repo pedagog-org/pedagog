@@ -5,7 +5,7 @@
 use leptos::prelude::*;
 use pedagog_core::api::{PartShown, StaffTest};
 use pedagog_core::results::{Status, Step, StepResult, Visibility};
-use pedagog_core::view::{ShownItem, ShownTest, StudentView};
+use pedagog_core::view::{HiddenGroup, ShownItem, ShownTest, StudentView};
 
 use crate::describe::{Badge as Words, points};
 
@@ -76,21 +76,31 @@ pub fn step_parts(s: &Step) -> (&'static str, &'static str, &'static str, String
     }
 }
 
-/// What's still hidden, if anything: "Some tests are hidden until the
-/// deadline (Fri, Oct 23 · 11:59 PM)."
-pub fn hidden_note(until: &[String], never: bool, deadline: Option<&str>) -> Option<String> {
-    let when: Vec<String> = until
-        .iter()
-        .map(|u| match (u.as_str(), deadline) {
-            ("the deadline", Some(d)) => format!("the deadline ({d})"),
-            _ => u.clone(),
-        })
-        .collect();
-    match (when.as_slice(), never) {
-        ([], false) => None,
-        ([], true) => Some("Some tests aren’t shown to students.".into()),
-        (w, _) => Some(format!("Some tests are hidden until {}.", w.join(" or "))),
+/// `text` around its words "the deadline", if it says them.
+pub fn split_deadline(text: &str) -> Option<(&str, &str)> {
+    text.split_once("the deadline")
+}
+
+/// `text` with its words "the deadline" carrying the date (when known) as a
+/// tooltip that keyboard focus shows too.
+pub fn with_deadline(text: String, deadline: Option<String>) -> AnyView {
+    match (split_deadline(&text), deadline) {
+        (Some((before, after)), Some(d)) => {
+            let (before, after) = (before.to_owned(), after.to_owned());
+            view! { {before}<span class="tip-term" data-tip=d tabindex="0">"the deadline"</span>{after} }
+                .into_any()
+        }
+        _ => text.into_any(),
     }
+}
+
+/// Inside a test whose details are hidden: "Details after the deadline.",
+/// "Score only.".
+pub fn withheld_sentence(said: &str) -> String {
+    let mut c = said.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect::<String>() + ".")
+        .unwrap_or_default()
 }
 
 /// How many levels of a test's items and parts indent; deeper ones show
@@ -181,23 +191,26 @@ pub fn Results(view: StudentView, deadline: Option<String>) -> impl IntoView {
     } else {
         0.0
     };
-    let note = hidden_note(&view.hidden_until, view.hidden_never, deadline.as_deref());
+    let hidden: Vec<String> = view.hidden.iter().flat_map(HiddenGroup::lines).collect();
     let label = format!("{} of {} points", points(view.score), points(view.total));
     view! {
         <div class="card card-pad stack g-3">
-            <div class="score"><span class="big">{points(view.score)}</span><span class="of">{format!("/ {} on the tests shown", points(view.total))}</span></div>
+            <div class="score"><span class="big">{points(view.score)}</span><span class="of">{match view.points_total {
+                Some(all) => format!("/ {} now · {} point{} total", points(view.total), points(all), if (all - 1.0).abs() < f64::EPSILON { "" } else { "s" }),
+                None => format!("/ {}", points(view.total)),
+            }}</span></div>
             <div class="meter" role="img" aria-label=label><span style=format!("width: {pct:.0}%")></span></div>
             <span class="small muted">{format!("{passed} of {tests} tests shown passed")}</span>
         </div>
         <div class="tests">
             <div class="tests-head"><span></span><span>"Test"</span><span>"Result"</span><span style="text-align: right">"Points"</span></div>
-            {view.tests.into_iter().map(|t| view! { <Test test=t/> }).collect_view()}
-            {note.map(|n| view! {
+            {view.tests.into_iter().map(|t| view! { <Test test=t deadline=deadline.clone().unwrap_or_default()/> }).collect_view()}
+            {hidden.into_iter().map(|line| view! {
                 <div class="hidden-note">
-                    <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6 0 9.5 7 9.5 7a17 17 0 0 1-2.6 3.4M6.3 6.3A17 17 0 0 0 2.5 12S6 19 12 19a9.6 9.6 0 0 0 4.2-1"/></svg>
-                    <span>{n}</span>
+                    <Icon name="lock"/>
+                    <span>{with_deadline(line, deadline.clone())}</span>
                 </div>
-            })}
+            }).collect_view()}
         </div>
     }
 }
@@ -209,6 +222,9 @@ pub fn Test(
     test: ShownTest,
     #[prop(optional)] verdict: Option<Words>,
     #[prop(optional)] note: Option<String>,
+    /// When it is, in words, for "the deadline" in its label.
+    #[prop(optional)]
+    deadline: String,
 ) -> impl IntoView {
     let failed = match &verdict {
         Some(v) => v.class == "b-fail",
@@ -224,6 +240,8 @@ pub fn Test(
     let error = test.error.filter(|s| !s.is_empty());
     let sanitized = test.error_sanitized;
     let nothing = feedback.is_empty() && stdout.is_none() && error.is_none();
+    let withheld = test.withheld.map(|w| w.said());
+    let deadline_tip = (!deadline.is_empty()).then_some(deadline);
     view! {
         <details class="test" open=failed>
             <summary>
@@ -231,6 +249,7 @@ pub fn Test(
                 <span class="stack" style="min-width: 0">
                     <span class="tname">{test.name}</span>
                     {note.map(|n| view! { <span class="small muted">{n}</span> })}
+                    {withheld.map(|w| view! { <span class="small muted withheld">{with_deadline(w.to_owned(), deadline_tip.clone())}</span> })}
                 </span>
                 <Badge words=badge/>
                 <span class="pts">{pts}</span>
@@ -276,7 +295,10 @@ pub fn Test(
                 } else {
                     view! { <div class="part"><div class="part-h">"Error"</div><pre class="code" style="color: var(--fail)">{err}</pre></div> }.into_any()
                 })}
-                {nothing.then(|| view! { <p class="small faint">"No details for this test."</p> })}
+                {match withheld {
+                    Some(w) => Some(view! { <p class="small faint">{with_deadline(withheld_sentence(w), deadline_tip.clone())}</p> }.into_any()),
+                    None => nothing.then(|| view! { <p class="small faint">"No details for this test."</p> }.into_any()),
+                }}
             </div>
         </details>
     }
@@ -290,6 +312,27 @@ pub fn seen_words(part: &PartShown) -> (bool, &'static str) {
         (false, Visibility::AfterPublish) => (false, "shown on release"),
         (false, _) => (false, "shown after the deadline"),
     }
+}
+
+/// Whether the student sees a test's name, in a few words.
+pub fn name_words(part: &PartShown) -> (bool, &'static str) {
+    match (part.shown, part.value) {
+        (true, _) => (true, "name shown"),
+        (false, Visibility::Hidden) => (false, "name hidden"),
+        (false, Visibility::AfterPublish) => (false, "name on release"),
+        (false, _) => (false, "name after the deadline"),
+    }
+}
+
+/// The label staff see beside a test's name, with why on hover.
+pub fn name_seen(part: &PartShown) -> AnyView {
+    let (yes, words) = name_words(part);
+    view! {
+        <span class=if yes { "seen yes" } else { "seen no" } data-tip=part.why.clone()>
+            <Icon name=if yes { "eye" } else { "eyeoff" } small=true/>{words}
+        </span>
+    }
+    .into_any()
 }
 
 /// The label staff see beside a part, with why on hover.
@@ -329,7 +372,7 @@ pub fn StaffTestView(test: StaffTest, open: RwSignal<bool>) -> impl IntoView {
     let label = view! {
         <span class="stack" style="min-width: 0">
             <span class="tname">{shown.name.clone()}</span>
-            <span class="row g-2"><span class="tid">{test.id.clone().unwrap_or_else(|| test.node.clone())}</span>{seen(&test.visibility.score)}</span>
+            <span class="row g-2"><span class="tid">{test.id.clone().unwrap_or_else(|| test.node.clone())}</span>{seen(&test.visibility.score)}{name_seen(&test.visibility.name)}</span>
         </span>
         <Badge words=badge/>
         <span class="pts">{pts}</span>
@@ -447,6 +490,22 @@ mod tests {
             seen_words(&part(Visibility::AfterEnd, false)),
             (false, "shown after the deadline")
         );
+        assert_eq!(
+            name_words(&part(Visibility::Hidden, false)),
+            (false, "name hidden")
+        );
+        assert_eq!(
+            name_words(&part(Visibility::AfterPublish, false)),
+            (false, "name on release")
+        );
+        assert_eq!(
+            name_words(&part(Visibility::AfterEnd, false)),
+            (false, "name after the deadline")
+        );
+        assert_eq!(
+            name_words(&part(Visibility::Visible, true)),
+            (true, "name shown")
+        );
     }
 
     fn step(result: Option<StepResult>, points: f64, worth: Option<f64>) -> Step {
@@ -513,6 +572,7 @@ mod tests {
             stdout: None,
             error: None,
             error_sanitized: false,
+            withheld: None,
         };
         assert_eq!(test_badge(&test(Some(1.0))).text, "Extra credit");
         assert_eq!(test_badge(&test(None)).text, "Fail");
@@ -534,23 +594,24 @@ mod tests {
     }
 
     #[test]
-    fn the_hidden_note_says_until_when() {
-        assert_eq!(hidden_note(&[], false, None), None);
+    fn a_withheld_label_reads_as_a_sentence_inside_the_test() {
         assert_eq!(
-            hidden_note(
-                &["the deadline".into()],
-                false,
-                Some("Fri, Oct 23 · 11:59 PM")
-            ),
-            Some("Some tests are hidden until the deadline (Fri, Oct 23 · 11:59 PM).".into())
+            withheld_sentence("details after the deadline"),
+            "Details after the deadline."
+        );
+        assert_eq!(withheld_sentence("score only"), "Score only.");
+    }
+
+    #[test]
+    fn the_deadline_is_found_where_a_line_says_it() {
+        assert_eq!(
+            split_deadline("2 hidden tests · 5 points · results after the deadline"),
+            Some(("2 hidden tests · 5 points · results after ", ""))
         );
         assert_eq!(
-            hidden_note(&["the deadline".into(), "release".into()], true, None),
-            Some("Some tests are hidden until the deadline or release.".into())
+            split_deadline("Details after the deadline."),
+            Some(("Details after ", "."))
         );
-        assert_eq!(
-            hidden_note(&[], true, None),
-            Some("Some tests aren’t shown to students.".into())
-        );
+        assert_eq!(split_deadline("details when results are released"), None);
     }
 }

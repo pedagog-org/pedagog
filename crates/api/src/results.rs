@@ -82,6 +82,7 @@ pub(crate) fn shown(p: &Policy, user: Option<i64>, run: &GradingRun) -> Option<S
     Some(Shown {
         score: view.score,
         total: view.total,
+        points_total: view.points_total,
     })
 }
 
@@ -425,6 +426,7 @@ pub async fn show(
                         feedback: part(v.feedback),
                         stdout: part(v.stdout),
                         error: part(v.error),
+                        name: part(v.name),
                     },
                     items: t.items.clone(),
                     feedback: t.feedback.clone(),
@@ -580,6 +582,10 @@ pub async fn mine(
             .and_then(|r| r.run_error_for_students().map(str::to_owned)),
         results: view,
         counts_hidden,
+        deadline: p
+            .dates_for(mine)
+            .end()
+            .and_then(|t| t.to_offset(time::UtcOffset::UTC).format(&Rfc3339).ok()),
     })
     .into_response())
 }
@@ -1457,6 +1463,16 @@ mod tests {
         assert_eq!(r["tests"][0]["feedback"][0]["steps"][0]["reason"], "pushes");
         assert_eq!(r["hidden_until"], serde_json::json!(["release"]));
         assert_eq!(r["hidden_never"], true);
+        let page: StudentAssignmentPage =
+            serde_json::from_value(json(get(&format!("{url}{BASE}"), &alice).await).await).unwrap();
+        assert_eq!(
+            page.scores_note.unwrap().lines(),
+            [
+                "1 hidden test (4 points) isn't included: results when released.",
+                "1 hidden test (3 points) isn't included: results not shown."
+            ],
+            "the list's note, from a graded run on the current build"
+        );
         assert!(!mine.to_string().contains("assert 3 == 4") && !mine.to_string().contains("trace"));
 
         let bob = login(&url, &outbox, "bob@ufl.edu").await;
@@ -1494,6 +1510,15 @@ mod tests {
         let mine = json(get(&format!("{url}{BASE}/my-results"), &alice).await).await;
         assert_eq!(mine["results"]["tests"].as_array().unwrap().len(), 2);
         assert_eq!(mine["results"]["tests"][1]["error"], "assert 3 == 4");
+        assert_eq!(
+            (
+                mine["results"]["score"].as_f64(),
+                mine["results"]["total"].as_f64(),
+                mine["results"]["points_total"].as_f64()
+            ),
+            (Some(5.0), Some(6.0), Some(9.0)),
+            "released: edge's 3 points stay hidden for good"
+        );
         Ok(())
     }
 
@@ -1531,15 +1556,29 @@ mod tests {
         pool: PgPool,
     ) -> sqlx::Result<()> {
         let (a, b) = course(&pool).await?;
+        let best = graded(&pool, a, b, "alice@ufl.edu", None).await?;
+        let latest = graded(&pool, a, b, "alice@ufl.edu", Some(ErrorKind::Load)).await?;
+        let (url, outbox) = serve(pool.clone()).await;
+        let alice = login(&url, &outbox, "alice@ufl.edu").await;
+        let list = || async {
+            serde_json::from_value::<Vec<SubmissionRow>>(
+                json(get(&format!("{url}{BASE}/submissions"), &alice).await).await,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.id, r.counts, r.best_you_can_see))
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            list().await,
+            [(latest, true, false), (best, false, false)],
+            "under latest: no ★ best you can see"
+        );
         sqlx::query("UPDATE assignments SET policy_overrides = $2::jsonb WHERE id = $1")
             .bind(a)
             .bind(r#"{"which_attempt_counts": "highest"}"#)
             .execute(&pool)
             .await?;
-        let best = graded(&pool, a, b, "alice@ufl.edu", None).await?;
-        let latest = graded(&pool, a, b, "alice@ufl.edu", Some(ErrorKind::Load)).await?;
-        let (url, outbox) = serve(pool.clone()).await;
-        let alice = login(&url, &outbox, "alice@ufl.edu").await;
 
         // No validation results: a graded run's say some scores are hidden.
         let mine: MyResults = serde_json::from_value(
@@ -1550,11 +1589,11 @@ mod tests {
             (mine.submission, mine.counts, mine.counts_hidden),
             (latest, false, true)
         );
-        let list: Vec<SubmissionRow> = serde_json::from_value(
-            json(get(&format!("{url}{BASE}/submissions"), &alice).await).await,
-        )
-        .unwrap();
-        assert!(list.iter().all(|r| !r.counts), "no ★ on any of them");
+        assert_eq!(
+            list().await,
+            [(latest, false, false), (best, false, true)],
+            "none counts; ★ the best on the scores alice sees"
+        );
         let page: StudentAssignmentPage =
             serde_json::from_value(json(get(&format!("{url}{BASE}"), &alice).await).await).unwrap();
         assert!(page.highest);
@@ -1585,6 +1624,11 @@ mod tests {
         assert_eq!(
             (mine.submission, mine.counts, mine.counts_hidden),
             (best, true, false)
+        );
+        assert_eq!(
+            list().await,
+            [(latest, false, false), (best, true, false)],
+            "named: Counts on the real one, no ★ best you can see"
         );
         Ok(())
     }
@@ -1654,6 +1698,15 @@ mod tests {
         policy(r#"{"which_attempt_counts": "highest", "dates": {"due": "2020-01-01T00:00:00Z"}}"#)
             .await?;
         assert!(!hidden().await, "after the end");
+        let mine = serde_json::from_value::<MyResults>(
+            json(get(&format!("{url}{BASE}/my-results"), &alice).await).await,
+        )
+        .unwrap();
+        assert_eq!(
+            mine.deadline.as_deref(),
+            Some("2020-01-01T00:00:00Z"),
+            "their deadline, for hammer to print"
+        );
 
         // Stress on release: the end isn't enough.
         validation(Some(scores_visible_but_stress("after_publish"))).await?;
@@ -1727,7 +1780,8 @@ mod tests {
                 RunState::Graded,
                 Some(Shown {
                     score: 2.0,
-                    total: 2.0
+                    total: 2.0,
+                    points_total: Some(9.0)
                 }),
                 1
             ),
@@ -1752,7 +1806,8 @@ mod tests {
             (
                 Some(Shown {
                     score: 2.0,
-                    total: 2.0
+                    total: 2.0,
+                    points_total: Some(9.0)
                 }),
                 None
             ),
@@ -1869,6 +1924,10 @@ mod tests {
             ),
             (Some("assert 3 == 4"), false),
             "staff see the whole test, and that the student doesn't yet"
+        );
+        assert!(
+            tests[1].visibility.name.shown,
+            "results without a name visibility: the name shows"
         );
 
         let alice = login(&url, &outbox, "alice@ufl.edu").await;

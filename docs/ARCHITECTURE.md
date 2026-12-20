@@ -225,7 +225,7 @@ Besides `dates`, the block has **limits** (`core::recipe::policy`, values parsed
 
 ### Result Visibility
 
-Each test's result has four parts, each with its own visibility: `visible`, `hidden`,
+Each test's result has five parts, each with its own visibility: `visible`, `hidden`,
 `after_end` (after the deadline, or on release) or `after_publish` (on release):
 
 | Part | What it is |
@@ -234,6 +234,7 @@ Each test's result has four parts, each with its own visibility: `visible`, `hid
 | `feedback` | the checks: each rubric item's steps (the instructor's reasons, and a failed check's assert message) |
 | `stdout` | what the test printed (the instructor's channel for e.g. intermediate values) |
 | `error` | what went wrong: failures, exceptions, and the values the framework compared |
+| `name` | the test's name (independent of `score`; results without it read as `visible`) |
 
 - **Set in the tests only** (`@visibility` in pedagog-pytest): `visible` by default, but
   `error` waits for the deadline (`after_end`), since it can show what a test expects. To
@@ -242,12 +243,40 @@ Each test's result has four parts, each with its own visibility: `visible`, `hid
   `hammer results show <assignment> <student>` says, for each test and part, whether that
   student sees it now and why.
 - **Release:** `hammer results release` shows `after_publish` (and `after_end` early).
-- **Students** see only tests whose score is shown, each part as its visibility allows;
-  one line says other tests are hidden until the deadline or release, with no points.
-  Totals count what's shown. The trace and the run's own output are staff only; a run
+- **Students** tell four kinds of test apart (`core::view::student_view`):
+  - a **visible test**: its score, name and the details its visibility allows;
+  - one with **hidden details** (score and name shown; feedback, output and error all
+    hidden now): labelled "details after the deadline", "details when results are
+    released", or "details hidden" when they come at different times or never;
+  - a **score-only test** (its name hidden too): listed by number, "Test 4 · score
+    only" ("Unnamed test" without one). A hidden name with details shown is a visible
+    test listed by number; a one-item test's item named after it is renamed too, and
+    validation warns (`Results::warnings`: on the build page and in `hammer upload`)
+    that the details can reveal the name;
+  - a **hidden test** (score not shown now) worth points: a locked line per timing,
+    each named one by name when its name shows ("handles empty list · 2 points ·
+    results when released"), the rest counted ("2 hidden tests and 1 hidden part · 6
+    points, plus up to 2 extra credit · results after the deadline"; "results not
+    shown" for `hidden`). Hidden parts and extra credit count the same way. A test or
+    part worth no points isn't mentioned at all while its score is hidden (nor does it
+    keep which submission counts unsaid).
+
+  Totals count what's shown; while some points are hidden, a score also says the real
+  total ("8 / 8 now · 10 points total"; `points_total`), and once nothing is it's just
+  "10 / 10" (the results page, the list rows, the course list and Home, `hammer results
+  show`, and the regrade and results-updated emails: "Score: 1 / 2 now -> 2 / 2 now · 10
+  points total", then "Score: 9 / 10 -> 10 / 10"). Their submissions list shows each score on what they can
+  see, with a note from the current build's results (`StudentAssignmentPage.scores_note`,
+  `core::view::ScoresNote`): "Scores include 2 tests with hidden details and 1
+  score-only test." whenever there are any, and, while something worth points is
+  hidden, "2 hidden tests (5 points) aren't included: results when released." per
+  timing. `hammer results show` says the same. On the web "the deadline" carries the
+  student's date as a tooltip (focusable); hammer prints it inline (`MyResults.deadline`).
+  The trace and the run's own output are staff only; a run
   that couldn't be graded is a plain sentence (its code didn't load, it timed out, it
   ran out of memory, it crashed, or a problem on our side).
-- **Staff** see everything, with cumulative score columns (visible, after deadline,
+- **Staff** see everything, each test labelled with whether the student sees each
+  part, its name included ("name hidden"), with cumulative score columns (visible, after deadline,
   after release, hidden) and a star on what each student sees now (`hammer results
   list`, `hammer results show <assignment> <student>`). The list has a row for every
   member asked for (active students by default, with or without a submission;
@@ -280,7 +309,11 @@ Each test's result has four parts, each with its own visibility: `visible`, `hid
   validation results, else any graded run's on that build (the same tests), else
   taken as hidden. Until then they're told only that their highest-scoring submission
   counts, not which: their latest stands for it on their
-  pages, unless staff activated one. Staff see which counts and why ("counts · highest
+  pages, unless staff activated one. Their submissions list marks the one the
+  rule would pick on the scores they see ("★ Best you can see", `best_you_can_see`
+  on the row; `core::counting::best_you_can_see`), with a note that hidden tests
+  count too, so the one that counts may be another; once which counts is named,
+  the mark goes and "Counts" is on the real one. Staff see which counts and why ("counts · highest
   score"). Activating one graded on an outdated build regrades it first
   (`--tell` says who hears); it counts at once, with no score until then. Undo
   (`POST …/activate/undo`) puts back what counted and drops that regrade if it hasn't
@@ -849,14 +882,14 @@ tests:
       test_sort.py:12, in test_sort
           sort(values)
     trace: "..."           # how the score was calculated; staff only
-    visibility: { score: visible, feedback: visible, stdout: visible, error: after_end }
+    visibility: { score: visible, feedback: visible, stdout: visible, error: after_end, name: visible }
 artifacts:
   - id: valgrind_log
     label: Valgrind output
     path: valgrind.log
 ```
 
-Per-test visibility is defined in the test suite source code, and only there. The `visibility` field is required on every test entry in the results file.
+Per-test visibility is defined in the test suite source code, and only there. The `visibility` field is required on every test entry in the results file; its `name` is optional (`visible` when absent).
 
 - **Parts** (format 3): an item may hold parts, to 8 levels below its test. A part's score is its own checks (its `points`) plus its parts', clamped; its `max` is its own points plus its parts' counted max. A student sees a part's score only where its own `visibility` and every level above allow it; a part whose score is hidden is left out of their totals (and "hidden until" says when). Its steps and parts show only where its `feedback` does too. `recipes/examples/subspaces-python` uses all of it (a reused rubric with `worth=`, a part with its own points, one hidden until release, one extra credit), and the end-to-end tests grade it.
 - **Limits:** results.yaml over 4 MiB is refused unread (the run is `invalid`), and parts deeper than 8 levels make the results invalid.
