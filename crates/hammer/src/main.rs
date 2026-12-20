@@ -1077,6 +1077,9 @@ fn run_submit(args: SubmitArgs) -> Result<()> {
     if args.skip_rules {
         params.push(("skip", "required,size"));
     }
+    if args.not_an_attempt {
+        params.push(("attempt", "false"));
+    }
     let course_id = segment(&course.id);
     let submitted = submit::send(&to, &course_id, &segment(&args.assignment), &params, &files)
         .map_err(|e| {

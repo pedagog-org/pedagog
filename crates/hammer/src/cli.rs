@@ -274,6 +274,11 @@ pub struct SubmitArgs {
     #[arg(long, requires = "for_")]
     pub skip_rules: bool,
 
+    /// With --for: don't use one of their attempts (by default it does, though
+    /// staff are never refused at the limit).
+    #[arg(long, requires = "for_")]
+    pub not_an_attempt: bool,
+
     /// Wait for grading and print the outcome; fail if the run couldn't be graded.
     #[arg(short = 'w', long)]
     pub wait: bool,
@@ -830,4 +835,29 @@ pub struct DownloadArgs {
     pub extract: bool,
     #[arg(short = 'c', long)]
     pub course: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    #[test]
+    fn not_an_attempt_goes_with_submitting_for_a_student() {
+        let submit = |extra: &[&str]| {
+            let mut args = vec!["hammer", "submit", "ll", "a.py"];
+            args.extend_from_slice(extra);
+            Cli::try_parse_from(args).map(|c| match c.command {
+                Command::Submit(s) => s.not_an_attempt,
+                _ => unreachable!(),
+            })
+        };
+        assert!(submit(&["--not-an-attempt"]).is_err());
+        assert_eq!(submit(&["--for", "a@ufl.edu"]).ok(), Some(false));
+        assert_eq!(
+            submit(&["--for", "a@ufl.edu", "--not-an-attempt"]).ok(),
+            Some(true)
+        );
+    }
 }
