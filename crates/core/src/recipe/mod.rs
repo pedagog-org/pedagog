@@ -10,6 +10,7 @@ pub mod registry;
 pub mod render;
 pub mod resolve;
 pub mod runtime;
+pub mod session;
 pub mod store;
 pub mod submission;
 pub mod toolchain;

@@ -101,6 +101,9 @@ pub struct AssignmentBuild {
     pub upload_id: i64,
     pub image_hash: String,
     pub image_ref: String,
+    /// A workspace's session image (no tests or solution); `None` for uploads
+    /// and for builds from before session images.
+    pub session_image_ref: Option<String>,
     pub build_status: AssignmentBuildStatus,
     pub validation_status: ValidationStatus,
     /// The parsed results as JSON text (kept as text so this crate needs no JSON library).

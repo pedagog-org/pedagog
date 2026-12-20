@@ -224,6 +224,44 @@ fn example_validates(e: &Env) -> Result<String> {
     Ok("example validates (10/10)".into())
 }
 
+/// The current workspace build recorded a session image: its environment and
+/// starter files, but not the tests or solution the full image has.
+fn session_image_has_no_grading_files(e: &Env) -> Result<String> {
+    let refs = sql(&format!(
+        "SELECT b.session_image_ref || ' ' || b.image_ref FROM assignments a
+           JOIN assignment_builds b ON b.id = a.current_build_id
+          WHERE a.course_id = '{}' AND a.slug = '{EXAMPLE_ID}'",
+        e.course
+    ))?;
+    let Some((session, full)) = refs.trim().split_once(' ') else {
+        return Err(format!("the current build has no session image: {refs:?}"));
+    };
+    require(session == format!("{full}-session"), || {
+        format!("session image {session} isn't beside {full}")
+    })?;
+    let script = "for p in /pedagog/tests /pedagog/solution /pedagog/starter /pedagog/bin/run-tests /usr/bin/code-server; do
+  if [ -e \"$p\" ]; then echo \"has $p\"; else echo \"no $p\"; fi
+done";
+    let out = probe_in("e2e-session-image", "deny", session, script)?;
+    for line in [
+        "no /pedagog/tests",
+        "no /pedagog/solution",
+        "has /pedagog/starter",
+        "has /pedagog/bin/run-tests",
+        "has /usr/bin/code-server",
+    ] {
+        require(out.contains(line), || format!("session image: {out}"))?;
+    }
+    let out = probe_in("e2e-full-image", "deny", full, script)?;
+    require(
+        out.contains("has /pedagog/tests") && out.contains("has /pedagog/solution"),
+        || format!("full image: {out}"),
+    )?;
+    Ok(format!(
+        "{session} has the starter files, pytest helper and code-server, but no tests or solution"
+    ))
+}
+
 fn reupload_rebuilds(e: &Env) -> Result<String> {
     let current = || {
         sql(&format!(
@@ -293,7 +331,13 @@ fn build_resumes_after_restart(e: &Env) -> Result<String> {
         ))
         .unwrap_or_default()
     };
-    wait_for(Duration::from_secs(300), || stage() == "running");
+    // Stop waiting once it's running, or once it's past that already.
+    wait_for(Duration::from_secs(300), || {
+        matches!(
+            stage().as_str(),
+            "running" | "passed" | "failed" | "skipped" | "invalid"
+        )
+    });
     let during = stage();
     ok(&mut kubectl(&[
         "-n",
@@ -310,6 +354,27 @@ fn build_resumes_after_restart(e: &Env) -> Result<String> {
         "deploy/pedagog-jobs",
         "--timeout=180s",
     ]))?;
+    // The rollout ends when the new pod is ready, but the node routes jobs'
+    // Service to it a moment later, and until then the api's calls are refused.
+    // The checks after this one need the api to reach jobs, so wait for that.
+    let session = std::fs::read_to_string(e.prof.dir().join("pedagog/session.json"))
+        .map_err(|x| x.to_string())?;
+    let token: serde_json::Value = serde_json::from_str(&session).map_err(|x| x.to_string())?;
+    let log = format!(
+        "http://localhost:{}/api/courses/{}/assignments/{EXAMPLE_ID}/builds/{second}/log?phase=build&tail=1",
+        pedagog_e2e::API_PORT,
+        e.course
+    );
+    let reached = || {
+        reqwest::blocking::Client::new()
+            .get(&log)
+            .bearer_auth(token["token"].as_str().unwrap_or_default())
+            .send()
+            .is_ok_and(|r| r.status() != reqwest::StatusCode::BAD_GATEWAY)
+    };
+    require(wait_for(Duration::from_secs(60), reached), || {
+        "the api can't reach jobs after the restart".into()
+    })?;
     let finished = || {
         sql(&format!("SELECT validation_status FROM assignment_builds WHERE id = {second} AND finished_at IS NOT NULL"))
             .unwrap_or_default()
@@ -362,7 +427,7 @@ fn pod_says(namespace: &str, name: &str, pod: &str) -> Result<String> {
         "wait",
         "--for=jsonpath={.status.phase}=Succeeded",
         &format!("pod/{name}"),
-        "--timeout=90s",
+        "--timeout=180s",
     ]))?;
     let logs = ok(&mut kubectl(&[
         "-n", namespace, "logs", name, "-c", "probe",
@@ -380,6 +445,11 @@ fn pod_says(namespace: &str, name: &str, pod: &str) -> Result<String> {
 
 /// A test-run pod: jobs' await-egress init container, then a shell script.
 fn probe(name: &str, network: &str, script: &str) -> Result<String> {
+    probe_in(name, network, "busybox:1.36", script)
+}
+
+/// [`probe`] in another image, its entrypoint replaced by the script.
+fn probe_in(name: &str, network: &str, image: &str, script: &str) -> Result<String> {
     let script = indented(script);
     let pod = format!(
         "apiVersion: v1
@@ -396,7 +466,7 @@ spec:
       args: [await-egress, \"kube-dns.kube-system.svc:9153\", \"30\"]
   containers:
     - name: probe
-      image: busybox:1.36
+      image: {image}
       command: [sh, -c]
       args:
         - |
@@ -1626,30 +1696,24 @@ fn activation(e: &Env) -> Result<String> {
 /// Log in through the web UI in headless Chrome: the email, the code from
 /// Mailpit, then your courses. Exercises the page boot under its CSP, the
 /// session cookie and the X-Pedagog header together.
-/// Run `check` against a fresh headless Chrome (chromedriver on port 9515);
-/// the page's source is saved to `target/<name>-failure.html` if it fails.
+/// Run `check` against a fresh headless Chrome, driven by its own chromedriver
+/// on a free port; the page's source is saved to `target/<name>-failure.html`
+/// and chromedriver's log to `target/<name>-chromedriver.log` if it fails.
 fn in_browser<F>(name: &str, check: impl FnOnce(fantoccini::Client) -> F) -> Result<String>
 where
     F: std::future::Future<Output = Result<String>>,
 {
-    // One browser at a time: chromedriver listens on a fixed port.
+    // One browser at a time, so the browser checks don't load the runner together.
     static BROWSER_IN_USE: Mutex<()> = Mutex::new(());
     let _turn = BROWSER_IN_USE.lock().unwrap_or_else(|p| p.into_inner());
-    let driver = std::env::var("CHROMEDRIVER")
-        .map_err(|_| "CHROMEDRIVER isn't set (run through `cargo xtask e2e`)")?;
-    let mut chromedriver = std::process::Command::new(driver)
-        .arg("--port=9515")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|x| format!("couldn't start chromedriver: {x}"))?;
     let failure = root().join(format!("target/{name}-failure.html"));
+    let mut driver = Chromedriver::start(&root().join(format!("target/{name}-chromedriver.log")))?;
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|x| x.to_string())?
         .block_on(async {
-            let c = browser().await?;
+            let c = browser(&mut driver).await?;
             let outcome = check(c.clone()).await;
             if outcome.is_err()
                 && let Ok(page) = c.source().await
@@ -1659,8 +1723,64 @@ where
             let _ = c.close().await;
             outcome
         });
-    let _ = chromedriver.kill();
+    if result.is_ok() {
+        let _ = std::fs::remove_file(&driver.log);
+    }
     result
+}
+
+/// A chromedriver of one browser check, stopped (and waited for) when dropped.
+struct Chromedriver {
+    child: std::process::Child,
+    port: u16,
+    log: std::path::PathBuf,
+}
+
+impl Chromedriver {
+    fn start(log: &std::path::Path) -> Result<Chromedriver> {
+        let program = std::env::var("CHROMEDRIVER")
+            .map_err(|_| "CHROMEDRIVER isn't set (run through `cargo xtask e2e`)")?;
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .map_err(|x| format!("couldn't find a free port for chromedriver: {x}"))?
+            .port();
+        let out = std::fs::File::create(log).map_err(|x| format!("{}: {x}", log.display()))?;
+        let err = out.try_clone().map_err(|x| x.to_string())?;
+        let child = std::process::Command::new(program)
+            .arg(format!("--port={port}"))
+            .stdout(out)
+            .stderr(err)
+            .spawn()
+            .map_err(|x| format!("couldn't start chromedriver: {x}"))?;
+        Ok(Chromedriver {
+            child,
+            port,
+            log: log.to_path_buf(),
+        })
+    }
+
+    /// Why it can't be reached, with the end of its log.
+    fn failed(&mut self, why: String) -> String {
+        let exited = match self.child.try_wait() {
+            Ok(Some(status)) => format!(" (chromedriver exited: {status})"),
+            _ => String::new(),
+        };
+        let log = std::fs::read_to_string(&self.log).unwrap_or_default();
+        let tail: Vec<&str> = log.lines().rev().take(15).collect();
+        let tail: Vec<&str> = tail.into_iter().rev().collect();
+        format!(
+            "couldn't reach chromedriver on port {}{exited}: {why}\nits log ends:\n{}",
+            self.port,
+            tail.join("\n")
+        )
+    }
+}
+
+impl Drop for Chromedriver {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 /// Run blocking code (Mailpit's helpers use reqwest's blocking client) from
@@ -1671,24 +1791,31 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
         .map_err(|x| x.to_string())?
 }
 
-async fn browser() -> Result<fantoccini::Client> {
+/// A session on `driver`, retried for up to 30 seconds: starting Chrome is slow
+/// on a runner busy with builds.
+async fn browser(driver: &mut Chromedriver) -> Result<fantoccini::Client> {
     let mut caps = serde_json::Map::new();
     caps.insert(
         "goog:chromeOptions".into(),
         serde_json::json!({"args": ["--headless=new", "--disable-gpu", "--window-size=1280,900"]}),
     );
-    for _ in 0..20 {
-        match fantoccini::ClientBuilder::rustls()
+    let url = format!("http://127.0.0.1:{}", driver.port);
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let why = match fantoccini::ClientBuilder::rustls()
             .map_err(|x| x.to_string())?
             .capabilities(caps.clone())
-            .connect("http://localhost:9515")
+            .connect(&url)
             .await
         {
             Ok(c) => return Ok(c),
-            Err(_) => tokio::time::sleep(Duration::from_millis(250)).await,
+            Err(x) => x.to_string(),
+        };
+        if std::time::Instant::now() >= until || matches!(driver.child.try_wait(), Ok(Some(_))) {
+            return Err(driver.failed(why));
         }
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    Err("couldn't reach chromedriver".into())
 }
 
 /// Where the browser checks open the web UI: the api's (the deployed bundle),
@@ -2747,6 +2874,12 @@ const LOGS: &str = "logs";
 
 const CHECKS: &[Spec] = &[
     spec("example_validates", example_validates, &[], WORKSPACE),
+    spec(
+        "session_image_has_no_grading_files",
+        session_image_has_no_grading_files,
+        &["example_validates"],
+        WORKSPACE,
+    ),
     spec(
         "reupload_rebuilds",
         reupload_rebuilds,

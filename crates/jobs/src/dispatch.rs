@@ -95,6 +95,7 @@ pub async fn dispatch(
             crate::ingredients::fetches(state, &p.ingredients, OS_INGREDIENTS_TTL).await?;
         let request = BuildRequest {
             dest: p.dest.clone(),
+            session: None,
             containerfile: p.containerfile.clone(),
             context: Context::Containerfile,
             ingredients,

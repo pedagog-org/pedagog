@@ -83,6 +83,15 @@ impl Plan {
         )
     }
 
+    /// Where a workspace's session image goes: beside the image, tagged
+    /// `<tag>-session`. Uploads have none.
+    pub fn session_image_ref(&self, registry: &str) -> Option<String> {
+        self.settings
+            .platform
+            .has_session()
+            .then(|| format!("{}-session", self.image_ref(registry)))
+    }
+
     fn build_key(&self) -> JobKey {
         JobKey::assignment(&job_id(&self.course, &self.slug), &self.image_hash())
     }
@@ -107,6 +116,7 @@ pub async fn dispatch(state: &AppState, plan: Plan) -> anyhow::Result<Decision> 
         supersede(state, &mut tx, &running).await?;
     }
     let image_ref = plan.image_ref(&state.config.registry);
+    let session_image_ref = plan.session_image_ref(&state.config.registry);
     let build_id = db::start_build(
         &mut *tx,
         &db::NewBuild {
@@ -114,6 +124,7 @@ pub async fn dispatch(state: &AppState, plan: Plan) -> anyhow::Result<Decision> 
             upload_id: plan.upload_id,
             image_hash: &image_hash,
             image_ref: &image_ref,
+            session_image_ref: session_image_ref.as_deref(),
             settings: &plan.settings.to_stored()?,
             policy: &plan.policy,
             runtime_params: &plan.runtime_params,
@@ -282,6 +293,7 @@ async fn run(state: &AppState, build_id: i64, plan: &Plan, from: Resume) -> anyh
             crate::ingredients::fetches(state, &plan.ingredients, deadline + URL_MARGIN).await?;
         let request = BuildRequest {
             dest: image_ref.clone(),
+            session: plan.session_image_ref(&state.config.registry),
             containerfile: plan.containerfile.clone(),
             context: Context::Archive {
                 url: url.to_string(),
@@ -646,6 +658,18 @@ mod tests {
             "{image}"
         );
         assert_eq!(image.rsplit(':').next().unwrap().len(), 16);
+    }
+
+    #[test]
+    fn only_workspaces_get_a_session_image_beside_theirs() {
+        let upload = plan("FROM a\n", "tree-1");
+        assert_eq!(upload.session_image_ref("reg:5000"), None);
+        let mut workspace = upload.clone();
+        workspace.settings.platform = pedagog_core::recipe::platform::PlatformKind::Workspace;
+        assert_eq!(
+            workspace.session_image_ref("reg:5000"),
+            Some(format!("{}-session", workspace.image_ref("reg:5000")))
+        );
     }
 
     #[test]

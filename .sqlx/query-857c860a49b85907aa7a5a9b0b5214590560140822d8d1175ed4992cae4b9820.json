@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO assignment_builds\n           (assignment_id, upload_id, image_hash, image_ref, build_status,\n            platform, isolation, egress, submission, policy, runtime_params, uploaded_by,\n            rebuild_of)\n         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text::jsonb, $9::text::jsonb, $10::text::jsonb,\n                 $11::text::jsonb, $12, $13)\n         RETURNING id",
+  "query": "INSERT INTO assignment_builds\n           (assignment_id, upload_id, image_hash, image_ref, build_status,\n            platform, isolation, egress, submission, policy, runtime_params, uploaded_by,\n            rebuild_of, session_image_ref)\n         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text::jsonb, $9::text::jsonb, $10::text::jsonb,\n                 $11::text::jsonb, $12, $13, $14)\n         RETURNING id",
   "describe": {
     "columns": [
       {
@@ -29,12 +29,13 @@
         "Text",
         "Text",
         "Int8",
-        "Int8"
+        "Int8",
+        "Text"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "dee8a8e325bc932662071f814f87ba38f1497312383a5253276f58c9d235d704"
+  "hash": "857c860a49b85907aa7a5a9b0b5214590560140822d8d1175ed4992cae4b9820"
 }

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, assignment_id,\n                      (SELECT a.course_id FROM assignments a WHERE a.id = assignment_id) AS \"course_id!\",\n                      (SELECT a.slug FROM assignments a WHERE a.id = assignment_id) AS \"slug!\",\n                      upload_id, image_hash, image_ref, build_status,\n                      validation_status, results::text AS \"results?\", validation_problems,\n                      error, finished_at IS NOT NULL AS \"finished!\", platform, isolation,\n                      egress::text AS \"egress?\", submission::text AS \"submission?\",\n                      policy::text AS \"policy?\", runtime_params::text AS \"runtime_params?\",\n                      uploaded_by,\n                      (SELECT u.email FROM users u WHERE u.id = uploaded_by) AS uploaded_by_email,\n                      rebuild_of,\n                      to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"started_at!\",\n                      (EXTRACT(EPOCH FROM built_at - started_at) * 1000)::bigint AS build_ms,\n                      (EXTRACT(EPOCH FROM finished_at - validation_started_at) * 1000)::bigint AS validation_ms,\n                      image_deleted_at IS NOT NULL AS \"image_deleted!\",\n                      build_log_lines, validation_log_lines, upload_warnings\n                 FROM assignment_builds WHERE assignment_id = $1 AND id = $2",
+  "query": "SELECT id, assignment_id,\n                      (SELECT a.course_id FROM assignments a WHERE a.id = assignment_id) AS \"course_id!\",\n                      (SELECT a.slug FROM assignments a WHERE a.id = assignment_id) AS \"slug!\",\n                      upload_id, image_hash, image_ref, session_image_ref, build_status,\n                      validation_status, results::text AS \"results?\", validation_problems,\n                      error, finished_at IS NOT NULL AS \"finished!\", platform, isolation,\n                      egress::text AS \"egress?\", submission::text AS \"submission?\",\n                      policy::text AS \"policy?\", runtime_params::text AS \"runtime_params?\",\n                      uploaded_by,\n                      (SELECT u.email FROM users u WHERE u.id = uploaded_by) AS uploaded_by_email,\n                      rebuild_of,\n                      to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"started_at!\",\n                      (EXTRACT(EPOCH FROM built_at - started_at) * 1000)::bigint AS build_ms,\n                      (EXTRACT(EPOCH FROM finished_at - validation_started_at) * 1000)::bigint AS validation_ms,\n                      image_deleted_at IS NOT NULL AS \"image_deleted!\",\n                      build_log_lines, validation_log_lines, upload_warnings\n                 FROM assignment_builds WHERE assignment_id = $1 ORDER BY id DESC LIMIT $2",
   "describe": {
     "columns": [
       {
@@ -72,6 +72,17 @@
       },
       {
         "ordinal": 7,
+        "name": "session_image_ref",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "assignment_builds",
+            "name": "session_image_ref"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
         "name": "build_status",
         "type_info": "Text",
         "origin": {
@@ -82,7 +93,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "validation_status",
         "type_info": "Text",
         "origin": {
@@ -93,13 +104,13 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "results?",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "validation_problems",
         "type_info": "TextArray",
         "origin": {
@@ -110,7 +121,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "error",
         "type_info": "Text",
         "origin": {
@@ -121,13 +132,13 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "finished!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "platform",
         "type_info": "Text",
         "origin": {
@@ -138,7 +149,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "isolation",
         "type_info": "Text",
         "origin": {
@@ -149,31 +160,31 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "egress?",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "submission?",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "policy?",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 18,
+        "ordinal": 19,
         "name": "runtime_params?",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 19,
+        "ordinal": 20,
         "name": "uploaded_by",
         "type_info": "Int8",
         "origin": {
@@ -184,13 +195,13 @@
         }
       },
       {
-        "ordinal": 20,
+        "ordinal": 21,
         "name": "uploaded_by_email",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 21,
+        "ordinal": 22,
         "name": "rebuild_of",
         "type_info": "Int8",
         "origin": {
@@ -201,31 +212,31 @@
         }
       },
       {
-        "ordinal": 22,
+        "ordinal": 23,
         "name": "started_at!",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 23,
+        "ordinal": 24,
         "name": "build_ms",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 24,
+        "ordinal": 25,
         "name": "validation_ms",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 25,
+        "ordinal": 26,
         "name": "image_deleted!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 26,
+        "ordinal": 27,
         "name": "build_log_lines",
         "type_info": "Int4",
         "origin": {
@@ -236,7 +247,7 @@
         }
       },
       {
-        "ordinal": 27,
+        "ordinal": 28,
         "name": "validation_log_lines",
         "type_info": "Int4",
         "origin": {
@@ -247,7 +258,7 @@
         }
       },
       {
-        "ordinal": 28,
+        "ordinal": 29,
         "name": "upload_warnings",
         "type_info": "TextArray",
         "origin": {
@@ -272,6 +283,7 @@
       false,
       false,
       false,
+      true,
       false,
       false,
       null,
@@ -296,5 +308,5 @@
       false
     ]
   },
-  "hash": "95a74086add629ffb21b22a3d62533d50491a1d7332ec52d43c2d4af62a19552"
+  "hash": "8e77ab5bd3c65ee75017b1de6bb9117b58f86f2429e645ad38174babc03603a5"
 }

@@ -851,26 +851,41 @@ fn run_builds(cmd: BuildsCmd) -> Result<()> {
 }
 
 /// Follow `build`'s `phase` to stderr while `hammer upload --wait --logs`
-/// waits; a phase over already (it can end between two polls) prints its
-/// stored log.
+/// waits. False if it still needs its stored log: the phase was over already
+/// (it can end between two polls), or its follow printed nothing. That log is
+/// stored just before the build's status moves on, so it's read after the wait.
 fn follow_to_stderr(
     to: &upload::Endpoint,
     course: &str,
     assignment: &str,
     build: i64,
     phase: &str,
-) {
+) -> bool {
     let path = build_log::path(&segment(course), &segment(assignment), build, phase);
-    let mut err = std::io::stderr().lock();
-    match build_log::follow(to, &path, |line| {
-        let _ = writeln!(err, "{line}");
-    }) {
-        Ok(build_log::Followed::Ended) => {}
-        Ok(build_log::Followed::NotRunning) => stored_to_stderr(to, &path),
+    let mut printed = 0usize;
+    let followed = {
+        let mut err = std::io::stderr().lock();
+        build_log::follow(to, &path, |line| {
+            printed += 1;
+            let _ = writeln!(err, "{line}");
+        })
+    };
+    match followed {
+        Ok(how) => !needs_stored(&how, printed),
         Err(e) => {
-            let _ = writeln!(err, "(the {phase} log couldn't be followed: {e})");
+            let _ = writeln!(
+                std::io::stderr(),
+                "(the {phase} log couldn't be followed: {e})"
+            );
+            false
         }
     }
+}
+
+/// Whether a followed phase still needs its stored log: it wasn't running,
+/// or its follow ended without a line (the pod's log couldn't be read).
+fn needs_stored(how: &build_log::Followed, printed: usize) -> bool {
+    matches!(how, build_log::Followed::NotRunning) || printed == 0
 }
 
 /// A phase's stored log to stderr, if it has one.
@@ -1326,20 +1341,21 @@ fn run_upload(args: UploadArgs) -> Result<()> {
                 }
             {
                 let _ = std::io::stdout().flush();
-                follow_to_stderr(
+                if follow_to_stderr(
                     &to,
                     &uploaded.course,
                     &uploaded.assignment,
                     uploaded.build.build_id,
                     phase,
-                );
-                shown.push(phase);
+                ) {
+                    shown.push(phase);
+                }
             }
         },
     )
     .map_err(|e| miette!("{e}"))?;
     if args.logs {
-        // A phase that ran entirely between two polls: its stored log.
+        // A phase that ran between two polls, or whose follow printed nothing.
         for phase in ["build", "validation"] {
             if !shown.contains(&phase) {
                 stored_to_stderr(
@@ -1389,6 +1405,17 @@ fn emit_warning(message: &str, help: &str, quiet: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_follow_that_printed_nothing_falls_back_to_the_stored_log() {
+        use build_log::Followed::{Ended, NotRunning};
+        assert!(!needs_stored(&Ended, 12));
+        assert!(
+            needs_stored(&Ended, 0),
+            "ended before the pod's log was read"
+        );
+        assert!(needs_stored(&NotRunning, 0));
+    }
 
     fn store_with_platform_files(per_ingredient: &[&str]) -> RecipeStore {
         let dir = std::env::temp_dir().join(format!(

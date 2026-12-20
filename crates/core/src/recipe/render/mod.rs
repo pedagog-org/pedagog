@@ -6,6 +6,7 @@ use crate::recipe::assignment::{ArchivePath, AssignmentYaml, FileSources, Testin
 use crate::recipe::network::NetworkSpec;
 use crate::recipe::platform::PlatformKind;
 use crate::recipe::primitives::{OsId, ToolchainRef, command::Command, id::AssignmentId};
+use crate::recipe::session::{SessionSpec, SnapshotRules};
 
 pub mod containerfile;
 pub mod describe;
@@ -92,6 +93,9 @@ pub enum BuildPhase {
     OsCleanup,
     #[strum(serialize = "ASSIGNMENT FILES")]
     AssignmentFiles,
+    /// Tests and solution, after the session image (workspaces only).
+    #[strum(serialize = "GRADING FILES")]
+    GradingFiles,
 }
 
 /// The archive directories baked into the image, by source path inside the
@@ -144,6 +148,7 @@ impl AssignmentFiles {
         let mut problems = assignment
             .policy_block()
             .problems(&assignment.environment.platform.kind);
+        problems.extend(assignment.session_problems());
         if let Some(testing) = &assignment.testing
             && self.tests.is_none()
         {
@@ -161,6 +166,11 @@ pub const TESTS_DIR: &str = "/pedagog/tests";
 pub const SOLUTION_DIR: &str = "/pedagog/solution";
 /// Owns the baked tests and solution; see the OS init contract.
 pub const GRADER_USER: &str = "grader";
+/// A workspace Containerfile's first stage: the session image.
+pub const SESSION_STAGE: &str = "session";
+/// The build arg naming what the grading stage builds on: the session stage
+/// locally, the pushed session image in the cluster.
+pub const SESSION_ARG: &str = "SESSION";
 
 /// Runtime metadata for the final image: the user the entrypoint runs as and the
 /// entrypoint command, and the runtime params a session's start-up script
@@ -202,7 +212,17 @@ pub enum ImageSpec {
         network: NetworkSpec,
         testing: Option<Testing>,
         files: AssignmentFiles,
+        /// `None` for platforms without a session.
+        session: Option<SessionSettings>,
     },
+}
+
+/// What a session of the image may do, for sessions to enforce; doesn't
+/// affect the image.
+#[derive(Clone, Debug, Default)]
+pub struct SessionSettings {
+    pub spec: SessionSpec,
+    pub snapshot: SnapshotRules,
 }
 
 /// A file a build needs where `vend` looks: `<type>/<id>/<file>` under

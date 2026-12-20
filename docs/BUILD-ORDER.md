@@ -15,13 +15,37 @@ Every assignment image is built in this order. Each phase is one or more `RUN` l
 | 3 | **TOOLCHAIN** | Each toolchain in the order listed, each followed by its addons | Toolchain recipes `steps` |
 | 4 | **ASSIGNMENT** | The assignment's own build steps | Assignment `environment.steps` |
 | 5 | **OS CLEANUP** | Package caches and other build leftovers removed | OS recipe `hooks.build.cleanup` |
-| 6 | **ASSIGNMENT FILES** | `starter/` → `/pedagog/starter` (root, read-only); `tests/` and `solution/` → `/pedagog/tests`, `/pedagog/solution` (`grader:grader`, `0700`) | The archive's directories (`files:` in `assignment.yml` names them) |
+| 6 | **ASSIGNMENT FILES** | `starter/` → `/pedagog/starter` (root, read-only); on `upload`, also `tests/` and `solution/` → `/pedagog/tests`, `/pedagog/solution` (`grader:grader`, `0700`) | The archive's directories (`files:` in `assignment.yml` names them) |
 | — | **RUNTIME** | `EXPOSE` ports, `USER student`, exec-form `ENTRYPOINT` (none on `upload`: it has no session) | Platform recipe `entrypoint` / `ports` |
+| 7 | **GRADING FILES** | `workspace` only: `tests/` and `solution/` → `/pedagog/tests`, `/pedagog/solution` (`grader:grader`, `0700`), in the `grading` stage | The archive's directories |
 
-Phases with no steps are skipped. The same image serves sessions, validation and
-grading: test runs override the entrypoint with the helper's launcher
-(`/pedagog/bin/run-tests`), against `/pedagog/solution` for validation or the
+Phases with no steps are skipped. Test runs override the entrypoint with the helper's
+launcher (`/pedagog/bin/run-tests`), against `/pedagog/solution` for validation or the
 submission at `/pedagog/submission` for grading.
+
+### Two images for a workspace
+
+A workspace's Containerfile has two stages, and its build pushes both:
+
+```dockerfile
+ARG SESSION=session
+FROM pedagog/ubuntu:22 AS session
+# phases 2–6 (starter files only), then RUNTIME
+FROM ${SESSION} AS grading
+USER root
+# GRADING FILES: the tests and solution
+USER student
+```
+
+- **The session image** (`…:<hash>-session`) is the `session` stage: everything a
+  student works with, the test framework included, but no tests or solution.
+  Sessions run it.
+- **The grading image** (`…:<hash>`) is the session image plus the tests and
+  solution. Validation and grading run it.
+- In the cluster, Kaniko builds `--target=session` and pushes it, then builds the
+  grading stage on the pushed image (`--build-arg SESSION=<ref>`). Locally `SESSION`
+  names the stage, so `podman build` gives the grading image and `--target session`
+  the session image.
 
 ### Why this order
 
@@ -38,6 +62,8 @@ submission at `/pedagog/submission` for grading.
   from any phase don't end up in the image.
 - **ASSIGNMENT FILES last:** they change most often, so editing tests or the solution
   rebuilds only these layers (the in-cluster build cache reuses everything before them).
+  On a workspace the runtime comes before the tests and solution, so the session image
+  is exactly the grading image's lower layers.
   A directory that's missing under its default name just isn't baked; environment-only
   renders (`hammer plan` without an archive's files) skip the phase.
 
@@ -122,6 +148,10 @@ with Kubernetes NetworkPolicies (validation runs now; sessions and grading later
 can change without a rebuild. Omitted, it denies all egress. Build steps always have
 network access.
 
+A workspace's `session.network` (same schema) is a session's own policy, separate from
+validation's and grading's; omitted, it denies all egress. It doesn't change the image
+either.
+
 ## Debugging
 
 `hammer plan -f describe` prints the resolved order as a tree, which is the quickest way
@@ -152,12 +182,18 @@ Assignment: pointers-and-memory
 ├── OS CLEANUP
 │   └── OS Cleanup: ubuntu-22
 │       └── Step 1
+├── ASSIGNMENT FILES
+│   └── starter/ → /pedagog/starter (read-only)
+├── GRADING FILES (not in the session image)
+│   ├── tests/ → /pedagog/tests (grader only)
+│   └── solution/ → /pedagog/solution (grader only)
 └── RUNTIME
     ├── user: student
     ├── entrypoint: /usr/local/bin/pedagog-start --bind-addr 0.0.0.0:8080 …
     ├── session params: file_uploads=false, file_downloads=false, terminal=true (courses may change them)
     ├── ports: 8080
-    └── network: deny by default; allow *.ubuntu.com:80,443
+    ├── network: deny by default; allow *.ubuntu.com:80,443
+    └── session network: deny all egress
 ```
 
 Give steps a `name:` so they're identifiable here; unnamed steps show as `Step N`.

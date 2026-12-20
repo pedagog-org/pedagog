@@ -59,6 +59,12 @@ spec:
                   key: secret-access-key
           ports:
             - containerPort: 8080
+          # Ready once it listens: startup (migrations, network policies) comes first,
+          # so a restart's rollout ends when the api can reach it.
+          readinessProbe:
+            tcpSocket:
+              port: 8080
+            periodSeconds: 2
           resources:
             requests:
               cpu: 50m

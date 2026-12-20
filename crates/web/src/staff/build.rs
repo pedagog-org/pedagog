@@ -406,6 +406,7 @@ mod browser {
             course: "c".into(),
             assignment: "ll".into(),
             image_ref: "reg/ll:1".into(),
+            session_image_ref: None,
             error: None,
             validation_problems: vec![],
             upload_warnings: upload.iter().map(|w| w.to_string()).collect(),

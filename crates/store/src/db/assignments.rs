@@ -28,7 +28,7 @@ macro_rules! select_builds {
             r#"SELECT id, assignment_id,
                       (SELECT a.course_id FROM assignments a WHERE a.id = assignment_id) AS "course_id!",
                       (SELECT a.slug FROM assignments a WHERE a.id = assignment_id) AS "slug!",
-                      upload_id, image_hash, image_ref, build_status,
+                      upload_id, image_hash, image_ref, session_image_ref, build_status,
                       validation_status, results::text AS "results?", validation_problems,
                       error, finished_at IS NOT NULL AS "finished!", platform, isolation,
                       egress::text AS "egress?", submission::text AS "submission?",
@@ -235,25 +235,30 @@ pub async fn record_upload(
 }
 
 /// Images something still needs: each assignment's current build, builds in
-/// flight, and builds with test runs waiting or running.
+/// flight, and builds with test runs waiting or running; their session images
+/// too.
 pub async fn image_refs_in_use(pool: &PgPool) -> sqlx::Result<Vec<String>> {
     sqlx::query_scalar!(
-        r#"SELECT DISTINCT b.image_ref AS "image_ref!" FROM assignment_builds b
-            WHERE b.id IN (SELECT current_build_id FROM assignments WHERE current_build_id IS NOT NULL)
-               OR b.finished_at IS NULL
-               OR EXISTS (SELECT 1 FROM grading_runs g
-                           WHERE g.build_id = b.id AND g.status IN ('queued', 'grading'))"#
+        r#"SELECT DISTINCT r AS "r!" FROM assignment_builds b,
+                  unnest(ARRAY[b.image_ref, b.session_image_ref]) AS r
+            WHERE r IS NOT NULL
+              AND (b.id IN (SELECT current_build_id FROM assignments WHERE current_build_id IS NOT NULL)
+                   OR b.finished_at IS NULL
+                   OR EXISTS (SELECT 1 FROM grading_runs g
+                               WHERE g.build_id = b.id AND g.status IN ('queued', 'grading')))"#
     )
     .fetch_all(pool)
     .await
 }
 
 /// Record that these images (`repository:tag`, without the registry's host)
-/// were deleted; returns how many builds used them.
+/// were deleted; returns how many builds used them. A build's session image
+/// going counts too: the two are in use together.
 pub async fn images_deleted(pool: &PgPool, images: &[String]) -> sqlx::Result<u64> {
     let done = sqlx::query!(
         "UPDATE assignment_builds SET image_deleted_at = now()
-          WHERE substr(image_ref, strpos(image_ref, '/') + 1) = ANY($1)
+          WHERE (substr(image_ref, strpos(image_ref, '/') + 1) = ANY($1)
+                 OR substr(session_image_ref, strpos(session_image_ref, '/') + 1) = ANY($1))
             AND image_deleted_at IS NULL",
         images
     )
@@ -269,6 +274,8 @@ pub struct NewBuild<'a> {
     pub upload_id: i64,
     pub image_hash: &'a str,
     pub image_ref: &'a str,
+    /// A workspace's session image; `None` for uploads.
+    pub session_image_ref: Option<&'a str>,
     /// What its test runs need.
     pub settings: &'a BuildSettings,
     /// The file's `assignment:` policy as JSON text.
@@ -292,9 +299,9 @@ pub async fn start_build<'e>(db: impl sqlx::PgExecutor<'e>, b: &NewBuild<'_>) ->
         "INSERT INTO assignment_builds
            (assignment_id, upload_id, image_hash, image_ref, build_status,
             platform, isolation, egress, submission, policy, runtime_params, uploaded_by,
-            rebuild_of)
+            rebuild_of, session_image_ref)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text::jsonb, $9::text::jsonb, $10::text::jsonb,
-                 $11::text::jsonb, $12, $13)
+                 $11::text::jsonb, $12, $13, $14)
          RETURNING id",
         b.assignment_id,
         b.upload_id,
@@ -308,7 +315,8 @@ pub async fn start_build<'e>(db: impl sqlx::PgExecutor<'e>, b: &NewBuild<'_>) ->
         b.policy,
         b.runtime_params,
         b.uploaded_by,
-        b.rebuild_of
+        b.rebuild_of,
+        b.session_image_ref
     )
     .fetch_one(db)
     .await?;
@@ -955,6 +963,7 @@ struct BuildRow {
     upload_id: i64,
     image_hash: String,
     image_ref: String,
+    session_image_ref: Option<String>,
     build_status: String,
     validation_status: String,
     results: Option<String>,
@@ -992,6 +1001,7 @@ impl TryFrom<BuildRow> for AssignmentBuild {
             upload_id: row.upload_id,
             image_hash: row.image_hash,
             image_ref: row.image_ref,
+            session_image_ref: row.session_image_ref,
             build_status: AssignmentBuildStatus::from_str(&row.build_status).map_err(decode)?,
             validation_status: ValidationStatus::from_str(&row.validation_status)
                 .map_err(decode)?,
@@ -1303,6 +1313,37 @@ mod tests {
         .await?;
         assert!(deleted);
         assert_eq!(images_deleted(&pool, &["a:1".into()]).await?, 0);
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn a_workspace_builds_session_image_is_kept_with_it(pool: PgPool) -> sqlx::Result<()> {
+        let up = uploaded(&pool, "ll", "tree-a").await?;
+        let build = start_build(
+            &pool,
+            &NewBuild {
+                session_image_ref: Some("reg/a:1-session"),
+                ..crate::db::test_build(&up, "img-a", "reg/a:1")
+            },
+        )
+        .await?;
+        let row = get_build(&pool, up.assignment_id, build).await?.unwrap();
+        assert_eq!(row.session_image_ref.as_deref(), Some("reg/a:1-session"));
+        let mut in_use = image_refs_in_use(&pool).await?;
+        in_use.sort();
+        assert_eq!(in_use, ["reg/a:1", "reg/a:1-session"]);
+
+        finish_build(&pool, build, true, None).await?;
+        finish_validation(&pool, build, ValidationStatus::Failed, None, &[]).await?;
+        assert!(
+            image_refs_in_use(&pool).await?.is_empty(),
+            "neither is needed now"
+        );
+        assert_eq!(
+            images_deleted(&pool, &["a:1-session".into()]).await?,
+            1,
+            "either image going marks the build's images cleaned up"
+        );
         Ok(())
     }
 

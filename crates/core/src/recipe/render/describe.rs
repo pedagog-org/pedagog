@@ -2,7 +2,7 @@ use anstyle::{AnsiColor, Style};
 
 use super::{
     AssignmentFiles, BuildPhase, BuildPlan, FromSource, ImageSpec, Layer, LayerSource, Render,
-    RenderOptions, Runtime, SOLUTION_DIR, STARTER_DIR, TESTS_DIR,
+    RenderOptions, Runtime, SOLUTION_DIR, STARTER_DIR, SessionSettings, TESTS_DIR,
 };
 use crate::recipe::assignment::Testing;
 use crate::recipe::network::NetworkSpec;
@@ -50,6 +50,7 @@ impl Render for Describe {
                 network,
                 testing,
                 files,
+                session,
             } => {
                 let mut root = Node::new(paint(HEADER, &plan.assignment.source.label()));
                 root.push(Node::new(paint(
@@ -66,10 +67,32 @@ impl Render for Describe {
                     }
                     root.push(node);
                 }
-                if let Some(node) = files_node(files) {
-                    root.push(node);
+                if session.is_some() {
+                    // The session image stops before the grading files.
+                    let starter = AssignmentFiles {
+                        starter: files.starter.clone(),
+                        ..Default::default()
+                    };
+                    let grading = AssignmentFiles {
+                        starter: None,
+                        ..files.clone()
+                    };
+                    root.extend(files_node(
+                        &starter,
+                        BuildPhase::AssignmentFiles.to_string(),
+                    ));
+                    root.extend(files_node(
+                        &grading,
+                        format!("{} (not in the session image)", BuildPhase::GradingFiles),
+                    ));
+                } else {
+                    root.extend(files_node(files, BuildPhase::AssignmentFiles.to_string()));
                 }
-                root.push(runtime_node(runtime, ports, network, testing.as_ref()));
+                let mut rt = runtime_node(runtime, ports, network, testing.as_ref());
+                if let Some(session) = session {
+                    session_fields(&mut rt, session);
+                }
+                root.push(rt);
                 if let Some(notes) = notes_node(plan) {
                     root.push(notes);
                 }
@@ -105,11 +128,11 @@ fn layer_node(layer: &Layer) -> Node {
     node
 }
 
-fn files_node(files: &AssignmentFiles) -> Option<Node> {
+fn files_node(files: &AssignmentFiles, title: String) -> Option<Node> {
     if files.is_empty() {
         return None;
     }
-    let mut node = Node::new(paint(HEADER, &BuildPhase::AssignmentFiles.to_string()));
+    let mut node = Node::new(paint(HEADER, &title));
     for (src, dest, note) in [
         (&files.starter, STARTER_DIR, "read-only"),
         (&files.tests, TESTS_DIR, "grader only"),
@@ -161,6 +184,14 @@ fn runtime_node(
         ));
     }
     node
+}
+
+fn session_fields(node: &mut Node, session: &SessionSettings) {
+    node.push(field("session network", &session.spec.network.to_string()));
+    let exclude = session.snapshot.exclude.sources();
+    if !exclude.is_empty() {
+        node.push(field("snapshot excludes", &exclude.join(", ")));
+    }
 }
 
 /// Calls out toolchains installed at more than one version.
@@ -236,6 +267,10 @@ impl Node {
             label: label.into(),
             children: vec![],
         }
+    }
+
+    fn extend(&mut self, child: Option<Node>) {
+        self.children.extend(child);
     }
 
     fn push(&mut self, child: Node) {
@@ -332,6 +367,7 @@ mod tests {
             network,
             testing: None,
             files: AssignmentFiles::default(),
+            session: Some(SessionSettings::default()),
         }
     }
 
@@ -376,9 +412,45 @@ Assignment: hw1
     ├── user: student
     ├── entrypoint: code-server \"/home/student/my work\"
     ├── ports: 8080
-    └── network: unrestricted
+    ├── network: unrestricted
+    └── session network: deny all egress
 "
         );
+    }
+
+    #[test]
+    fn session_network_and_snapshot_excludes_are_shown() {
+        let mut spec = full(vec![], NetworkSpec::Allow);
+        if let ImageSpec::Full { session, .. } = &mut spec {
+            *session = Some(SessionSettings {
+                spec: serde_yaml::from_str(
+                    "network:\n  mode: deny\n  allow:\n    - host: pypi.org\n      ports: [443]\n",
+                )
+                .unwrap(),
+                snapshot: serde_yaml::from_str("exclude: ['*.bin', data/]\n").unwrap(),
+            });
+        }
+        let out = plain(Describe::render(
+            &spec,
+            &opts(None, FromSource::PrebuiltBase),
+        ));
+        assert!(
+            out.contains("├── session network: deny by default; allow pypi.org:443\n    └── snapshot excludes: *.bin, data/\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn no_session_lines_without_a_session() {
+        let mut spec = full(vec![], NetworkSpec::Allow);
+        if let ImageSpec::Full { session, .. } = &mut spec {
+            *session = None;
+        }
+        let out = plain(Describe::render(
+            &spec,
+            &opts(None, FromSource::PrebuiltBase),
+        ));
+        assert!(!out.contains("session network"), "{out}");
     }
 
     #[test]
@@ -495,13 +567,28 @@ Assignment: hw1
         ));
         assert!(
             out.contains(
-                "├── ASSIGNMENT FILES\n│   ├── src/ → /pedagog/starter (read-only)\n│   └── tests/ → /pedagog/tests (grader only)\n"
+                "├── ASSIGNMENT FILES\n│   └── src/ → /pedagog/starter (read-only)\n\
+                 ├── GRADING FILES (not in the session image)\n│   └── tests/ → /pedagog/tests (grader only)\n"
             ),
             "{out}"
         );
         assert!(
             out.contains("testing: pytest:1 (isolation: process)"),
             "{out}"
+        );
+
+        if let ImageSpec::Full { session, .. } = &mut spec {
+            *session = None;
+        }
+        let out = plain(Describe::render(
+            &spec,
+            &opts(None, FromSource::PrebuiltBase),
+        ));
+        assert!(
+            out.contains(
+                "├── ASSIGNMENT FILES\n│   ├── src/ → /pedagog/starter (read-only)\n│   └── tests/ → /pedagog/tests (grader only)\n"
+            ),
+            "without a session, one phase: {out}"
         );
     }
 }
