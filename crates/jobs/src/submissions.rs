@@ -1,4 +1,4 @@
-//! `POST /internal/courses/{course}/assignments/{slug}/submissions?user=<id>[&by=<id>][&staff=true][&at=<RFC 3339>]`
+//! `POST /internal/courses/{course}/assignments/{slug}/submissions?user=<id>[&by=<id>][&staff=true][&at=<RFC 3339>][&attempt=false]`
 //! (from the api, which decides who may submit what): accept a
 //! submission (several files, or one archive), normalize it with the
 //! assignment's `submission:` rules, store it, and queue its grading run
@@ -343,6 +343,9 @@ pub struct SubmitQuery {
     /// Make it count even if its counted time isn't the latest (`by` sent it).
     #[serde(default)]
     activate: bool,
+    /// Uses one of the owner's attempts (default); `by` may say it doesn't.
+    #[serde(default = "yes")]
+    attempt: bool,
 }
 
 /// A student's own submission past their attempts, naming the assignment.
@@ -351,6 +354,10 @@ fn out_of_attempts(name: &str, why: &str) -> Refused {
         StatusCode::FORBIDDEN,
         format!("{name} takes no more submissions from you: {why}"),
     )
+}
+
+fn yes() -> bool {
+    true
 }
 
 pub async fn submit(
@@ -423,6 +430,7 @@ pub async fn submit(
             size_bytes: size,
             receipt: &receipt_json,
             activate: query.activate,
+            attempt: query.attempt || query.by.is_none(),
         },
     )
     .await
@@ -798,6 +806,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_submission_uses_an_attempt_unless_the_api_says_not() {
+        let q = |uri: &str| {
+            axum::extract::Query::<SubmitQuery>::try_from_uri(&uri.parse().unwrap())
+                .map(|q| q.0.attempt)
+                .unwrap()
+        };
+        assert!(q("http://jobs/a?user=1"));
+        assert!(!q("http://jobs/a?user=1&by=2&activate=true&attempt=false"));
+    }
 
     #[test]
     fn past_the_attempts_is_forbidden_and_says_how_many() {

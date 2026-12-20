@@ -1362,6 +1362,7 @@ mod tests {
             size_bytes: 1,
             receipt: "{}",
             activate: false,
+            attempt: true,
         };
         let latest = record(&pool, &sub(None)).await?;
         record(&pool, &sub(Some("2026-01-01T00:00:00Z"))).await?;

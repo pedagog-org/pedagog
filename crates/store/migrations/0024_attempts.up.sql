@@ -27,3 +27,7 @@ CREATE TABLE attempts (
 
 ALTER TABLE submissions ADD COLUMN attempt_id BIGINT REFERENCES attempts (id);
 CREATE INDEX submissions_by_attempt ON submissions (attempt_id) WHERE attempt_id IS NOT NULL;
+
+-- Whether it used one of the student's attempts: staff may send one for
+-- them that doesn't.
+ALTER TABLE submissions ADD COLUMN counts_as_attempt BOOLEAN NOT NULL DEFAULT true;

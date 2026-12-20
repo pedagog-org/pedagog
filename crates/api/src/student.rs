@@ -74,7 +74,10 @@ pub async fn assignment(
             })
         }
     };
-    let attempts = p.attempts_for(user, submissions.len());
+    let used = db::attempts_used(&state.pool, a.id, user)
+        .await
+        .map_err(|e| internal("reading your attempts", e))?;
+    let attempts = p.attempts_for(user, used);
     let view = StudentAssignment {
         slug: a.slug.clone(),
         name: a.name.clone(),

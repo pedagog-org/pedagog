@@ -65,7 +65,7 @@ impl Policy {
 
     /// `user`'s attempts at an upload assignment, `used` of their limit
     /// (`None`: unlimited, or a workspace assignment).
-    pub fn attempts_for(&self, user: i64, used: usize) -> Option<Attempts> {
+    pub fn attempts_for(&self, user: i64, used: i64) -> Option<Attempts> {
         if self.workspace {
             return None;
         }

@@ -59,6 +59,9 @@ pub struct NewSubmission<'a> {
     /// Sent for the student (`submitted_by`): make it count even when its
     /// counted time isn't their latest.
     pub activate: bool,
+    /// It uses one of the owner's attempts (staff sending one for them may
+    /// say it doesn't).
+    pub attempt: bool,
 }
 
 /// Ids of an accepted submission and its first grading run.
@@ -93,9 +96,9 @@ pub async fn record_submission(
     let row = sqlx::query!(
         r#"INSERT INTO submissions
              (assignment_id, user_id, submitted_by, staff, counted_at,
-              build_id, source, tree_hash, object_key, size_bytes, receipt)
+              build_id, source, tree_hash, object_key, size_bytes, receipt, counts_as_attempt)
            VALUES ($1, $2, $3, $4, COALESCE($5::text::timestamptz, now()),
-                   $6, $7, $8, $9, $10, $11::text::jsonb)
+                   $6, $7, $8, $9, $10, $11::text::jsonb, $12)
            RETURNING id, to_char(counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "counted_at!""#,
         s.assignment_id,
         s.user_id,
@@ -107,7 +110,8 @@ pub async fn record_submission(
         s.tree_hash,
         s.object_key,
         s.size_bytes,
-        s.receipt
+        s.receipt,
+        s.attempt
     )
     .fetch_one(&mut *tx)
     .await?;
@@ -177,14 +181,29 @@ async fn attempts_used_up(
     user: i64,
 ) -> sqlx::Result<Option<String>> {
     let rules = rules(conn, assignment_id, Some(user)).await?;
-    let used = sqlx::query_scalar!(
-        r#"SELECT count(*) AS "n!" FROM submissions WHERE assignment_id = $1 AND user_id = $2"#,
+    let used = used_attempts(conn, assignment_id, user).await?;
+    Ok(out_of_attempts(rules.of(Some(user)).attempts, used))
+}
+
+async fn used_attempts(
+    conn: &mut PgConnection,
+    assignment_id: i64,
+    user: i64,
+) -> sqlx::Result<i64> {
+    sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM submissions
+            WHERE assignment_id = $1 AND user_id = $2 AND counts_as_attempt"#,
         assignment_id,
         user
     )
-    .fetch_one(&mut *conn)
-    .await?;
-    Ok(out_of_attempts(rules.of(Some(user)).attempts, used))
+    .fetch_one(conn)
+    .await
+}
+
+/// How many of `user`'s submissions used one of their attempts.
+pub async fn attempts_used(pool: &PgPool, assignment_id: i64, user: i64) -> sqlx::Result<i64> {
+    let mut conn = pool.acquire().await?;
+    used_attempts(&mut conn, assignment_id, user).await
 }
 
 /// Why `user` can't send another submission (see [`record_submission`]),
@@ -1425,6 +1444,7 @@ pub(crate) mod tests {
                 size_bytes: 1,
                 receipt: "{}",
                 activate: true,
+                attempt: true,
             },
         )
         .await?;
@@ -1532,6 +1552,7 @@ pub(crate) mod tests {
                 size_bytes: 10,
                 receipt: r#"{"files": ["linked_list.py"]}"#,
                 activate: false,
+                attempt: true,
             },
         )
         .await
@@ -1595,6 +1616,7 @@ pub(crate) mod tests {
             size_bytes: 1,
             receipt: "{}",
             activate: false,
+            attempt: true,
         };
         let own = record(&pool, &new(None, None)).await?;
         // A fix on her behalf, counted before her own.
@@ -1679,6 +1701,7 @@ pub(crate) mod tests {
             size_bytes: 1,
             receipt: "{}",
             activate: false,
+            attempt: true,
         };
         let first = record(&pool, &new()).await?;
         let second = record(&pool, &new()).await?;
@@ -1812,6 +1835,25 @@ pub(crate) mod tests {
     }
 
     #[sqlx::test]
+    async fn under_highest_with_nothing_graded_yet_the_latest_counts(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let build = current_build(&pool, "ll", "img-a").await?;
+        let a = course_policy(&pool, build, r#"{"count_attempt": "highest"}"#).await?;
+        submit(&pool, "s1", build).await?;
+        let second = submit(&pool, "s1", build).await?;
+        let mut conn = pool.acquire().await?;
+        start_grading(&mut conn, second.run_id, "job", Isolation::Process).await?;
+        let c = counts(&pool, a, "s1").await?;
+        assert_eq!(
+            (c.submission_id, c.rule),
+            (second.submission_id, Rule::Highest),
+            "queued and grading: the latest stands until one finishes"
+        );
+        Ok(())
+    }
+
+    #[sqlx::test]
     async fn under_highest_one_that_couldnt_be_graded_counts_as_zero(
         pool: PgPool,
     ) -> sqlx::Result<()> {
@@ -1899,6 +1941,7 @@ pub(crate) mod tests {
                 size_bytes: 1,
                 receipt: "{}",
                 activate: true,
+                attempt: true,
             },
         )
         .await?;
@@ -1934,6 +1977,7 @@ pub(crate) mod tests {
             size_bytes: 1,
             receipt: "{}",
             activate: false,
+            attempt: true,
         };
         let refused = Refused("you've used all 2 of your attempts".into());
         assert_eq!(record_submission(&pool, &own).await?, Err(refused.clone()));
@@ -1962,6 +2006,14 @@ pub(crate) mod tests {
             ..own.clone()
         };
         assert!(record_submission(&pool, &sent).await?.is_ok());
+        assert_eq!(attempts_used(&pool, a, s1.id).await?, 3);
+        // One staff say isn't an attempt: taken, and it uses none.
+        let not_one = NewSubmission {
+            attempt: false,
+            ..sent.clone()
+        };
+        assert!(record_submission(&pool, &not_one).await?.is_ok());
+        assert_eq!(attempts_used(&pool, a, s1.id).await?, 3);
 
         // Their own limit is over the course's.
         crate::db::policies::set(&pool, a, s1.id, r#"{"attempts": 4}"#, "extra", ta.id).await?;

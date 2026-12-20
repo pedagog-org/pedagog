@@ -67,6 +67,8 @@ pub struct SubmitQuery {
     at: Option<String>,
     /// With `for`: rules to skip (`required`, `size`; comma-separated).
     skip: Option<String>,
+    /// With `for`: `false` sends one that doesn't use one of their attempts.
+    attempt: Option<bool>,
 }
 
 /// Who a submission is for and how it counts, as jobs records it.
@@ -96,6 +98,12 @@ async fn plan(
             return Err(refused(
                 StatusCode::BAD_REQUEST,
                 "a submission time goes with submitting for a student",
+            ));
+        }
+        if q.attempt.is_some() {
+            return Err(refused(
+                StatusCode::BAD_REQUEST,
+                "whether it uses an attempt goes with submitting for a student",
             ));
         }
         if !is_staff(access)
@@ -207,6 +215,9 @@ pub async fn submit(
         if let Some(skip) = q.skip.as_deref().filter(|s| !s.trim().is_empty()) {
             params.push(format!("skip={}", encode(skip)));
         }
+        if q.attempt == Some(false) {
+            params.push("attempt=false".to_owned());
+        }
     }
     let url = format!(
         "{}/internal/courses/{}/assignments/{}/submissions?{}",
@@ -246,10 +257,9 @@ pub async fn submit(
     let attempts = if plan.staff {
         None
     } else {
-        let used = db::submissions_for_user(&state.pool, a.id, plan.owner.id)
+        let used = db::attempts_used(&state.pool, a.id, plan.owner.id)
             .await
-            .map_err(|e| internal("reading their submissions", e))?
-            .len();
+            .map_err(|e| internal("reading their attempts", e))?;
         p.attempts_for(plan.owner.id, used)
     };
     let out = SubmitReply {
@@ -677,6 +687,7 @@ mod tests {
                 size_bytes: 1,
                 receipt: "{}",
                 activate: false,
+                attempt: true,
             },
         )
         .await?
@@ -722,10 +733,21 @@ mod tests {
             "{}",
             last(&jobs)
         );
+        send(&url, &ta, "?for=alice@ufl.edu&attempt=false").await;
+        assert!(
+            last(&jobs).ends_with("&activate=true&attempt=false"),
+            "{}",
+            last(&jobs)
+        );
         let alice_token = login(&url, &outbox, "alice@ufl.edu").await;
         assert_eq!(
             send(&url, &alice_token, "?for=bob@ufl.edu").await.status(),
             403
+        );
+        assert_eq!(
+            send(&url, &alice_token, "?attempt=false").await.status(),
+            400,
+            "only staff sending for a student say it"
         );
         assert_eq!(
             send(&url, &alice_token, "?skip=required").await.status(),
@@ -759,6 +781,7 @@ mod tests {
                 size_bytes: 1,
                 receipt: r#"{"files": ["a.py"]}"#,
                 activate: false,
+                attempt: true,
             },
         )
         .await?

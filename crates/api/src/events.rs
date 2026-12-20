@@ -503,6 +503,7 @@ mod tests {
                     size_bytes: 1,
                     receipt: "{}",
                     activate: false,
+                    attempt: true,
                 },
             )
             .await?

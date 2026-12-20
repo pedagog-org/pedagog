@@ -159,7 +159,7 @@ pub struct Attempts {
 
 impl Attempts {
     /// `used` of `limit`; `None` when attempts are unlimited.
-    pub fn of(limit: crate::recipe::limits::Limit, used: usize) -> Option<Attempts> {
+    pub fn of(limit: crate::recipe::limits::Limit, used: i64) -> Option<Attempts> {
         match limit {
             crate::recipe::limits::Limit::Unlimited => None,
             crate::recipe::limits::Limit::Max(limit) => Some(Attempts {
