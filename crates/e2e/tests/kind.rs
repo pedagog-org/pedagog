@@ -395,7 +395,7 @@ fn egress_deny(_: &Env) -> Result<String> {
         "e2e-netprobe",
         "deny",
         "wget -q -T 5 -O /dev/null http://garage-service.pedagog-data.svc:3900/ 2>&1 | grep -q \"403\" && echo garage-ok
-wget -q -T 5 -O /dev/null http://1.1.1.1/ >/dev/null 2>&1 && echo internet-open || echo internet-blocked",
+nc -z -w 5 1.1.1.1 80 && echo internet-open || echo internet-blocked",
     )?;
     require(
         out.contains("garage-ok") && out.contains("internet-blocked"),
@@ -411,11 +411,12 @@ fn egress_allow(_: &Env) -> Result<String> {
         "-o",
         "jsonpath={.items[0].status.addresses[?(@.type==\"InternalIP\")].address}",
     ]))?;
+    // A TCP connect: busybox wget follows 1.1.1.1's redirect to https and fails there.
     let out = probe(
         "e2e-netprobe-allow",
         "allow",
         &format!(
-            "wget -q -T 5 -O /dev/null http://1.1.1.1/ >/dev/null 2>&1 && echo internet-open || echo internet-blocked
+            "nc -z -w 5 1.1.1.1 80 && echo internet-open || echo internet-blocked
 nc -z -w 3 {node} 10250 && echo node-open || echo node-blocked"
         ),
     )?;
