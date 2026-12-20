@@ -62,12 +62,12 @@ Measure first: time each step on a warm and a cold run, then pick. Candidates:
 - **Fresh cluster per review** — clean state, but several minutes each time. Kept as `--fresh`.
 - **Use the e2e accounts** — already exist, but e2e runs reset and reuse them; reviews would collide.
 
-## Open questions
+## Decisions (were open questions)
 
-1. Which speedups to build in the first PR — recommend parallel builds + skip-unchanged + web-dev routing; ghcr pull later.
-2. A PR with a new migration on a reused cluster: reset the DB (lose review data) or leave it (migrations only go forward)? Recommend: reset when the PR adds a migration; otherwise keep.
-3. Should the command switch the cluster back to main after the review, or leave it on the PR? Recommend: leave it; the next review moves it.
-4. GIF vs screenshots for UI: recommend screenshots per check, a GIF only for flows (drag, live updates).
+1. First PR builds parallel image builds, skip-unchanged images and web-dev routing; ghcr pull later.
+2. A PR that adds a migration resets the app DB on a reused cluster; otherwise the data is kept.
+3. The cluster stays on the PR's build after a review; the next review moves it.
+4. UI evidence: a screenshot per check; a GIF only for flows (drag, live updates).
 
 ## Rollback
 
