@@ -163,6 +163,18 @@ pub async fn serve_dev(pool: PgPool) -> String {
     serve_configured(pool, |c| c.dev_sign_in = true).await.0
 }
 
+/// [`serve`], with workspace sessions on at `*.ws.localhost:18443`.
+pub async fn serve_sessions(pool: PgPool) -> (String, Arc<Mutex<Vec<Mail>>>) {
+    let (url, outbox, _) = serve_configured(pool, |c| {
+        c.sessions = Some(crate::config::SessionHosts {
+            domain: "ws.localhost".into(),
+            port: Some(18443),
+        })
+    })
+    .await;
+    (url, outbox)
+}
+
 async fn serve_configured(
     pool: PgPool,
     tweak: impl FnOnce(&mut Config),
@@ -313,6 +325,7 @@ fn config(jobs_url: String) -> Config {
         mail_per_second: 1000,
         web_dir: None,
         dev_sign_in: false,
+        sessions: None,
     }
 }
 
