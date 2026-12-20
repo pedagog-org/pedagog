@@ -148,8 +148,8 @@ impl<R: Runner> Client<R> {
     }
 }
 
-/// How a registry interface is run: a local process, a container, and later a
-/// fenced container or an instance's api.
+/// How a registry interface is run: a local process, a container, or one
+/// that listens over HTTP.
 pub trait Runner {
     /// Where the interface sees a local folder shared with it as `role`.
     fn seen_as(&self, role: &str, local: &Path) -> PathBuf;

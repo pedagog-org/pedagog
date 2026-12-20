@@ -6,8 +6,30 @@ use super::{CONTRACT, Error, Registry};
 /// Answers one request: reads it from stdin, writes the answer to stdout and
 /// logs to stderr. Exits 0 whenever an answer was written, errors included;
 /// a panic in the registry exits non-zero.
+#[cfg(not(feature = "listen"))]
 pub fn serve(registry: impl Registry) -> ! {
+    once(registry, std::env::args().nth(1))
+}
+
+/// Answers one request: reads it from stdin, writes the answer to stdout and
+/// logs to stderr. Exits 0 whenever an answer was written, errors included;
+/// a panic in the registry exits non-zero.
+///
+/// With the argument `listen`, answers over HTTP until stopped instead:
+/// `POST /v1/<operation>` takes and answers the same JSON, and `GET /ready`
+/// says it's up. `PEDAGOG_LISTEN` is the address (default `0.0.0.0:8080`),
+/// `PEDAGOG_CALL_DEADLINE` each call's time limit in seconds (default 60).
+/// `verify` is refused, since it reads files shared with the interface.
+#[cfg(feature = "listen")]
+pub fn serve(registry: impl Registry + Send + Sync + 'static) -> ! {
     let operation = std::env::args().nth(1);
+    if operation.as_deref() == Some("listen") {
+        super::listen::listen(registry)
+    }
+    once(registry, operation)
+}
+
+fn once(registry: impl Registry, operation: Option<String>) -> ! {
     let mut input = String::new();
     let answer = match std::io::stdin().read_to_string(&mut input) {
         Ok(_) => respond(&registry, operation.as_deref(), &input),
@@ -29,8 +51,8 @@ pub fn serve(registry: impl Registry) -> ! {
     }
 }
 
-/// The answer to one request; `argv` is the operation the interface was run
-/// with, if any.
+/// The answer to one request; `argv` is the operation the interface was
+/// called for, if any.
 pub(crate) fn respond<R: Registry + ?Sized>(
     registry: &R,
     argv: Option<&str>,
@@ -43,7 +65,7 @@ pub(crate) fn respond<R: Registry + ?Sized>(
     written(answer)
 }
 
-fn written(answer: Result<serde_json::Value, Error>) -> String {
+pub(crate) fn written(answer: Result<serde_json::Value, Error>) -> String {
     let response = Response {
         contract: CONTRACT,
         outcome: match answer {
@@ -89,7 +111,7 @@ fn answer<R: Registry + ?Sized>(
     {
         return Err(Error::Invalid {
             why: format!(
-                "the interface was run for `{argv}` but the request is for `{}`",
+                "the interface was called for `{argv}` but the request is for `{}`",
                 operation.name()
             ),
         });
@@ -220,7 +242,7 @@ mod tests {
         ));
         assert_eq!(
             why,
-            "the interface was run for `lock` but the request is for `versions`"
+            "the interface was called for `lock` but the request is for `versions`"
         );
     }
 

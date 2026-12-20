@@ -1,5 +1,6 @@
 //! A registry interface for the tests. `FAKE_REGISTRY` makes it misbehave:
-//! `crash`, `garbage` or `contract-2`.
+//! `crash`, `garbage` or `contract-2`. `versions` of `slow.ext` takes a minute,
+//! and of `panic.ext` panics.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -55,6 +56,12 @@ impl Registry for Fake {
                     requires: BTreeMap::new(),
                 },
             ]),
+            "slow.ext" => {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                Ok(vec![])
+            }
+            #[allow(clippy::panic)]
+            "panic.ext" => panic!("panicking on purpose"),
             "flaky.ext" => Err(Error::Unavailable {
                 why: "rate limited".into(),
                 retry_after: Some(30),

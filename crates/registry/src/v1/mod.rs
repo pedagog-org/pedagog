@@ -3,6 +3,10 @@
 
 mod client;
 mod error;
+#[cfg(feature = "http")]
+mod http;
+#[cfg(feature = "listen")]
+mod listen;
 mod serve;
 mod types;
 mod wire;
@@ -11,6 +15,8 @@ use std::path::Path;
 
 pub use client::{Call, Client, ContainerRunner, Output, ProcessRunner, Runner, Shared};
 pub use error::{CallError, Error};
+#[cfg(feature = "http")]
+pub use http::HttpRunner;
 pub use serve::serve;
 pub use types::{
     Context, Download, File, Locked, Opaque, Provenance, Signal, SignalKind, Target, Verified,
