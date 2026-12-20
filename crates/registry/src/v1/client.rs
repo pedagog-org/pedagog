@@ -299,14 +299,22 @@ async fn run(mut command: Command, stdin: &[u8]) -> io::Result<Output> {
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
-    if let Some(mut input) = child.stdin.take() {
-        // An interface that exits without reading is judged by its answer.
-        match input.write_all(stdin).await {
-            Err(e) if e.kind() != io::ErrorKind::BrokenPipe => return Err(e),
-            _ => {}
-        }
-    }
+    // Written while the output is read: an interface that logs a pipe's worth
+    // before reading would otherwise wait on us as we wait on it.
+    let writer = child.stdin.take().map(|mut input| {
+        let request = stdin.to_vec();
+        tokio::spawn(async move {
+            // An interface that exits without reading is judged by its answer.
+            match input.write_all(&request).await {
+                Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(e),
+                _ => Ok(()),
+            }
+        })
+    });
     let output = child.wait_with_output().await?;
+    if let Some(writer) = writer {
+        writer.await.map_err(io::Error::other)??;
+    }
     Ok(Output {
         success: output.status.success(),
         status: output.status.to_string(),

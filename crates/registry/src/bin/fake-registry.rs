@@ -1,5 +1,6 @@
 //! A registry interface for the tests. `FAKE_REGISTRY` makes it misbehave:
-//! `crash`, `garbage` or `contract-2`. `versions` of `slow.ext` takes a minute
+//! `crash`, `garbage`, `contract-2`, or `chatty` (a megabyte of log before
+//! reading its request). `versions` of `slow.ext` takes a minute
 //! and logs `fake-registry: slow.ext was dropped` if dropped first; of
 //! `panic.ext` it panics.
 
@@ -205,6 +206,12 @@ fn main() {
         }
         Ok("garbage") => println!("this is not json"),
         Ok("contract-2") => println!(r#"{{"contract":2,"answer":{{}}}}"#),
+        Ok("chatty") => {
+            for n in 0..16_384 {
+                eprintln!("fake-registry: chatter line {n:05} before reading the request");
+            }
+            v1::serve(Fake)
+        }
         _ => v1::serve(Fake),
     }
 }

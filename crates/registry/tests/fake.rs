@@ -223,3 +223,19 @@ fn another_contract_is_named() {
         );
     });
 }
+
+#[test]
+fn a_large_request_to_a_chatty_interface_doesnt_stall() {
+    // Both are past a pipe's buffer, so writing all of one before reading the
+    // other leaves each side waiting on the other.
+    let ids: Vec<String> = (0..20_000).map(|n| format!("quiet-{n:05}.ext")).collect();
+    block_on(async {
+        let answered = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            misbehaving("chatty").signals(&ids),
+        )
+        .await
+        .expect("the call stalled");
+        assert_eq!(answered.unwrap(), vec![]);
+    });
+}
