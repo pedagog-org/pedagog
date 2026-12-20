@@ -277,6 +277,8 @@ pub struct TestVisibility {
     pub stdout: Visibility,
     /// What went wrong.
     pub error: Visibility,
+    /// The test's name (visible when the results don't say).
+    pub name: Visibility,
 }
 
 /// The parts of a test's result, each with its own visibility.
@@ -309,6 +311,7 @@ struct RawVisibility {
     stdout: Option<Visibility>,
     error: Option<Visibility>,
     output: Option<Visibility>,
+    name: Option<Visibility>,
 }
 
 impl From<RawVisibility> for TestVisibility {
@@ -319,6 +322,7 @@ impl From<RawVisibility> for TestVisibility {
             feedback: rest(r.feedback),
             stdout: rest(r.stdout),
             error: rest(r.error),
+            name: r.name.unwrap_or(Visibility::Visible),
         }
     }
 }
@@ -636,9 +640,15 @@ mod tests {
                 score: Visibility::Visible,
                 feedback: Visibility::Visible,
                 stdout: Visibility::AfterEnd,
-                error: Visibility::Hidden
-            }
+                error: Visibility::Hidden,
+                name: Visibility::Visible,
+            },
+            "results without a name visibility show the name"
         );
+        let named: TestVisibility =
+            serde_json::from_value(serde_json::json!({"score": "visible", "name": "hidden"}))
+                .unwrap();
+        assert_eq!(named.name, Visibility::Hidden);
         let steps = &t.items[0].steps;
         assert_eq!(
             (steps[0].id.as_deref(), steps[0].result),

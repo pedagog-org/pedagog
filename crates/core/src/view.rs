@@ -158,11 +158,13 @@ impl Until {
     }
 }
 
-/// Hidden tests (and hidden parts of tests that show) with one timing: how
-/// many, and the points they're worth.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// Hidden tests (and hidden parts of tests that show) with one timing: those
+/// whose name the student sees, each by name, and the rest counted, with the
+/// points they're worth.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HiddenGroup {
     pub until: Until,
+    /// Tests counted without their names.
     pub tests: usize,
     #[serde(default)]
     pub parts: usize,
@@ -170,65 +172,79 @@ pub struct HiddenGroup {
     /// Extra credit they could add, apart from `points`.
     #[serde(default)]
     pub extra_credit: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named: Vec<NamedHidden>,
+}
+
+/// A hidden test whose name the student sees.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NamedHidden {
+    pub name: String,
+    pub points: f64,
+    #[serde(default)]
+    pub extra_credit: f64,
+}
+
+/// " · 6 points, plus up to 2 extra credit".
+fn worth_said(points: f64, extra_credit: f64) -> String {
+    let n = |n: f64| {
+        let n = (n * 100.0).round() / 100.0;
+        if n.fract() == 0.0 {
+            format!("{n:.0}")
+        } else {
+            format!("{n}")
+        }
+    };
+    let pts = || {
+        let one = (points - 1.0).abs() < f64::EPSILON;
+        format!("{} point{}", n(points), if one { "" } else { "s" })
+    };
+    match (points > 0.0, extra_credit > 0.0) {
+        (true, false) => format!(" · {}", pts()),
+        (true, true) => format!(" · {}, plus up to {} extra credit", pts(), n(extra_credit)),
+        (false, true) => format!(" · up to {} extra credit", n(extra_credit)),
+        (false, false) => String::new(),
+    }
 }
 
 impl HiddenGroup {
-    /// "2 hidden tests and 1 hidden part · 6 points, plus up to 2 extra
-    /// credit · results when released".
-    pub fn said(&self) -> String {
-        let count =
-            |n: usize, what: &str| format!("{n} hidden {what}{}", if n == 1 { "" } else { "s" });
-        let mut said = match (self.tests, self.parts) {
-            (t, 0) => count(t, "test"),
-            (0, p) => count(p, "part"),
-            (t, p) => format!("{} and {}", count(t, "test"), count(p, "part")),
-        };
-        let points = |n: f64| {
-            let n = (n * 100.0).round() / 100.0;
-            if n.fract() == 0.0 {
-                format!("{n:.0}")
-            } else {
-                format!("{n}")
-            }
-        };
-        match (self.points > 0.0, self.extra_credit > 0.0) {
-            (true, false) => {
-                let one = (self.points - 1.0).abs() < f64::EPSILON;
-                said += &format!(
-                    " · {} point{}",
-                    points(self.points),
-                    if one { "" } else { "s" }
-                );
-            }
-            (true, true) => {
-                let one = (self.points - 1.0).abs() < f64::EPSILON;
-                said += &format!(
-                    " · {} point{}, plus up to {} extra credit",
-                    points(self.points),
-                    if one { "" } else { "s" },
-                    points(self.extra_credit)
-                );
-            }
-            (false, true) => {
-                said += &format!(" · up to {} extra credit", points(self.extra_credit))
-            }
-            (false, false) => {}
-        }
-        said += match self.until {
+    /// One line per named test ("handles empty list · 2 points · results when
+    /// released"), then the rest counted ("2 hidden tests and 1 hidden part ·
+    /// 6 points, plus up to 2 extra credit · results when released").
+    pub fn lines(&self) -> Vec<String> {
+        let when = match self.until {
             Until::Deadline => " · results after the deadline",
             Until::Release => " · results when released",
             Until::Never => " · results not shown",
         };
-        said
+        let mut lines: Vec<String> = self
+            .named
+            .iter()
+            .map(|t| format!("{}{}{when}", t.name, worth_said(t.points, t.extra_credit)))
+            .collect();
+        let count =
+            |n: usize, what: &str| format!("{n} hidden {what}{}", if n == 1 { "" } else { "s" });
+        let counted = match (self.tests, self.parts) {
+            (0, 0) => None,
+            (t, 0) => Some(count(t, "test")),
+            (0, p) => Some(count(p, "part")),
+            (t, p) => Some(format!("{} and {}", count(t, "test"), count(p, "part"))),
+        };
+        lines.extend(
+            counted.map(|c| format!("{c}{}{when}", worth_said(self.points, self.extra_credit))),
+        );
+        lines
     }
 }
 
 /// A test or part whose score a student can't see now: when it will show,
-/// and what it's worth (counted points, and extra credit apart).
-#[derive(Clone, Copy)]
+/// what it's worth (counted points, and extra credit apart), and a test's
+/// name when the student sees it.
+#[derive(Clone)]
 struct Held {
     until: Until,
     test: bool,
+    name: Option<String>,
     points: f64,
     extra_credit: f64,
 }
@@ -264,14 +280,14 @@ fn worth(t: &TestResult) -> (f64, f64) {
 }
 
 /// The groups `held` come to, by timing; what's worth nothing is left out.
-fn groups(held: &[Held]) -> Vec<HiddenGroup> {
+fn groups(held: Vec<Held>) -> Vec<HiddenGroup> {
     let mut out: Vec<HiddenGroup> = Vec::new();
     for h in held
-        .iter()
+        .into_iter()
         .filter(|h| h.points > 0.0 || h.extra_credit > 0.0)
     {
-        let g = match out.iter_mut().find(|g| g.until == h.until) {
-            Some(g) => g,
+        let g = match out.iter_mut().position(|g| g.until == h.until) {
+            Some(i) => &mut out[i],
             None => {
                 out.push(HiddenGroup {
                     until: h.until,
@@ -279,17 +295,27 @@ fn groups(held: &[Held]) -> Vec<HiddenGroup> {
                     parts: 0,
                     points: 0.0,
                     extra_credit: 0.0,
+                    named: Vec::new(),
                 });
                 out.last_mut().expect("just pushed")
             }
         };
-        if h.test {
-            g.tests += 1;
-        } else {
-            g.parts += 1;
+        match (h.test, h.name) {
+            (true, Some(name)) => g.named.push(NamedHidden {
+                name,
+                points: h.points,
+                extra_credit: h.extra_credit,
+            }),
+            (test, _) => {
+                if test {
+                    g.tests += 1;
+                } else {
+                    g.parts += 1;
+                }
+                g.points += h.points;
+                g.extra_credit += h.extra_credit;
+            }
         }
-        g.points += h.points;
-        g.extra_credit += h.extra_credit;
     }
     out.sort_by_key(|g| g.until);
     out
@@ -309,6 +335,7 @@ fn shown_items(items: &[RubricItem], feedback: bool, shown: &dyn Fn(Visibility) 
             out.hidden.extend(Until::of(v).map(|until| Held {
                 until,
                 test: false,
+                name: None,
                 points: i.counted_max(),
                 extra_credit: uncounted(i),
             }));
@@ -316,7 +343,7 @@ fn shown_items(items: &[RubricItem], feedback: bool, shown: &dyn Fn(Visibility) 
         }
         let own_feedback = feedback && i.visibility.and_then(|v| v.feedback).is_none_or(shown);
         let below = shown_items(&i.parts, own_feedback, shown);
-        out.hidden.extend(below.hidden.iter().copied());
+        out.hidden.extend(below.hidden);
         out.items.push(ShownItem {
             name: i.name.clone(),
             score: i.score - below.hidden_score,
@@ -361,6 +388,14 @@ fn feedback_of(t: &TestResult, shown: &dyn Fn(Visibility) -> bool) -> Shown {
     out
 }
 
+/// What a test whose name is hidden is called: "Test 4", or "Unnamed test".
+fn unnamed(t: &TestResult) -> String {
+    match &t.number {
+        Some(n) => format!("Test {n}"),
+        None => "Unnamed test".to_owned(),
+    }
+}
+
 /// A student's view: tests whose score they see now, each with the parts
 /// they see; the rest summed up as when they'll show.
 pub fn student_view(
@@ -380,23 +415,32 @@ pub fn student_view(
     };
     let mut held = Vec::new();
     for (t, v) in results.tests.iter().zip(visibility) {
+        let named = shown(v.name);
         if !shown(v.score) {
             let (points, extra_credit) = worth(t);
             held.extend(Until::of(v.score).map(|until| Held {
                 until,
                 test: true,
+                name: named.then(|| t.name.clone()),
                 points,
                 extra_credit,
             }));
             continue;
         }
-        let parts = feedback_of(t, &shown);
-        held.extend(parts.hidden.iter().copied());
+        let mut parts = feedback_of(t, &shown);
+        held.append(&mut parts.hidden);
+        let label = if named { t.name.clone() } else { unnamed(t) };
+        if !named {
+            // A one-item test's item is usually called what the test is.
+            for item in parts.items.iter_mut().filter(|i| i.name == t.name) {
+                item.name.clone_from(&label);
+            }
+        }
         let (score, max) = (t.score - parts.hidden_score, t.max - parts.hidden_max);
         view.score += score;
         view.total += max;
         view.tests.push(ShownTest {
-            name: t.name.clone(),
+            name: label,
             number: t.number.clone(),
             status: t.status,
             score,
@@ -409,7 +453,7 @@ pub fn student_view(
             error_sanitized: !t.error_sanitized.is_empty(),
         });
     }
-    view.hidden = groups(&held);
+    view.hidden = groups(held);
     for g in &view.hidden {
         match g.until {
             Until::Deadline => view.hidden_until.push("the deadline".to_owned()),
@@ -660,31 +704,29 @@ mod tests {
         );
         assert!(v.hidden_never);
         assert_eq!(
-            v.hidden.iter().map(HiddenGroup::said).collect::<Vec<_>>(),
+            lines(&v),
             [
-                "1 hidden test · 3 points · results when released",
-                "1 hidden test · 3 points · results not shown"
-            ]
+                "stress · 3 points · results when released",
+                "edge · 3 points · results not shown"
+            ],
+            "names show unless hidden"
         );
 
         let released = student_view(&r, &vis(&r), true, true);
         assert_eq!(released.tests.len(), 4, "everything but the hidden test");
         assert_eq!(released.tests[2].error.as_deref(), Some("assert 2 == 3"));
         assert!(released.hidden_until.is_empty());
-        assert_eq!(
-            released
-                .hidden
-                .iter()
-                .map(HiddenGroup::said)
-                .collect::<Vec<_>>(),
-            ["1 hidden test · 3 points · results not shown"]
-        );
+        assert_eq!(lines(&released), ["edge · 3 points · results not shown"]);
+    }
+
+    fn lines(v: &StudentView) -> Vec<String> {
+        v.hidden.iter().flat_map(HiddenGroup::lines).collect()
     }
 
     /// Tests with every kind of hidden score: by timing, worth points or
-    /// not, whole tests, parts and extra credit.
+    /// not, named or not, whole tests, parts and extra credit.
     fn held_back() -> Results {
-        let vis = |score: &str| serde_json::json!({"score": score, "feedback": "visible", "stdout": "visible", "error": "visible"});
+        let vis = |score: &str, name: &str| serde_json::json!({"score": score, "feedback": "visible", "stdout": "visible", "error": "visible", "name": name});
         let item = |id: &str, max: f64, extra: &str, score: Option<&str>| {
             let mut i = serde_json::json!({"id": id, "name": id, "score": max, "max": max,
                 "clamp": [0.0, max], "extra-credit": extra, "attempted": true});
@@ -699,35 +741,42 @@ mod tests {
                 {"node": "a", "name": "shown, a part on release", "status": "pass", "score": 3.0, "max": 3.0,
                  "items": [item("p1", 2.0, "none", None), item("p2", 1.0, "none", Some("after_publish")),
                            item("p3", 0.0, "none", Some("after_publish"))],
-                 "visibility": vis("visible")},
+                 "visibility": vis("visible", "visible")},
                 {"node": "b", "name": "on release", "status": "pass", "score": 4.0, "max": 4.0,
-                 "visibility": vis("after_publish")},
+                 "visibility": vis("after_publish", "hidden")},
                 {"node": "c", "name": "extra credit on release", "status": "pass", "score": 2.0, "max": 0.0,
-                 "items": [item("bonus", 2.0, "bonus", None)], "visibility": vis("after_publish")},
+                 "items": [item("bonus", 2.0, "bonus", None)], "visibility": vis("after_publish", "hidden")},
                 {"node": "d", "name": "never", "status": "fail", "score": 1.0, "max": 3.0,
-                 "visibility": vis("hidden")},
+                 "visibility": vis("hidden", "hidden")},
                 {"node": "e", "name": "after the deadline", "status": "pass", "score": 2.0, "max": 2.0,
-                 "visibility": vis("after_end")},
+                 "visibility": vis("after_end", "hidden")},
                 {"node": "f", "name": "cheating check", "status": "pass", "score": 0.0, "max": 0.0,
-                 "visibility": vis("hidden")}
+                 "visibility": vis("hidden", "visible")},
+                {"node": "g", "name": "handles empty list", "status": "pass", "score": 2.0, "max": 2.0,
+                 "visibility": vis("after_publish", "visible")}
             ]
         }))
         .unwrap()
     }
 
     #[test]
-    fn hidden_tests_worth_points_are_counted_by_timing() {
+    fn hidden_tests_worth_points_are_named_or_counted_by_timing() {
         let r = held_back();
         let v = student_view(&r, &r.visibilities(), false, false);
         assert_eq!(
-            v.hidden.iter().map(HiddenGroup::said).collect::<Vec<_>>(),
+            lines(&v),
             [
                 "1 hidden test · 2 points · results after the deadline",
+                "handles empty list · 2 points · results when released",
                 "2 hidden tests and 1 hidden part · 5 points, plus up to 2 extra credit · results when released",
                 "1 hidden test · 3 points · results not shown",
             ]
         );
         assert_eq!((v.score, v.total), (2.0, 2.0), "hidden points left out");
+        assert!(
+            !serde_json::to_string(&v).unwrap().contains("cheating"),
+            "worth nothing: not even its visible name"
+        );
 
         // After the deadline, release and never are left.
         let ended = student_view(&r, &r.visibilities(), true, false);
@@ -754,6 +803,36 @@ mod tests {
     }
 
     #[test]
+    fn a_shown_test_with_a_hidden_name_goes_by_its_number() {
+        let r: Results = serde_json::from_value(serde_json::json!({
+            "summary": {"score": 0.0, "total": 4.0},
+            "tests": [
+                {"node": "a", "name": "secret: reverses in place", "number": "4", "status": "fail",
+                 "score": 0.0, "max": 2.0,
+                 "visibility": {"score": "visible", "feedback": "visible", "stdout": "visible", "error": "visible", "name": "hidden"}},
+                {"node": "b", "name": "secret: sorts", "status": "pass", "score": 2.0, "max": 2.0,
+                 "items": [{"id": "s", "name": "secret: sorts", "score": 2.0, "max": 2.0, "clamp": [0.0, 2.0]}],
+                 "visibility": {"score": "visible", "feedback": "visible", "stdout": "visible", "error": "visible", "name": "after_publish"}}
+            ]
+        }))
+        .unwrap();
+        let v = student_view(&r, &r.visibilities(), false, false);
+        assert_eq!(
+            v.tests.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            ["Test 4", "Unnamed test"]
+        );
+        assert_eq!(
+            v.tests[1].feedback.as_ref().unwrap()[0].name,
+            "Unnamed test",
+            "its one item, named after it, isn't a way round"
+        );
+        assert!(!serde_json::to_string(&v).unwrap().contains("secret"));
+
+        let released = student_view(&r, &r.visibilities(), false, true);
+        assert_eq!(released.tests[1].name, "secret: sorts", "on release");
+    }
+
+    #[test]
     fn hidden_groups_say_one_point_parts_and_extra_credit_alone() {
         let g = |tests, parts, points, extra_credit| HiddenGroup {
             until: Until::Release,
@@ -761,18 +840,32 @@ mod tests {
             parts,
             points,
             extra_credit,
+            named: Vec::new(),
         };
         assert_eq!(
-            g(1, 0, 1.0, 0.0).said(),
-            "1 hidden test · 1 point · results when released"
+            g(1, 0, 1.0, 0.0).lines(),
+            ["1 hidden test · 1 point · results when released"]
         );
         assert_eq!(
-            g(0, 2, 2.5, 0.0).said(),
-            "2 hidden parts · 2.5 points · results when released"
+            g(0, 2, 2.5, 0.0).lines(),
+            ["2 hidden parts · 2.5 points · results when released"]
         );
         assert_eq!(
-            g(1, 0, 0.0, 2.0).said(),
-            "1 hidden test · up to 2 extra credit · results when released"
+            g(1, 0, 0.0, 2.0).lines(),
+            ["1 hidden test · up to 2 extra credit · results when released"]
+        );
+        let named = HiddenGroup {
+            named: vec![NamedHidden {
+                name: "bonus round".into(),
+                points: 1.0,
+                extra_credit: 2.0,
+            }],
+            ..g(0, 0, 0.0, 0.0)
+        };
+        assert_eq!(
+            named.lines(),
+            ["bonus round · 1 point, plus up to 2 extra credit · results when released"],
+            "no count line when every one is named"
         );
     }
 }
