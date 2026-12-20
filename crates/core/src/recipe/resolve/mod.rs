@@ -21,8 +21,10 @@ use crate::recipe::store::RecipeStore;
 use crate::recipe::toolchain::ToolchainRecipe;
 
 mod error;
+mod packages;
 pub(crate) mod params;
 pub use error::{ConflictEntry, ResolveError};
+pub use packages::{PackageError, ResolvedPackage, resolve_packages};
 use params::{interpolate, interpolate_args, resolve_params};
 
 const STUDENT_USER: &str = "student";
