@@ -197,7 +197,8 @@ pub struct UploadArgs {
     pub course: Option<String>,
 
     /// Once this upload's build validates and becomes current, regrade every
-    /// student's latest submission against it (earlier results are kept).
+    /// student's submission that counts against it, or under highest each of
+    /// their graded ones (earlier results are kept).
     #[arg(long)]
     pub regrade: bool,
 
@@ -300,7 +301,8 @@ pub enum SubmissionsCmd {
     Activate {
         /// The submission's id.
         id: i64,
-        /// Go back to the latest submission counting.
+        /// Go back to what the counting rule picks (the latest, or the
+        /// highest score).
         #[arg(long)]
         clear: bool,
         /// When it's outdated and so regraded first: who is told.

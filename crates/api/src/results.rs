@@ -778,7 +778,8 @@ pub async fn undo_activation(
     )
 }
 
-/// Back to the latest submission counting.
+/// Back to the counting rule's pick (`highest`: the highest-scoring
+/// submission, not the latest).
 pub async fn deactivate(
     State(state): State<AppState>,
     current: CurrentUser,
@@ -793,7 +794,15 @@ pub async fn deactivate(
     )
     .await
     .map_err(|e| internal("clearing the activation", e))?;
-    Ok(Json(serde_json::json!({ "cleared": cleared, "for": s.user_email })).into_response())
+    let a = builds_db::assignment_by_id(&state.pool, s.assignment_id)
+        .await
+        .map_err(|e| internal("reading the assignment", e))?
+        .ok_or_else(|| refused(StatusCode::NOT_FOUND, "no such assignment"))?;
+    let highest = policy_of(&state, &a).await?.highest_for(s.user_id);
+    Ok(
+        Json(serde_json::json!({ "cleared": cleared, "for": s.user_email, "highest": highest }))
+            .into_response(),
+    )
 }
 
 /// `PUT …/submissions/{id}/counted-at` (staff): change when it counts as
@@ -1738,6 +1747,7 @@ mod tests {
         )
         .await;
         assert_eq!(r["cleared"], true);
+        assert_eq!(r["highest"], false, "the latest counts again");
         let full = json(get(&format!("{url}{BASE}/results/alice"), &ta).await).await;
         assert_eq!(full["submission"].as_i64(), Some(second));
         Ok(())

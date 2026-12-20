@@ -1181,7 +1181,7 @@ fn run_upload(args: UploadArgs) -> Result<()> {
     println!("build {} dispatched", uploaded.build.build_id);
     if let Some(notify) = regrade {
         println!(
-            "every student's latest submission will be regraded once it's current (notify: {notify})"
+            "every student's submission that counts (under highest, each graded one) will be regraded once it's current (notify: {notify})"
         );
     } else if let Some(n) = uploaded.outdated_after.filter(|n| *n > 0) {
         println!(
