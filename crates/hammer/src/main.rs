@@ -1,4 +1,5 @@
 mod account;
+mod build_log;
 mod cli;
 mod course;
 mod download;
@@ -14,8 +15,8 @@ use clap::Parser;
 use miette::{GraphicalReportHandler, MietteDiagnostic, Report, Result, Severity, miette};
 
 use cli::{
-    AssignmentsCmd, Cli, Command, CoursesCmd, Format, LoginArgs, MembersCmd, PlanArgs, PolicyCmd,
-    ResultsCmd, SubmissionsArgs, SubmitArgs, UploadArgs, UseArgs, UsersCmd, VendArgs,
+    AssignmentsCmd, BuildsCmd, Cli, Command, CoursesCmd, Format, LoginArgs, MembersCmd, PlanArgs,
+    PolicyCmd, ResultsCmd, SubmissionsArgs, SubmitArgs, UploadArgs, UseArgs, UsersCmd, VendArgs,
 };
 use pedagog_core::recipe::assignment::{AssignmentYaml, FileSources};
 use pedagog_core::recipe::primitives::{Id, Target};
@@ -62,6 +63,7 @@ fn main() -> Result<()> {
         Command::Courses(cmd) => run_courses(cmd),
         Command::Members(cmd) => run_members(cmd),
         Command::Assignments(cmd) => run_assignments(cmd),
+        Command::Builds(cmd) => run_builds(cmd),
         Command::Use(args) => run_use(args),
         Command::Submissions(args) => run_submissions(args),
         Command::Policy(cmd) => run_policy(cmd),
@@ -812,6 +814,76 @@ fn run_assignments(cmd: AssignmentsCmd) -> Result<()> {
     print_lines(lines)
 }
 
+fn run_builds(cmd: BuildsCmd) -> Result<()> {
+    let BuildsCmd::Log {
+        assignment,
+        build,
+        course,
+        phase,
+        follow,
+    } = cmd;
+    let here = std::env::current_dir().map_err(|e| miette!("{e}"))?;
+    let (to, chosen) = endpoint(course, &here)?;
+    let path = build_log::path(&segment(&chosen.id), &segment(&assignment), build, &phase);
+    let print_stored = || -> Result<()> {
+        let text = build_log::stored(&to, &path).map_err(|e| miette!("{e}"))?;
+        print!("{text}");
+        if !text.is_empty() && !text.ends_with('\n') {
+            println!();
+        }
+        Ok(())
+    };
+    if !follow {
+        return print_stored();
+    }
+    let mut out = std::io::stdout().lock();
+    match build_log::follow(&to, &path, |line| {
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+    })
+    .map_err(|e| miette!("{e}"))?
+    {
+        build_log::Followed::Ended => Ok(()),
+        // Over already (its log is stored), or not started.
+        build_log::Followed::NotRunning => print_stored()
+            .map_err(|_| miette!("build {build}'s {phase} isn't running and has no log yet")),
+    }
+}
+
+/// Follow `build`'s `phase` to stderr while `hammer upload --wait --logs`
+/// waits; a phase over already (it can end between two polls) prints its
+/// stored log.
+fn follow_to_stderr(
+    to: &upload::Endpoint,
+    course: &str,
+    assignment: &str,
+    build: i64,
+    phase: &str,
+) {
+    let path = build_log::path(&segment(course), &segment(assignment), build, phase);
+    let mut err = std::io::stderr().lock();
+    match build_log::follow(to, &path, |line| {
+        let _ = writeln!(err, "{line}");
+    }) {
+        Ok(build_log::Followed::Ended) => {}
+        Ok(build_log::Followed::NotRunning) => stored_to_stderr(to, &path),
+        Err(e) => {
+            let _ = writeln!(err, "(the {phase} log couldn't be followed: {e})");
+        }
+    }
+}
+
+/// A phase's stored log to stderr, if it has one.
+fn stored_to_stderr(to: &upload::Endpoint, path: &str) {
+    if let Ok(text) = build_log::stored(to, path) {
+        let mut err = std::io::stderr().lock();
+        let _ = write!(err, "{text}");
+        if !text.is_empty() && !text.ends_with('\n') {
+            let _ = writeln!(err);
+        }
+    }
+}
+
 fn run_users(cmd: UsersCmd) -> Result<()> {
     let api = api()?;
     let lines = match cmd {
@@ -1232,6 +1304,7 @@ fn run_upload(args: UploadArgs) -> Result<()> {
     if !args.wait {
         return Ok(());
     }
+    let mut shown: Vec<&str> = Vec::new();
     let status = upload::wait(
         &to,
         &segment(&uploaded.course),
@@ -1245,9 +1318,42 @@ fn run_upload(args: UploadArgs) -> Result<()> {
                 _ => return,
             };
             println!("{stage}...");
+            if args.logs
+                && let Some(phase) = match stage {
+                    "building" => Some("build"),
+                    "validating" => Some("validation"),
+                    _ => None,
+                }
+            {
+                let _ = std::io::stdout().flush();
+                follow_to_stderr(
+                    &to,
+                    &uploaded.course,
+                    &uploaded.assignment,
+                    uploaded.build.build_id,
+                    phase,
+                );
+                shown.push(phase);
+            }
         },
     )
     .map_err(|e| miette!("{e}"))?;
+    if args.logs {
+        // A phase that ran entirely between two polls: its stored log.
+        for phase in ["build", "validation"] {
+            if !shown.contains(&phase) {
+                stored_to_stderr(
+                    &to,
+                    &build_log::path(
+                        &segment(&uploaded.course),
+                        &segment(&uploaded.assignment),
+                        uploaded.build.build_id,
+                        phase,
+                    ),
+                );
+            }
+        }
+    }
     let (ok, line) = upload::outcome(&status);
     if ok {
         println!("{line}");

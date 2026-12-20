@@ -15,6 +15,7 @@ use pedagog_core::api::{PolicyImport, SkippedRow, StudentPolicyView};
 use pedagog_core::recipe::policy::{
     DateEdits, Dates, Deadline, KEYS, Late, LateEdit, Open, PolicyEdits,
 };
+use pedagog_core::recipe::runtime::ParamEdits;
 use pedagog_store::db::{accounts, policies as db};
 use serde::Deserialize;
 
@@ -28,7 +29,8 @@ use crate::users::valid_email;
 
 /// `PUT …/policy/students/{email}`: one student's own policy: its dates as
 /// text (a time, `always` to open, or `none` for a deadline), and limits by
-/// key (`attempts`, `time_limit` as a length or a multiplier, …).
+/// key (`attempts`, `time_limit` as a length or a multiplier, …), and a
+/// workspace platform's runtime params by name (`"params": {"terminal": false}`).
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct StudentPolicyBody {
     open: Option<String>,
@@ -36,16 +38,20 @@ pub struct StudentPolicyBody {
     late_due: Option<String>,
     #[serde(default)]
     note: String,
+    #[serde(default)]
+    params: BTreeMap<String, serde_json::Value>,
     #[serde(flatten)]
     keys: BTreeMap<String, serde_json::Value>,
 }
 
-/// The edits asked for, if they read: dates and `(key, text)` limits.
+/// The edits asked for, if they read: dates, `(key, text)` limits and
+/// runtime params (already checked against the assignment's).
 pub fn edits_of(
     open: Option<&str>,
     due: Option<&str>,
     late_due: Option<&str>,
     keys: &[(String, String)],
+    params: ParamEdits,
 ) -> Result<PolicyEdits, String> {
     let some = |s: Option<&str>| {
         s.map(str::trim)
@@ -63,9 +69,10 @@ pub fn edits_of(
     for (k, v) in keys {
         edits.set_key(k, v)?;
     }
+    edits.workspace.params = params;
     if edits == PolicyEdits::default() {
         return Err(format!(
-            "give at least one of open, due, late_due, {}",
+            "give at least one of open, due, late_due, {} or a workspace param",
             KEYS.join(", ")
         ));
     }
@@ -123,7 +130,7 @@ pub fn parse_csv(text: &str) -> Result<Rows, String> {
             .iter()
             .filter_map(|&(k, c)| cell(Some(c)).map(|v| (k.to_owned(), v.to_owned())))
             .collect();
-        match edits_of(cell(open), cell(due), cell(late), &keys) {
+        match edits_of(cell(open), cell(due), cell(late), &keys, ParamEdits::new()) {
             Ok(e) => rows.push((who, e, cell(note).unwrap_or("").to_owned())),
             Err(why) => skipped.push((line, why)),
         }
@@ -160,6 +167,12 @@ fn view(d: &db::StudentPolicy, p: &Policy) -> Result<StudentPolicyView, ApiError
         limits: KEYS
             .iter()
             .filter_map(|&k| own.key(k).map(|v| (k.to_owned(), v)))
+            .collect(),
+        params: own
+            .workspace
+            .params
+            .iter()
+            .map(|(k, v)| (k.clone(), v.to_string()))
             .collect(),
         fit: p.fit_of(d.user_id, &d.email, &d.name),
     })
@@ -213,14 +226,16 @@ pub async fn set(
     let user = member_id(&state, &access.course.id, &email).await?;
     let bad = |e: String| refused(StatusCode::BAD_REQUEST, e);
     let keys = key_texts(&body.keys).map_err(bad)?;
+    let p = policy_of(&state, &a).await?;
     let edits = edits_of(
         body.open.as_deref(),
         body.due.as_deref(),
         body.late_due.as_deref(),
         &keys,
+        p.param_edits(&body.params).map_err(bad)?,
     )
     .map_err(bad)?;
-    check(&policy_of(&state, &a).await?, &edits).map_err(bad)?;
+    check(&p, &edits).map_err(bad)?;
     db::set(
         &state.pool,
         a.id,

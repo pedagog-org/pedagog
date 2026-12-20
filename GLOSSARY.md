@@ -70,6 +70,10 @@ _Avoid_: Duration, timer
 The last moment an assignment accepts work: its late due if set, otherwise its due. A session can't run past the student's close unless staff give that attempt more time.
 _Avoid_: End date, deadline (for the close as a whole)
 
+**Daemon**:
+Pedagog's own process inside a running session, beside the student's code. It holds the session's token, takes snapshots and checkpoints, and passes submissions on.
+_Avoid_: Agent, sidecar
+
 **Snapshot**:
 A saved copy of a student's whole workspace, taken each time they submit, for getting files back later. It isn't graded.
 _Avoid_: Backup, save point
@@ -82,6 +86,10 @@ _Avoid_: Last snapshot, auto-submission
 The latest safety copy of a running workspace, kept only until its attempt ends, so a lost workspace can be refilled.
 _Avoid_: Autosave, snapshot
 
+**Runtime param**:
+A workspace platform's setting that takes effect when a session starts rather than being built into the image, such as file transfer or the terminal. The assignment file sets it, and the course and a student's own policy can change it without a rebuild.
+_Avoid_: Session setting, build param (for these), file_transfer (it's two params, shown together as File transfer)
+
 ### Packages
 
 **Package**:
@@ -91,6 +99,10 @@ _Avoid_: Addon (that's a toolchain's), dependency (for the ones asked for)
 **Registry**:
 Where packages come from, such as Open VSX or PyPI. An instance uses only the registries an admin has turned on.
 _Avoid_: Source, marketplace, index
+
+**Registry interface**:
+What lets Pedagog talk to one registry: it answers which versions exist, which exact files to install, whether a downloaded file is genuine, and what the registry says about a package. Each registry has its own.
+_Avoid_: Registry program, adapter, plugin
 
 **Cached**:
 Said of a package version the recipes keep, so builds install it from the instance itself.

@@ -52,6 +52,8 @@ pub struct Plan {
     pub settings: RunSettings,
     /// The file's `policy:` block as JSON.
     pub policy: String,
+    /// The platform's runtime params as JSON.
+    pub runtime_params: String,
     /// Who started this attempt.
     pub uploaded_by: Option<i64>,
     /// The build whose upload this builds again.
@@ -112,6 +114,7 @@ pub async fn dispatch(state: &AppState, plan: Plan) -> anyhow::Result<Decision> 
             image_ref: &image_ref,
             settings: &plan.settings.to_stored()?,
             policy: &plan.policy,
+            runtime_params: &plan.runtime_params,
             uploaded_by: plan.uploaded_by,
             rebuild_of: plan.rebuild_of,
         },
@@ -289,20 +292,31 @@ async fn run(state: &AppState, build_id: i64, plan: &Plan, from: Resume) -> anyh
         tracing::info!(build = build_id, ?outcome, "build Job ensured");
     }
     if let Resume::Build | Resume::AwaitBuild = from {
-        match state.builder.wait(&build_key, Some(deadline)).await? {
+        let waited = state.builder.wait(&build_key, Some(deadline)).await?;
+        // The log is kept before the build ends, so a page that hears it end
+        // finds it (a superseded attempt's isn't: its Job was deleted).
+        let still_running = matches!(
+            db::build_by_id(&state.pool, build_id).await?,
+            Some(b) if b.build_status == AssignmentBuildStatus::Running
+        );
+        match waited {
             Waited::Succeeded => {
+                if still_running {
+                    let log = state.builder.logs(&build_key).await;
+                    build_logs::keep(state, build_id, LogPhase::Build, &log).await;
+                }
                 if !db::finish_build(&state.pool, build_id, true, None).await? {
                     return Ok(()); // superseded meanwhile
                 }
                 tracing::info!(build = build_id, "image built");
-                let log = state.builder.logs(&build_key).await;
-                build_logs::keep(state, build_id, LogPhase::Build, &log).await;
             }
             Waited::Failed { logs } => {
                 let reason = build_logs::reason(&logs);
+                if still_running {
+                    build_logs::keep(state, build_id, LogPhase::Build, &logs).await;
+                }
                 if db::finish_build(&state.pool, build_id, false, Some(&reason)).await? {
                     tracing::warn!(build = build_id, %reason, "image build failed");
-                    build_logs::keep(state, build_id, LogPhase::Build, &logs).await;
                 }
                 return Ok(());
             }
@@ -610,6 +624,7 @@ mod tests {
                 submission: Default::default(),
             },
             policy: "{}".into(),
+            runtime_params: "[]".into(),
             uploaded_by: None,
             rebuild_of: None,
         }

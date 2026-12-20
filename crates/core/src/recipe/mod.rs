@@ -9,6 +9,7 @@ pub mod primitives;
 pub mod registry;
 pub mod render;
 pub mod resolve;
+pub mod runtime;
 pub mod store;
 pub mod submission;
 pub mod toolchain;

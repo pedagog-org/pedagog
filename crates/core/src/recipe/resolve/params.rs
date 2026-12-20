@@ -25,7 +25,7 @@ pub fn resolve_params(
     Ok(out)
 }
 
-fn resolve_one(
+pub(crate) fn resolve_one(
     key: &str,
     decl: &ParamDef,
     r#override: Option<&ParamVal>,
@@ -51,7 +51,12 @@ fn resolve_one(
                 .map(ParamVal::Int)
                 .ok_or_else(|| format!("param {key:?} is required")),
         },
-        ParamDef::Str { default, regex, .. } => {
+        ParamDef::Str {
+            default,
+            regex,
+            values,
+            ..
+        } => {
             let val = match r#override {
                 Some(ParamVal::Str(s)) => ParamVal::Str(s.clone()),
                 Some(other) => {
@@ -73,6 +78,14 @@ fn resolve_one(
                         "param {key:?}: value {s:?} does not match regex {pattern:?}"
                     ));
                 }
+            }
+            if let (ParamVal::Str(s), Some(values)) = (&val, values)
+                && !values.contains(s)
+            {
+                return Err(format!(
+                    "param {key:?}: {s:?} isn't one of {}",
+                    values.join(", ")
+                ));
             }
             Ok(val)
         }
@@ -315,6 +328,7 @@ mod tests {
             default: default.map(|s| s.to_owned()),
             info: None,
             regex: None,
+            values: None,
         }
     }
 
@@ -646,6 +660,7 @@ mod tests {
             default: default.map(|s| s.to_owned()),
             info: None,
             regex: Some(regex.to_owned()),
+            values: None,
         }
     }
 

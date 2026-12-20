@@ -1,8 +1,8 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use serde::Deserialize;
 
-use super::param::ParamDef;
+use super::param::HookParams;
 use super::step::Step;
 
 /// Hook whose inputs are hammer-provided args (OS hooks).
@@ -20,7 +20,7 @@ pub struct ArgHook<A: Ord> {
 #[derive(Debug, Deserialize)]
 pub struct ParamHook {
     #[serde(default)]
-    pub params: HashMap<String, ParamDef>,
+    pub params: HookParams,
     pub steps: Vec<Step>,
 }
 
