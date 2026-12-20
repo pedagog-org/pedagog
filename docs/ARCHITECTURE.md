@@ -235,7 +235,9 @@ Each test's result has five parts, each with its own visibility: `visible`, `hid
     released", or "details hidden" when they come at different times or never;
   - a **score-only test** (its name hidden too): listed by number, "Test 4 · score
     only" ("Unnamed test" without one). A hidden name with details shown is a visible
-    test listed by number; a one-item test's item named after it is renamed too;
+    test listed by number; a one-item test's item named after it is renamed too, and
+    validation warns (`Results::warnings`: on the build page and in `hammer upload`)
+    that the details can reveal the name;
   - a **hidden test** (score not shown now) worth points: a locked line per timing,
     each named one by name when its name shows ("handles empty list · 2 points ·
     results when released"), the rest counted ("2 hidden tests and 1 hidden part · 6
