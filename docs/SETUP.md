@@ -135,14 +135,37 @@ enabled, and older ones get it (with a containerd restart) on the first run.
 
 ### Server node (first node)
 
+**Dev:**
+
 ```sh
 curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.31.4+k3s1 sh -s - \
   --disable=traefik \
   --disable=local-storage
 ```
 
+**Prod:** also disable k3s's built-in ServiceLB, because prod uses MetalLB (Phase 2) and
+k3s says to turn ServiceLB off when another load balancer runs
+([k3s docs](https://docs.k3s.io/networking/networking-services#disabling-servicelb)):
+
+```sh
+curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.31.4+k3s1 sh -s - \
+  --disable=traefik \
+  --disable=local-storage \
+  --disable=servicelb
+```
+
+> **Already installed prod without `--disable=servicelb`?** On the server node, re-run the
+> prod command above with every flag (the installer drops any flag you leave out); it
+> restarts k3s. Agent nodes need no change. Then check that ServiceLB's pods are gone:
+>
+> ```sh
+> kubectl get daemonset -n kube-system | grep svclb   # should print nothing
+> ```
+>
+> If any remain, delete them: `kubectl delete daemonset -n kube-system <name>`.
+
 > **Apple Silicon / 16K page kernels (e.g. Asahi Linux):** Add `--flannel-backend=host-gw`
-> to the command above. The default VXLAN backend breaks pod-to-pod networking on kernels
+> to the server command above. The default VXLAN backend breaks pod-to-pod networking on kernels
 > with a 16K page size.
 
 Note the node token for joining agents:
@@ -305,7 +328,8 @@ kubectl wait --for=condition=ready pod \
 
 ### Prod
 
-Prod uses MetalLB for stable L2 LoadBalancer IPs. Before applying, edit
+Prod uses MetalLB for stable L2 LoadBalancer IPs, with k3s's ServiceLB disabled
+(`--disable=servicelb`, Phase 0). Before applying, edit
 `deploy/overlays/prod/metallb-pool.yaml` and replace the placeholder with unused IPs
 on your subnet (carve them out of your router's DHCP pool):
 
