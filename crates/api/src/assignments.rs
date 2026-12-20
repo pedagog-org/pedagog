@@ -375,6 +375,7 @@ pub async fn build(
         image_ref: b.image_ref.clone(),
         error: b.error.clone(),
         validation_problems: b.validation_problems.clone(),
+        upload_warnings: b.upload_warnings.clone(),
         validation_warnings: results.as_ref().map(Results::warnings).unwrap_or_default(),
         build_ms: b.build_ms,
         validation_ms: b.validation_ms,
@@ -718,6 +719,8 @@ mod tests {
             finish_validation(&pool, b, ValidationStatus::Passed, Some(results), &[]).await?;
             ids.push(b);
         }
+        let host_rules = "network host rules aren't enforced yet (egress proxy pending); unreachable during validation: pypi.org:443";
+        record_upload_warnings(&pool, ids[2], &[host_rules.to_owned()]).await?;
         log_stored(&pool, ids[2], LogPhase::Build, 12).await?;
         let flying = start_build(&pool, &new("d")).await?;
         let (url, outbox, jobs) = serve_full(pool.clone()).await;
@@ -759,6 +762,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(build.build_log_lines, Some(12));
+        assert_eq!(
+            build.upload_warnings,
+            [host_rules],
+            "kept apart from validation's"
+        );
+        assert_eq!(
+            build.validation_warnings.len(),
+            1,
+            "{:?}",
+            build.validation_warnings
+        );
+        assert!(build.validation_warnings[0].contains("doesn't sanitize errors"));
         assert_eq!(build.tests.len(), 1);
         assert!(build.tests[0].as_expected);
         let log = get(
