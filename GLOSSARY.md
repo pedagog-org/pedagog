@@ -23,7 +23,7 @@ Said of results graded on a build that isn't the assignment's current build, eve
 _Avoid_: Stale, old results
 
 **Score-only test**:
-A test whose score students see while its details (checks, output and errors) stay hidden, for now or until a date.
+A test whose score students see, but not its name or details.
 _Avoid_: Partially hidden test
 
 **Hidden test**:
