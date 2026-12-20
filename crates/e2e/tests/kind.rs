@@ -1579,7 +1579,7 @@ fn visibility_and_release(e: &Env) -> Result<String> {
     let (_, after) = good.says(&["results", "show", UPLOAD_ID, "-c", &e.course])?;
     require(
         before.contains("9/9 on the tests shown")
-            && before.contains("hidden until")
+            && before.contains("handles a thousand elements · 2 points · results when released")
             && after.contains("11/11 on the tests shown"),
         || format!("before: {before} / after: {after}"),
     )?;

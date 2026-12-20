@@ -335,19 +335,18 @@ fn groups(held: Vec<Held>) -> Vec<HiddenGroup> {
         .into_iter()
         .filter(|h| h.points > 0.0 || h.extra_credit > 0.0)
     {
-        let g = match out.iter_mut().position(|g| g.until == h.until) {
-            Some(i) => &mut out[i],
-            None => {
-                out.push(HiddenGroup {
-                    until: h.until,
-                    tests: 0,
-                    parts: 0,
-                    points: 0.0,
-                    extra_credit: 0.0,
-                    named: Vec::new(),
-                });
-                out.last_mut().expect("just pushed")
-            }
+        if !out.iter().any(|g| g.until == h.until) {
+            out.push(HiddenGroup {
+                until: h.until,
+                tests: 0,
+                parts: 0,
+                points: 0.0,
+                extra_credit: 0.0,
+                named: Vec::new(),
+            });
+        }
+        let Some(g) = out.iter_mut().find(|g| g.until == h.until) else {
+            continue;
         };
         match (h.test, h.name) {
             (true, Some(name)) => g.named.push(NamedHidden {
