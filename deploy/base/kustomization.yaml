@@ -6,6 +6,7 @@ resources:
   - namespaces/pedagog-builds.yaml
   - namespaces/pedagog-grading.yaml
   - cert-manager/
+  - traefik/crds/
   - traefik/rbac.yaml
   - traefik/deployment.yaml
   - traefik/service.yaml
