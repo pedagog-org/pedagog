@@ -710,7 +710,7 @@ mod tests {
         };
         let results = r#"{"summary": {"score": 2, "total": 2}, "tests": [
             {"node": "t::a", "name": "append", "status": "pass", "score": 2, "max": 2,
-             "visibility": {"score": "visible", "feedback": "visible", "stdout": "visible", "error": "visible"}}]}"#;
+             "visibility": {"score": "visible", "feedback": "visible", "stdout": "visible", "error": "visible", "name": "hidden"}}]}"#;
         let mut ids = vec![];
         for image in ["a", "b", "c"] {
             let b = start_build(&pool, &new(image)).await?;
@@ -761,6 +761,15 @@ mod tests {
         .unwrap();
         assert_eq!(build.build_log_lines, Some(12));
         assert_eq!(build.tests.len(), 1);
+        assert!(
+            build
+                .validation_warnings
+                .iter()
+                .any(|w| w
+                    .starts_with("a: its name is hidden but its error/feedback/output are shown")),
+            "{:?}",
+            build.validation_warnings
+        );
         assert!(build.tests[0].as_expected);
         let log = get(
             &format!("{base}/builds/{}/log?phase=build&tail=200", ids[2]),

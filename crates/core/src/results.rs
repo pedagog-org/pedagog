@@ -216,6 +216,36 @@ impl RubricItem {
 }
 
 impl TestResult {
+    /// A warning when some detail can show while the name is hidden: the
+    /// details can give the name away.
+    fn name_leak(&self) -> Option<String> {
+        let v = self.visibility;
+        let moments = [(false, false), (true, false), (false, true), (true, true)];
+        let shown: Vec<&str> = [
+            (v.error, "error"),
+            (v.feedback, "feedback"),
+            (v.stdout, "output"),
+        ]
+        .into_iter()
+        .filter(|(d, _)| {
+            moments
+                .iter()
+                .any(|&(e, r)| !v.name.shown(e, r) && d.shown(e, r))
+        })
+        .map(|(_, what)| what)
+        .collect();
+        if shown.is_empty() {
+            return None;
+        }
+        let test = self.node.rsplit("::").next().unwrap_or(&self.node);
+        Some(format!(
+            "{test}: its name is hidden but its {} {} shown, which can reveal the name \
+             (e.g. the error's call chain names the test function)",
+            shown.join("/"),
+            if shown.len() == 1 { "is" } else { "are" }
+        ))
+    }
+
     /// The error students get: the sanitized one when the helper wrote it.
     pub fn error_for_students(&self) -> &str {
         if self.error_sanitized.is_empty() {
@@ -448,6 +478,7 @@ impl Results {
                     .to_owned(),
             );
         }
+        warnings.extend(self.tests.iter().filter_map(TestResult::name_leak));
         warnings
     }
 
@@ -893,6 +924,39 @@ visibility:
             "t.py:2: assert 2 == 3"
         );
         assert!(sanitized.warnings().is_empty());
+
+        let with = |vis: serde_json::Value| -> Results {
+            serde_json::from_value(serde_json::json!({
+                "sanitizes-errors": true,
+                "summary": {"score": 0.0, "total": 2.0},
+                "tests": [{"node": "t.py::test_find", "name": "find", "status": "pass", "score": 2.0,
+                           "max": 2.0, "visibility": vis}]
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            with(serde_json::json!({"score": "visible", "feedback": "hidden", "stdout": "hidden", "error": "after_end", "name": "hidden"}))
+                .warnings(),
+            ["test_find: its name is hidden but its error is shown, which can reveal the name \
+              (e.g. the error's call chain names the test function)"]
+        );
+        assert!(
+            with(serde_json::json!({"score": "visible", "feedback": "visible", "stdout": "visible", "error": "visible", "name": "hidden"}))
+                .warnings()[0]
+                .contains("its error/feedback/output are shown")
+        );
+        assert!(
+            with(serde_json::json!({"score": "visible", "feedback": "after_end", "stdout": "after_end", "error": "after_end", "name": "after_end"}))
+                .warnings()
+                .is_empty(),
+            "the name shows whenever the details do"
+        );
+        assert!(
+            with(serde_json::json!({"score": "visible", "feedback": "hidden", "stdout": "hidden", "error": "hidden", "name": "hidden"}))
+                .warnings()
+                .is_empty(),
+            "a score-only test gives nothing away"
+        );
         let round = serde_json::to_string(&sanitized).unwrap();
         assert!(
             round.contains(r#""error-sanitized":"t.py:2: assert 2 == 3""#),
