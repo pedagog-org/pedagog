@@ -1696,9 +1696,10 @@ fn activation(e: &Env) -> Result<String> {
 /// Log in through the web UI in headless Chrome: the email, the code from
 /// Mailpit, then your courses. Exercises the page boot under its CSP, the
 /// session cookie and the X-Pedagog header together.
-/// Run `check` against a fresh headless Chrome, driven by its own chromedriver
-/// on a free port; the page's source is saved to `target/<name>-failure.html`
-/// and chromedriver's log to `target/<name>-chromedriver.log` if it fails.
+/// Run `check` against a fresh headless Chrome in a session of its own, driven
+/// by its own chromedriver on a free port (restarted once if it can't be
+/// reached); the page's source is saved to `target/<name>-failure.html` and
+/// chromedriver's log to `target/<name>-chromedriver.log` if it fails.
 fn in_browser<F>(name: &str, check: impl FnOnce(fantoccini::Client) -> F) -> Result<String>
 where
     F: std::future::Future<Output = Result<String>>,
@@ -1707,22 +1708,33 @@ where
     static BROWSER_IN_USE: Mutex<()> = Mutex::new(());
     let _turn = BROWSER_IN_USE.lock().unwrap_or_else(|p| p.into_inner());
     let failure = root().join(format!("target/{name}-failure.html"));
-    let mut driver = Chromedriver::start(&root().join(format!("target/{name}-chromedriver.log")))?;
-    let result = tokio::runtime::Builder::new_current_thread()
+    let log = root().join(format!("target/{name}-chromedriver.log"));
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|x| x.to_string())?
-        .block_on(async {
-            let c = browser(&mut driver).await?;
-            let outcome = check(c.clone()).await;
-            if outcome.is_err()
-                && let Ok(page) = c.source().await
-            {
-                let _ = std::fs::write(&failure, page);
-            }
-            let _ = c.close().await;
-            outcome
-        });
+        .map_err(|x| x.to_string())?;
+    let connect = || -> Result<(Chromedriver, fantoccini::Client)> {
+        let mut driver = Chromedriver::start(&log)?;
+        let c = runtime.block_on(browser(&mut driver))?;
+        Ok((driver, c))
+    };
+    let (driver, c) = match connect() {
+        Ok(started) => started,
+        Err(first) => {
+            println!("{name}: {first}\nrestarting chromedriver once");
+            connect().map_err(|again| format!("{first}\nand after a restart: {again}"))?
+        }
+    };
+    let result = runtime.block_on(async {
+        let outcome = check(c.clone()).await;
+        if outcome.is_err()
+            && let Ok(page) = c.source().await
+        {
+            let _ = std::fs::write(&failure, page);
+        }
+        let _ = c.close().await;
+        outcome
+    });
     if result.is_ok() {
         let _ = std::fs::remove_file(&driver.log);
     }
@@ -1737,6 +1749,7 @@ struct Chromedriver {
 }
 
 impl Chromedriver {
+    /// Start one and wait (up to 20 seconds) until its status says it's ready.
     fn start(log: &std::path::Path) -> Result<Chromedriver> {
         let program = std::env::var("CHROMEDRIVER")
             .map_err(|_| "CHROMEDRIVER isn't set (run through `cargo xtask e2e`)")?;
@@ -1752,11 +1765,47 @@ impl Chromedriver {
             .stderr(err)
             .spawn()
             .map_err(|x| format!("couldn't start chromedriver: {x}"))?;
-        Ok(Chromedriver {
+        let mut driver = Chromedriver {
             child,
             port,
             log: log.to_path_buf(),
-        })
+        };
+        let status = format!("http://127.0.0.1:{port}/status");
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .map_err(|x| x.to_string())?;
+        let mut last = String::from("no answer");
+        let ready = wait_for(Duration::from_secs(20), || {
+            if matches!(driver.child.try_wait(), Ok(Some(_))) {
+                return true;
+            }
+            match client
+                .get(&status)
+                .send()
+                .and_then(|r| r.text())
+                .map_err(|x| x.to_string())
+                .and_then(|t| {
+                    serde_json::from_str::<serde_json::Value>(&t).map_err(|x| format!("{x}: {t}"))
+                }) {
+                Ok(v) if v["value"]["ready"] == true => true,
+                Ok(v) => {
+                    last = v.to_string();
+                    false
+                }
+                Err(x) => {
+                    last = x;
+                    false
+                }
+            }
+        });
+        if matches!(driver.child.try_wait(), Ok(Some(_))) {
+            return Err(driver.failed(format!("it exited before it was ready: {last}")));
+        }
+        if !ready {
+            return Err(driver.failed(format!("not ready within 20s: {last}")));
+        }
+        Ok(driver)
     }
 
     /// Why it can't be reached, with the end of its log.
@@ -1791,8 +1840,8 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
         .map_err(|x| x.to_string())?
 }
 
-/// A session on `driver`, retried for up to 30 seconds: starting Chrome is slow
-/// on a runner busy with builds.
+/// A session on a ready `driver`, retried for up to 30 seconds: starting
+/// Chrome is slow on a runner busy with builds.
 async fn browser(driver: &mut Chromedriver) -> Result<fantoccini::Client> {
     let mut caps = serde_json::Map::new();
     caps.insert(
