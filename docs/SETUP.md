@@ -97,6 +97,8 @@ cargo xtask kind-up                     # (re)create the cluster, recipes/ mount
 cargo xtask kind-load all               # build the jobs and api images, load them into the node
                                         # (and restart their deployments once deployed)
 cargo xtask kind-deploy                 # the CRDs, then deploy/overlays/kind; let the node pull from the registry
+cargo xtask kind-upgrade                # as production upgrades: build the images, stop api and jobs,
+                                        # load the images, kind-deploy, start both (the first migrates)
 cargo xtask kind-rebuild --wait         # build the OS images (`force=true` to rebuild them)
 cargo xtask kind-add-admin <email>      # the first admin
 cargo xtask kind-login <email> [name]   # log a persona in with the code from Mailpit (target/kind/<name>)
@@ -337,8 +339,8 @@ podman push <registry-ip>:5000/pedagog/jobs-init:dev
 Then edit for your target overlay:
 
 - `deploy/overlays/{dev,prod}/kustomization.yaml` → `images:` `newName` = `<registry-ip>:5000/pedagog/jobs`
-- **dev:** `deploy/overlays/dev/patches/jobs-dev.yaml` → set both host paths to your recipes checkout on the node, and `PEDAGOG_JOBS_IMAGE` / `PEDAGOG_JOBS_INIT_IMAGE` to the pushed refs
-- **prod:** `deploy/overlays/prod/patches/jobs-prod.yaml` → `PEDAGOG_JOBS_IMAGE` / `PEDAGOG_JOBS_INIT_IMAGE` = the same pushed refs
+- **dev:** `deploy/overlays/dev/patches/jobs-dev.yaml` → set both host paths to your recipes checkout on the node, and `PEDAGOG_JOBS_INIT_IMAGE` to the pushed ref
+- **prod:** `deploy/overlays/prod/patches/jobs-prod.yaml` → the registry in `PEDAGOG_JOBS_INIT_IMAGE` (its tag follows the jobs image's). Prod images are tagged by release, not `dev`: build, push and set the tag as in [Upgrades and Rollback](#upgrades-and-rollback) (Upgrading, steps 1 and 2)
 
 ---
 
@@ -587,10 +589,7 @@ A course repo can carry a `course.yml` at its root (`course: cop3502-f26`, optio
 Admins find people with `hammer users list --role staff`, `hammer users show <email or
 name>`, and every course with `hammer courses list --all --search cop3502`.
 
-**Upgrading:** `api` and `jobs` share the database's migrations, and each refuses a
-database with migrations it doesn't know. Deploy them together (the same tag in one
-`kubectl apply -k`); rolling back across a migration means reverting it first
-(`sqlx migrate revert`, or the migration's `.down.sql`).
+**Upgrading:** stop both, apply, start both: see [Upgrades and Rollback](#upgrades-and-rollback).
 
 On kind: `cargo xtask kind-load api`, `cargo xtask kind-deploy`, `cargo xtask kind-add-admin <email>`, then
 `cargo xtask kind-api` port-forwards the api (http://localhost:18082) and Mailpit's inbox
@@ -652,6 +651,98 @@ host, `<assignment>-<code>.ws.<hostname>`, through Traefik.
    Raise it with your nodes.
 4. **Network policies:** the namespace lets only Traefik in, and out only to the api (no
    DNS); as for test runs, the CNI must enforce NetworkPolicy (k3s does).
+
+---
+
+## Upgrades and Rollback
+
+An upgrade is planned downtime, a minute or two: schedule it outside exams. `api` and
+`jobs` stop, the new version is applied, and both start on it; the first to start runs
+the new migrations, once, under a lock. Old and new code never run against the same
+schema: each refuses a database with migrations it doesn't know. A crash needs none of
+this: Kubernetes restarts the pod on the same version.
+
+### Upgrading
+
+1. **Images, tagged by release** (the release's commit), from a checkout of it. Keep
+   the previous release's in the registry: a rollback deploys them again. Never reuse a
+   tag: a node that has it keeps its copy.
+
+   ```sh
+   TAG=$(git rev-parse --short=12 HEAD)
+   R=<registry-ip>:5000/pedagog
+   podman build -f crates/api/Containerfile -t $R/api:$TAG .
+   podman build -f crates/jobs/Containerfile -t $R/jobs:$TAG .
+   podman build -f crates/jobs/Containerfile --target init -t $R/jobs-init:$TAG .
+   for i in api jobs jobs-init; do podman push $R/$i:$TAG; done
+   ```
+
+2. **Point the overlay at them:** both images' `newTag` (jobs-init's follows jobs'):
+
+   ```sh
+   sed -i.bak "s/newTag: .*/newTag: $TAG/" deploy/overlays/prod/kustomization.yaml
+   rm deploy/overlays/prod/kustomization.yaml.bak
+   ```
+
+3. **Note the release running now and the database's migration** (a rollback goes back
+   to both) **and take a dump** (a rollback's downs drop what the new release added,
+   data included):
+
+   ```sh
+   kubectl -n pedagog-system get deploy pedagog-api -o jsonpath='{.spec.template.spec.containers[0].image}'
+   kubectl -n pedagog-data exec deploy/postgres -- \
+     psql -U pedagog -d pedagog -tAc 'SELECT max(version) FROM _sqlx_migrations'
+   kubectl -n pedagog-data exec deploy/postgres -- \
+     pg_dump -U pedagog -Fc pedagog > pedagog-$(date +%F).dump
+   ```
+
+4. **Stop both,** and wait until their pods are gone:
+
+   ```sh
+   kubectl -n pedagog-system scale deploy/pedagog-api --replicas=0
+   kubectl -n pedagog-builds scale deploy/pedagog-jobs --replicas=0
+   kubectl -n pedagog-system wait --for=delete pod -l app=pedagog-api --timeout=120s
+   kubectl -n pedagog-builds wait --for=delete pod -l app=pedagog-jobs --timeout=120s
+   ```
+
+5. **Apply and start:** the apply sets both back to the manifests' replicas.
+
+   ```sh
+   kubectl apply -k deploy/overlays/prod
+   kubectl -n pedagog-system rollout status deploy/pedagog-api --timeout=300s
+   kubectl -n pedagog-builds rollout status deploy/pedagog-jobs --timeout=300s
+   ```
+
+   A migration that fails is rolled back (each runs in a transaction) and its pod
+   restarts with the error in `kubectl logs`; roll back.
+
+On kind, `cargo xtask kind-upgrade` does steps 4 and 5 with this checkout's images,
+built first, while the old ones still serve.
+
+### Rolling back
+
+1. **Stop both** (Upgrading, step 4).
+2. **Revert the newer release's migrations** with the **newer** api image (only it has
+   their `.down.sql`), down to the version noted in step 3 (or the older release's last,
+   `git ls-tree --name-only <older-commit> crates/store/migrations/ | tail -1`). Skip
+   this if the release added none.
+
+   ```sh
+   IMAGE=<registry-ip>:5000/pedagog/api:<newer-tag>
+   kubectl -n pedagog-system run pedagog-migrate-down --restart=Never --image=$IMAGE \
+     --overrides='{"spec":{"containers":[{"name":"pedagog-migrate-down","image":"'$IMAGE'",
+       "args":["migrate-down","<version>"],
+       "env":[{"name":"DATABASE_URL","valueFrom":{"secretKeyRef":{"name":"pedagog-api-db","key":"url"}}}]}]}}'
+   kubectl -n pedagog-system wait --for=jsonpath='{.status.phase}'=Succeeded pod/pedagog-migrate-down --timeout=300s
+   kubectl -n pedagog-system logs pod/pedagog-migrate-down    # reverted 28, 27; the database is at 26
+   kubectl -n pedagog-system delete pod pedagog-migrate-down
+   ```
+
+   It refuses while api or jobs is still connected to the database (`--force`, before
+   `<version>`, overrides). If the wait times out, the logs say why. What was written into the reverted
+   migrations' tables and columns since the upgrade is gone; the dump has it.
+3. **Deploy the previous release's tag** (noted in step 3 of Upgrading): Upgrading,
+   step 2 with `TAG=<previous>`, then step 5.
 
 ---
 

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT application_name AS \"name!\" FROM pg_stat_activity\n            WHERE datname = current_database() AND application_name = ANY($1)\n            ORDER BY 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pg_stat_activity",
+            "name": "application_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "6f8e41e76fdde6aa288a543954b1ca8a134a9c87c451cd904629bf93cf87f918"
+}

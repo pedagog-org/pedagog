@@ -1014,6 +1014,18 @@ Students and instructors authenticate via email: the platform sends a short word
 - One **Kubernetes namespace per course**.
 - Designed to run on multiple Raspberry Pi nodes initially, scaling to full Kubernetes clusters.
 
+### Upgrades
+
+Decided in #187 (`docs/plans/2026-12-20-upgrade-procedure.md`):
+
+- **Planned downtime:** an upgrade stops `api` and `jobs`, applies the new version, and starts both. The first to start runs the new migrations, once, under sqlx's advisory lock. Old and new code never run against the same schema. A minute or two per upgrade, scheduled outside exams.
+- **Both Deployments are `Recreate`:** a rollout stops the old pod before the new one starts.
+- **Crashes** need none of this: Kubernetes restarts the pod on the same version.
+- **Migrations** needn't stay compatible with the previous release (no expand/contract), but each needs a working down (`.down.sql`). sqlx refuses to start against a database with migrations it doesn't know, so a rollback first reverts the newer release's migrations with the newer image (`pedagog-api migrate-down <version>`), then starts the older images. A test applies each migration, reverts it, and checks the schema and rows are as before.
+- **`migrate-down` waits for both to stop:** it refuses while Postgres shows a connection from either (`application_name` `pedagog-api` or `pedagog-jobs`, which their pools set); `--force` overrides.
+- **Releases are tagged by commit:** the prod overlay's images carry the release's commit, never a reused tag, so nodes pull each release and a rollback deploys the previous tag.
+- **Steps:** SETUP.md (Upgrades and Rollback); on kind, `cargo xtask kind-upgrade`.
+
 ### Workspace Sessions' Infrastructure
 
 In place ahead of sessions themselves (`docs/plans/2026-12-15-workspace-sessions.md`):
