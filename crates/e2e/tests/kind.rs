@@ -894,6 +894,24 @@ fn session_runs_out(e: &Env) -> Result<String> {
     require(with == 200 && without == 401, || {
         format!("code-server's /healthz: {with} with the cookie, {without} without")
     })?;
+    // ForwardAuth answers on the api's internal port only: the api's public
+    // port (where its Ingress routes; here, the port-forward) refuses it, even
+    // with the live cookie and forged forwarded headers.
+    let public = reqwest::blocking::Client::new()
+        .get(format!(
+            "http://localhost:{}/internal/forward-auth",
+            pedagog_e2e::API_PORT
+        ))
+        .header("X-Forwarded-Host", format!("{host}:{WS_PORT}"))
+        .header("X-Forwarded-Uri", "/healthz")
+        .header("Cookie", &cookie)
+        .send()
+        .map_err(|x| x.to_string())?
+        .status()
+        .as_u16();
+    require(public == 404, || {
+        format!("/internal/forward-auth through the api's public port: {public}, not 404")
+    })?;
 
     let (status, changed) = api(
         &e.ta,
@@ -933,7 +951,8 @@ fn session_runs_out(e: &Env) -> Result<String> {
     })?;
     Ok(format!(
         "{host}: ready with a 1m clock, opened by its link (302 + cookie, then 200), \
-         +1 minute from the grader, its pod stopped at the end"
+         ForwardAuth refused on the api's public port, +1 minute from the grader, \
+         its pod stopped at the end"
     ))
 }
 
