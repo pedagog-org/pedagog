@@ -5,9 +5,10 @@
 mod flakes;
 mod registry_dev;
 mod review;
+mod seed;
 mod upgrade;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use clap::{Parser, Subcommand};
@@ -142,6 +143,19 @@ enum Task {
         /// Upload this assignment into the review course.
         #[arg(long)]
         assignment: Option<String>,
+    },
+    /// Start this worktree's target/ as a clone of the warm build of
+    /// origin/main (target/seed in the main checkout): only our crates rebuild.
+    SeedTarget {
+        /// The worktree to seed (default: the one you're in).
+        #[arg(long)]
+        into: Option<PathBuf>,
+        /// Replace an existing target/.
+        #[arg(long)]
+        force: bool,
+        /// Instead, bring the seed to origin/main now (minutes when cold).
+        #[arg(long)]
+        refresh: bool,
     },
     /// Build and test `registries/<ID>` against this checkout's contract crate
     /// (crates/registry) instead of its git pin, then restore its Cargo.lock.
@@ -509,6 +523,11 @@ fn run(task: Task) -> Result<()> {
         } => review::review(pr, fresh, assignment.as_deref()),
         Task::RegistryDev { id } => registry_dev::registry_dev(&id),
         Task::Flakes { runs } => flakes::flakes(runs),
+        Task::SeedTarget {
+            into,
+            force,
+            refresh,
+        } => seed::seed_target(into.as_deref(), force, refresh),
         Task::E2e {
             reuse,
             web_dev,
