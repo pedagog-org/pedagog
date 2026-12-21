@@ -500,14 +500,19 @@ pub async fn by_token(pool: &PgPool, token_hash: &str) -> sqlx::Result<Option<Co
     .transpose()
 }
 
-/// The session, live or stopped, whose token has this hash (a stopped
-/// session's daemon may still send its attempt's final copy).
+/// The session whose token has this hash: live, or its attempt's latest
+/// (a stopped session's daemon may still send its attempt's final copy).
 pub async fn by_any_token(pool: &PgPool, token_hash: &str) -> sqlx::Result<Option<Context>> {
-    select_contexts!("s.token_hash = $1", "WHERE s.id IS NOT NULL", token_hash)
-        .fetch_optional(pool)
-        .await?
-        .map(ContextRow::context)
-        .transpose()
+    select_contexts!(
+        "s.token_hash = $1 AND (s.stopped_at IS NULL OR s.id = \
+         (SELECT max(id) FROM workspace_sessions l WHERE l.attempt_id = a.id))",
+        "WHERE s.id IS NOT NULL",
+        token_hash
+    )
+    .fetch_optional(pool)
+    .await?
+    .map(ContextRow::context)
+    .transpose()
 }
 
 /// `user`'s latest attempt at an assignment, with its latest session.
