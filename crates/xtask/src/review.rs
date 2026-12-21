@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use pedagog_e2e::{API_PORT, Forward, MAILPIT_PORT, Persona, Result, answers, kubectl, ok, root};
 
 use crate::{
-    Task, build_hammer, build_image, engine, keep_build_cache, kind, kind_deploy, load_image,
-    restart, run, shown, wait_os_builds, without_cargo_run_env,
+    Task, build_hammer, build_image, deploy_key, deploy_stamp, engine, keep_build_cache, kind,
+    kind_deploy, load_image, restart, run, shown, wait_os_builds, without_cargo_run_env,
 };
 
 const COURSE: &str = "review";
@@ -73,8 +73,6 @@ struct Routes {
     jobs: bool,
     /// The web UI changed.
     web: bool,
-    /// Its manifests changed: `kind-deploy`.
-    deploy: bool,
     /// It adds a migration: the app database starts over.
     new_migration: bool,
     /// hammer changed: the pull request's own hammer is the one to try.
@@ -111,8 +109,6 @@ fn routes(changes: &[Change]) -> Routes {
                 "xtask" | "e2e" | "cli" | "daemon" | "registry" => {}
                 _ => (r.api, r.jobs) = (true, true),
             }
-        } else if p.starts_with("deploy/") {
-            r.deploy = true;
         } else if p == "recipes" {
             // The jobs image carries the recipes.
             r.jobs = true;
@@ -199,6 +195,18 @@ pub(crate) fn review(pr: u32, fresh: bool, assignment: Option<&str>) -> Result<(
         .into_iter()
         .max()
         .unwrap_or(Act::Build);
+    // A review that stopped between loading an image and restarting onto it
+    // leaves pods on another image than `:dev`.
+    let api_stale = !fresh
+        && api == Act::Keep
+        && stale(&node, &pods("pedagog-system", "pedagog-api")?, &[&API]);
+    let jobs_stale = !fresh
+        && jobs == Act::Keep
+        && stale(
+            &node,
+            &pods("pedagog-builds", "pedagog-jobs")?,
+            &[&JOBS, &JOBS_INIT, &DAEMON],
+        );
     if jobs == Act::Build {
         submodule(&dir)?;
     }
@@ -221,15 +229,18 @@ pub(crate) fn review(pr: u32, fresh: bool, assignment: Option<&str>) -> Result<(
         }
         Ok(())
     })?;
-    if fresh || routes.deploy {
+    if let Some(why) = redeploy(fresh, deploy_stamp().as_deref(), &deploy_key(&dir)?) {
+        println!("kind-deploy: {why}");
         steps.time("kind-deploy", || kind_deploy(&dir))?;
     }
     let reset = !fresh && steps.time("database", || database(&dir, routes.new_migration))?;
     // A new cluster's pods start on the images just loaded.
-    if !fresh && (jobs != Act::Keep || reset) {
+    if let Some(why) = restart_for(fresh, jobs, reset, jobs_stale) {
+        println!("restarting jobs: {why}");
         steps.time("restart jobs", || restart("pedagog-builds", "pedagog-jobs"))?;
     }
-    if !fresh && (api != Act::Keep || reset) {
+    if let Some(why) = restart_for(fresh, api, reset, api_stale) {
+        println!("restarting the api: {why}");
         steps.time("restart api", || restart("pedagog-system", "pedagog-api"))?;
     }
     let hammer = if routes.hammer {
@@ -239,9 +250,24 @@ pub(crate) fn review(pr: u32, fresh: bool, assignment: Option<&str>) -> Result<(
     };
     let uploaded = steps.time("accounts", || accounts(fresh || reset, assignment))?;
     let web_dev = web_dev(&dev(&node, API.repo), api, &api_key, routes.web);
+    let restarted = |stale: bool| {
+        if stale {
+            ", its pod restarted onto it"
+        } else {
+            ""
+        }
+    };
     let mut cluster = vec![
-        format!("api {}", said(api, &dev(&node, API.repo), &api_key)),
-        format!("jobs {}", said(jobs, &dev(&node, JOBS.repo), &jobs_key)),
+        format!(
+            "api {}{}",
+            said(api, &dev(&node, API.repo), &api_key),
+            restarted(api_stale)
+        ),
+        format!(
+            "jobs {}{}",
+            said(jobs, &dev(&node, JOBS.repo), &jobs_key),
+            restarted(jobs_stale)
+        ),
     ];
     if reset {
         cluster.push("database: reset (the OS images rebuild in the background)".into());
@@ -313,7 +339,7 @@ fn inputs(listing: &str, i: &Inputs) -> String {
 }
 
 /// A short key for an image's inputs: git's hash of their listing.
-fn key(dir: &Path, inputs: &str) -> Result<String> {
+pub(crate) fn key(dir: &Path, inputs: &str) -> Result<String> {
     let mut child = Command::new("git")
         .args(["hash-object", "--stdin"])
         .current_dir(dir)
@@ -334,7 +360,8 @@ fn key(dir: &Path, inputs: &str) -> Result<String> {
 
 const NODE: &str = "pedagog-control-plane";
 
-/// The kind node's images, as (tag, image id).
+/// The kind node's images, as (name, image id): each tag, and each repo digest
+/// (`<repo>@sha256:…`, which pods report as the image they run).
 fn node_images() -> Result<Vec<(String, String)>> {
     parse_node_images(&ok(
         Command::new(engine()).args(["exec", NODE, "crictl", "images", "-o", "json"])
@@ -349,9 +376,9 @@ fn parse_node_images(json: &str) -> Result<Vec<(String, String)>> {
         .flatten()
         .flat_map(|i| {
             let id = i["id"].as_str().unwrap_or_default().to_owned();
-            i["repoTags"]
-                .as_array()
+            [&i["repoTags"], &i["repoDigests"]]
                 .into_iter()
+                .filter_map(|n| n.as_array())
                 .flatten()
                 .filter_map(move |t| Some((t.as_str()?.to_owned(), id.clone())))
         })
@@ -442,6 +469,78 @@ fn said(act: Act, dev: &Dev, want: &str) -> &'static str {
         (Act::Keep, Dev::Built(k)) if k == want => "kept (already the PR's)",
         (Act::Keep, Dev::Built(_)) => "kept (the PR's but for its web UI)",
         (Act::Keep, _) => "kept (the PR doesn't change it)",
+    }
+}
+
+/// The (image, image id) of each container in a deployment's pods, but for
+/// pods on their way out.
+fn pods(namespace: &str, deployment: &str) -> Result<Vec<(String, String)>> {
+    let label = format!("app={deployment}");
+    parse_pods(&ok(&mut kubectl(&[
+        "-n", namespace, "get", "pods", "-l", &label, "-o", "json",
+    ]))?)
+}
+
+fn parse_pods(json: &str) -> Result<Vec<(String, String)>> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("kubectl: {e}"))?;
+    Ok(v["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["metadata"]["deletionTimestamp"].is_null())
+        .flat_map(|p| {
+            ["initContainerStatuses", "containerStatuses"]
+                .into_iter()
+                .filter_map(|s| p["status"][s].as_array())
+                .flatten()
+                .filter_map(|c| {
+                    Some((
+                        c["image"].as_str()?.to_owned(),
+                        c["imageID"].as_str()?.to_owned(),
+                    ))
+                })
+        })
+        .collect())
+}
+
+/// Whether a pod in `running` (from [`pods`]) runs one of `images` other than
+/// the node's `:dev` of it. A container yet to start has no image id; it
+/// starts on `:dev`.
+fn stale(node: &[(String, String)], running: &[(String, String)], images: &[&Image]) -> bool {
+    running.iter().any(|(image, id)| {
+        let Some(i) = images.iter().find(|i| i.dev() == *image) else {
+            return false;
+        };
+        let dev = i.dev();
+        let Some((_, dev_id)) = node.iter().find(|(t, _)| *t == dev) else {
+            return true;
+        };
+        !id.is_empty() && id != dev_id && !node.iter().any(|(n, i)| n == id && i == dev_id)
+    })
+}
+
+/// Why `review` applies the PR's manifests, if it does: `stamp` is the
+/// cluster's record of what it was last deployed from, `want` the PR's.
+fn redeploy(fresh: bool, stamp: Option<&str>, want: &str) -> Option<&'static str> {
+    match stamp {
+        _ if fresh => Some("a new cluster"),
+        None => Some("the cluster doesn't say which manifests it runs"),
+        Some(s) if s != want => Some("the cluster's manifests aren't the PR's"),
+        Some(_) => None,
+    }
+}
+
+/// Why `review` restarts a deployment, if it does. `stale`: its pods run
+/// another image than the one the review kept.
+fn restart_for(fresh: bool, act: Act, reset: bool, stale: bool) -> Option<&'static str> {
+    match act {
+        // A new cluster's pods start on the images just loaded.
+        _ if fresh => None,
+        Act::Build => Some("its image was rebuilt"),
+        Act::Retag => Some("its image went back to an earlier build"),
+        Act::Keep if reset => Some("the database started over"),
+        Act::Keep if stale => Some("its pod runs an image other than the one loaded"),
+        Act::Keep => None,
     }
 }
 
@@ -879,21 +978,16 @@ mod tests {
     #[test]
     fn changes_route_to_the_images_they_build_into() {
         let r = routes(&changed(&["crates/api/src/main.rs"]));
-        assert!(r.api && !r.jobs && !r.deploy);
+        assert!(r.api && !r.jobs);
         let r = routes(&changed(&["crates/k8s/src/build.rs"]));
         assert!(!r.api && r.jobs);
         let r = routes(&changed(&["crates/core/src/lib.rs"]));
         assert!(r.api && r.jobs);
         let r = routes(&changed(&["recipes"]));
         assert!(!r.api && r.jobs);
+        // Whether to redeploy is the cluster's stamp's call (`redeploy`).
         let r = routes(&changed(&["deploy/base/api/deployment.yaml"]));
-        assert_eq!(
-            r,
-            Routes {
-                deploy: true,
-                ..Routes::default()
-            }
-        );
+        assert_eq!(r, Routes::default());
         let r = routes(&changed(&["crates/hammer/src/main.rs"]));
         assert!(r.hammer && !r.api && !r.jobs);
     }
@@ -1033,6 +1127,102 @@ mod tests {
         assert!(!web_dev(&Dev::Untracked, Act::Keep, "s1-w1", false));
         let r = routes(&changed(&["crates/web/src/pages/login.rs"]));
         assert!(r.web && !r.api && !r.jobs);
+    }
+
+    #[test]
+    fn the_cluster_redeploys_unless_its_stamp_is_the_prs() {
+        assert_eq!(redeploy(false, Some("d1"), "d1"), None);
+        assert_eq!(
+            redeploy(false, Some("d0"), "d1"),
+            Some("the cluster's manifests aren't the PR's")
+        );
+        assert!(
+            redeploy(false, None, "d1").is_some(),
+            "deployed before stamps"
+        );
+        assert!(redeploy(true, Some("d1"), "d1").is_some());
+    }
+
+    /// The node after a review loaded api `sha256:new` (pods report
+    /// `import@sha256:b`) over `sha256:old` (`import@sha256:a`).
+    fn loaded_over() -> Vec<(String, String)> {
+        parse_node_images(
+            r#"{"images":[
+                {"id":"sha256:new","repoTags":["localhost/pedagog/api:dev","localhost/pedagog/api:review-k1"],
+                 "repoDigests":["docker.io/library/import-2026-12-21@sha256:b"]},
+                {"id":"sha256:old","repoTags":[],
+                 "repoDigests":["docker.io/library/import-2026-12-21@sha256:a"]}]}"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn pods_say_which_image_they_run() {
+        let running = parse_pods(
+            r#"{"items":[
+                {"metadata":{},"status":{"containerStatuses":[
+                    {"image":"localhost/pedagog/api:dev","imageID":"docker.io/library/import-2026-12-21@sha256:a"}]}},
+                {"metadata":{"deletionTimestamp":"2026-12-21T00:00:00Z"},"status":{"containerStatuses":[
+                    {"image":"localhost/pedagog/api:dev","imageID":"x"}]}},
+                {"metadata":{},"status":{"initContainerStatuses":[
+                    {"image":"localhost/pedagog/jobs-init:dev","imageID":""}]}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            running,
+            [
+                (
+                    "localhost/pedagog/api:dev".to_owned(),
+                    "docker.io/library/import-2026-12-21@sha256:a".to_owned()
+                ),
+                ("localhost/pedagog/jobs-init:dev".to_owned(), String::new()),
+            ],
+            "a terminating pod doesn't count"
+        );
+    }
+
+    #[test]
+    fn a_pod_on_another_image_than_dev_is_stale() {
+        let node = loaded_over();
+        let on = |id: &str| vec![("localhost/pedagog/api:dev".to_owned(), id.to_owned())];
+        assert!(stale(
+            &node,
+            &on("docker.io/library/import-2026-12-21@sha256:a"),
+            &[&API]
+        ));
+        assert!(!stale(
+            &node,
+            &on("docker.io/library/import-2026-12-21@sha256:b"),
+            &[&API]
+        ));
+        assert!(!stale(&node, &on("sha256:new"), &[&API]), "an image id");
+        assert!(
+            stale(&node, &on("sha256:gone"), &[&API]),
+            "an image the node lost"
+        );
+        assert!(!stale(&node, &on(""), &[&API]), "not started yet");
+        assert!(
+            !stale(&node, &on("sha256:old"), &[&JOBS]),
+            "not one of these images"
+        );
+        assert!(!stale(&node, &[], &[&API]), "no pods");
+    }
+
+    #[test]
+    fn restarts_follow_the_image_the_database_and_the_pods() {
+        assert_eq!(restart_for(false, Act::Keep, false, false), None);
+        assert_eq!(
+            restart_for(false, Act::Keep, false, true),
+            Some("its pod runs an image other than the one loaded")
+        );
+        assert!(restart_for(false, Act::Keep, true, false).is_some());
+        assert!(restart_for(false, Act::Build, false, false).is_some());
+        assert!(restart_for(false, Act::Retag, false, false).is_some());
+        assert_eq!(
+            restart_for(true, Act::Build, true, true),
+            None,
+            "a new cluster"
+        );
     }
 
     #[test]

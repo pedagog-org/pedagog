@@ -905,9 +905,77 @@ fn load_image(tag: &str, archive: &str) -> Result<()> {
 /// Kustomizations holding CRDs that the kind overlay's resources use.
 const CRDS: [&str; 2] = ["deploy/base/cert-manager", "deploy/base/traefik/crds"];
 
+/// What `kind-deploy` applies; the remote manifests these name are pinned by version.
+const DEPLOY_INPUTS: [&str; 2] = ["deploy/base", "deploy/overlays/kind"];
+
+/// Where the cluster records the [`deploy_key`] of the manifests last applied
+/// to it in full.
+const DEPLOY_STAMP: &str = "pedagog.io/kind-deploy";
+
+/// The files under [`DEPLOY_INPUTS`] in the checkout at `dir`, sorted.
+fn deploy_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+        for e in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+            let path = e.map_err(|e| e.to_string())?.path();
+            if path.is_dir() {
+                walk(&path, out)?;
+            } else {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    for i in DEPLOY_INPUTS {
+        walk(&dir.join(i), &mut files)?;
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// A short key for the manifests `kind-deploy` would apply from `dir`: their
+/// paths and contents as they are on disk, committed or not.
+fn deploy_key(dir: &Path) -> Result<String> {
+    let mut text = String::new();
+    for f in deploy_files(dir)? {
+        let bytes = std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+        let path = f.strip_prefix(dir).unwrap_or(&f).display().to_string();
+        text.push_str(&format!("{path}\0{}\0", String::from_utf8_lossy(&bytes)));
+    }
+    review::key(dir, &text)
+}
+
+/// The [`deploy_key`] the cluster was last deployed from in full, if it says.
+fn deploy_stamp() -> Option<String> {
+    let path = format!(
+        "jsonpath={{.metadata.annotations.{}}}",
+        DEPLOY_STAMP.replace('.', "\\.")
+    );
+    ok(&mut kubectl(&[
+        "get",
+        "namespace",
+        "pedagog-system",
+        "-o",
+        &path,
+    ]))
+    .ok()
+    .map(|s| s.trim().to_owned())
+    .filter(|s| !s.is_empty())
+}
+
 /// Apply the kind overlay from the checkout at `dir`. Its Certificates and
-/// Issuers need cert-manager's CRDs and webhook, so those go first.
+/// Issuers need cert-manager's CRDs and webhook, so those go first. Stamps the
+/// cluster with the manifests' [`deploy_key`] once all of them applied.
 fn kind_deploy(dir: &Path) -> Result<()> {
+    let key = deploy_key(dir)?;
+    // A deploy that stops partway leaves no stamp, so the next review redeploys.
+    let unstamp = format!("{DEPLOY_STAMP}-");
+    let _ = ok(&mut kubectl(&[
+        "annotate",
+        "namespace",
+        "pedagog-system",
+        &unstamp,
+    ]));
     for crds in CRDS {
         shown(kubectl(&["apply", "-k", crds]).current_dir(dir))?;
     }
@@ -936,7 +1004,16 @@ fn kind_deploy(dir: &Path) -> Result<()> {
         eprintln!("retrying in 10s");
         std::thread::sleep(std::time::Duration::from_secs(10));
     }
-    registry_access()
+    registry_access()?;
+    let stamp = format!("{DEPLOY_STAMP}={key}");
+    ok(&mut kubectl(&[
+        "annotate",
+        "--overwrite",
+        "namespace",
+        "pedagog-system",
+        &stamp,
+    ]))
+    .map(drop)
 }
 
 /// What jobs' log says of the ingredients the recipes pin.
@@ -1293,6 +1370,25 @@ fn chromedriver_url(index: &str, build: &str, platform: &str) -> Option<String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_deploy_key_covers_the_kind_overlay_and_the_base() {
+        let files: Vec<String> = deploy_files(&root())
+            .unwrap()
+            .iter()
+            .map(|f| f.strip_prefix(root()).unwrap().display().to_string())
+            .collect();
+        for f in [
+            "deploy/base/kustomization.yaml",
+            "deploy/base/jobs/deployment.yaml",
+            "deploy/overlays/kind/kustomization.yaml",
+            "deploy/overlays/kind/patches/jobs-kind.yaml",
+        ] {
+            assert!(files.iter().any(|g| g == f), "{f}");
+        }
+        assert!(!files.iter().any(|f| f.starts_with("deploy/overlays/prod")));
+        assert_eq!(deploy_key(&root()).unwrap(), deploy_key(&root()).unwrap());
+    }
 
     #[test]
     fn builds_run_without_what_cargo_run_adds() {
