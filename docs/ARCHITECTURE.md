@@ -648,7 +648,7 @@ Built images are stored in the cluster's internal registry, tagged by their imag
 Packages (VS Code extensions, later Python libraries) come from **registries** (Open VSX,
 PyPI), each with a small registry interface Pedagog calls through a versioned Rust contract
 ([plan](plans/2026-12-19-packages-and-registries.md),
-[interfaces](plans/2026-12-20-registry-interfaces.md)). Only the contract exists so far:
+[interfaces](plans/2026-12-20-registry-interfaces.md)). The contract is
 `crates/registry` (`pedagog-registry`), small (serde and tokio, unless a feature is on)
 because registry interfaces depend on it. Each interface has its own repo, mounted as a
 submodule at `registries/<id>`: so far `registries/open-vsx`
@@ -699,9 +699,37 @@ its `Cargo.lock`, so nothing changes in the interface's repo.
   `verify` is refused, since it reads files shared with the interface. With the feature
   `http` (reqwest, plain HTTP), `Client::http(url)` calls one through an `HttpRunner`,
   which waits 20 s; a non-2xx status is a crash.
-- **Not yet:** fencing (only the registry's hosts) and the instance running its enabled
-  interfaces and calling them through the api. `verify` over HTTP waits for builds from
-  locks, since a Deployment can't mount the caller's folders.
+- **On the instance,** an admin turns registries on (`hammer registries list | enable
+  <id> [--image REF] [--env K=V]… | upgrade <id> | disable <id>`, through
+  `/api/registries`, admins only):
+  - `GET /api/registries` lists each registry the recipes define (jobs reads them for
+    the api at `/internal/registries`), and any enabled one they no longer define: off,
+    starting, ready or failed (with the reason), and whether an update is available (the
+    recipes name another digest than the one running).
+  - `enable` stores the registry (`registries`: `image`, `env`, `enabled_at`,
+    `enabled_by`, `state`, `reason`) from the recipes' image, or `--image` (a local
+    build); `env` is the interface's own variables (`PEDAGOG_…` are Pedagog's).
+    Enabling one that's on replaces both, and it starts again. `upgrade` runs the
+    recipes' image, keeping `env`; `disable` deletes the row. Enabling warns that the
+    recipe's `network` hosts aren't enforced yet.
+  - jobs' registries controller (a tick, woken by `NOTIFY`, one replica under an
+    advisory lock) keeps a Deployment and a Service (owned by the Deployment) per
+    enabled registry in `pedagog-registries`, and deletes those of registries that are
+    off. The interface runs `<entrypoint> listen` (`PEDAGOG_LISTEN` `0.0.0.0:8080`,
+    `PEDAGOG_CALL_DEADLINE` 15) as the image's non-root user, with a read-only root
+    filesystem, an `emptyDir` at `/tmp`, CPU and memory limits and a readiness probe on
+    `/ready`; images are pulled if not present. After the rollout, a test call
+    (`signals([])` through `HttpRunner`) makes it ready, or failed with the reason; so
+    does a stuck rollout (an image that can't be pulled, a crash loop, 5 minutes).
+    A failed registry waits for an admin to enable it again.
+  - **The fence,** until Cilium: Pod Security `restricted` is enforced; ingress only
+    from the api and jobs (its test call) on 8080; egress only DNS to kube-dns and the
+    public internet, without the private, shared, link-local and unique-local ranges
+    (as for test runs with `mode: allow`). jobs may manage Deployments and Services
+    there, and read pods; nothing else.
+- **Not yet:** calls through the api (`versions`, `lock`, `signals`), hammer going
+  through the instance, and fencing to only the registry's hosts. `verify` over HTTP
+  waits for builds from locks, since a Deployment can't mount the caller's folders.
 
 ### Packages in Assignments and Recipes
 
@@ -1084,7 +1112,7 @@ crates/
   registry/ # the registry contract (`pedagog-registry`): types, `serve`, `Client`; serde only
 ```
 
-The `k8s` crate is the sole holder of `kube`/`k8s-openapi`: its `build` submodule owns Kaniko image builds (used by `jobs` for OS images, and `api` for instructor images later), and `sessions` owns workspace sessions' pods, volumes and routes. Persistent build state lives in `store` (feature-gated sqlx), keeping `core` WASM-shareable.
+The `k8s` crate is the sole holder of `kube`/`k8s-openapi`: its `build` submodule owns Kaniko image builds (used by `jobs` for OS images, and `api` for instructor images later), `sessions` owns workspace sessions' pods, volumes and routes, and `registries` enabled registries' interfaces (Deployments and Services). Persistent build state lives in `store` (feature-gated sqlx), keeping `core` WASM-shareable.
 
 ---
 
