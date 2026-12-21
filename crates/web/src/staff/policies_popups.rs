@@ -1185,6 +1185,7 @@ mod browser {
                 s("which_submission_counts", "latest", "default"),
                 s("warnings", "15m,5m,1m", "default"),
                 s("view_files", "visible", "default"),
+                s("snapshot_limit", "200MB", "default"),
             ],
             workspace: true,
             ..assignment()
@@ -1263,9 +1264,9 @@ mod browser {
                 </Router>
             }
         });
-        until("the lines", || labels(&page).len() == 9).await;
+        until("the lines", || labels(&page).len() == 10).await;
         let shown = labels(&page);
-        assert_eq!(shown.len(), 9, "{shown:?}");
+        assert_eq!(shown.len(), 10, "{shown:?}");
         assert!(shown.contains(&"Time limit".to_owned()));
         assert!(
             all(&page, ".lrow-edit").is_empty(),
@@ -1434,10 +1435,10 @@ mod browser {
                 </Router>
             }
         });
-        until("the lines", || labels(&page).len() == 11).await;
+        until("the lines", || labels(&page).len() == 12).await;
         let shown = labels(&page);
-        assert_eq!(shown.len(), 11, "{shown:?}");
-        assert_eq!(shown[9..], ["File transfer", "Terminal"]);
+        assert_eq!(shown.len(), 12, "{shown:?}");
+        assert_eq!(shown[10..], ["File transfer", "Terminal"]);
         let transfer = line(&page, "File transfer");
         assert!(
             transfer

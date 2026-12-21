@@ -5,8 +5,9 @@
 use std::collections::BTreeMap;
 
 use leptos::prelude::*;
-use pedagog_core::recipe::limits::Length;
+use pedagog_core::recipe::limits::{Length, Size};
 use pedagog_core::recipe::policy::{KEYS, spoken};
+use pedagog_core::snapshot::spoken_size;
 
 use crate::components::icons::Icon;
 
@@ -22,6 +23,7 @@ pub fn label(key: &str) -> &'static str {
         "which_submission_counts" => "Which submission counts",
         "warnings" => "Warnings before the end",
         "view_files" => "Students see their earlier files",
+        "snapshot_limit" => "Largest workspace copy",
         _ => "",
     }
 }
@@ -54,6 +56,12 @@ fn length(v: &str) -> String {
         .map_or_else(|_| v.to_owned(), |l| spoken(l.duration()))
 }
 
+/// A size as people read it: "200 MB".
+fn size(v: &str) -> String {
+    v.parse::<Size>()
+        .map_or_else(|_| v.to_owned(), |s| spoken_size(s.get()))
+}
+
 /// A limit's value as people read it.
 pub fn said(key: &str, value: &str) -> String {
     match (key, value) {
@@ -63,6 +71,7 @@ pub fn said(key: &str, value: &str) -> String {
             format!("{}× the assignment’s", v.trim_end_matches('x'))
         }
         ("time_limit", v) => length(v),
+        ("snapshot_limit", v) => size(v),
         ("warnings", "none") => "None".to_owned(),
         ("warnings", v) => {
             let each: Vec<String> = v.split(',').map(length).collect();
@@ -104,6 +113,7 @@ pub fn mode(key: &str, pick: Option<&str>) -> &'static str {
         "time_limit" => "length",
         "warnings" if v == "none" => "none",
         "warnings" => "set",
+        "snapshot_limit" => "size",
         k => words(k)
             .iter()
             .find(|(w, _)| *w == v)
@@ -129,6 +139,7 @@ pub fn pick_for(key: &str, chosen: &str, below: &str) -> Option<String> {
         ("time_limit", "times") => "1.5x".to_owned(),
         ("warnings", "set") if below != "none" => below.to_owned(),
         ("warnings", "set") => "15m,5m,1m".to_owned(),
+        ("snapshot_limit", "size") => below.to_owned(),
         (_, w) => w.to_owned(),
     })
 }
@@ -144,6 +155,7 @@ pub fn icon(key: &str) -> &'static str {
         "submissions_per_attempt" => "upload",
         "warnings" => "bell",
         "view_files" => "eye",
+        "snapshot_limit" => "gauge",
         _ => "",
     }
 }
@@ -164,6 +176,7 @@ fn choices(key: &str, times: bool) -> Vec<(&'static str, String)> {
             c
         }
         "warnings" => vec![("set", "At".into()), ("none", "None".into())],
+        "snapshot_limit" => vec![("size", "A size".into())],
         k => words(k).iter().map(|&(w, s)| (w, s.to_owned())).collect(),
     }
 }
@@ -202,6 +215,7 @@ pub fn LimitRow(
                 "× the assignment’s, e.g. 1.5",
             ),
             "set" => ("text", v, "before the end, e.g. 15m,5m,1m"),
+            "size" => ("text", v, "e.g. 200MB or 1GB"),
             _ => return None,
         };
         let multiple = now() == "times";
@@ -269,6 +283,8 @@ mod tests {
         );
         assert_eq!(said("view_files", "after_end"), "After the assignment ends");
         assert_eq!(said("pausable", "false"), "Not allowed");
+        assert_eq!(said("snapshot_limit", "200MB"), "200 MB");
+        assert_eq!(said("snapshot_limit", "1500MB"), "1.5 GB");
     }
 
     #[test]
@@ -300,6 +316,7 @@ mod tests {
         assert_eq!(mode("time_limit", Some("none")), "none");
         assert_eq!(mode("warnings", Some("5m")), "set");
         assert_eq!(mode("which_attempt_counts", Some("highest")), "highest");
+        assert_eq!(mode("snapshot_limit", Some("1GB")), "size");
     }
 
     #[test]
@@ -329,6 +346,10 @@ mod tests {
         assert_eq!(
             pick_for("warnings", "set", "none").as_deref(),
             Some("15m,5m,1m")
+        );
+        assert_eq!(
+            pick_for("snapshot_limit", "size", "200MB").as_deref(),
+            Some("200MB")
         );
         assert_eq!(
             pick_for("which_attempt_counts", "highest", "latest").as_deref(),
