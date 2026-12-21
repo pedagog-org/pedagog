@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE registries SET state = $5, reason = $6\n          WHERE id = $1 AND image = $2 AND env = $3::text::jsonb AND state = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1c19245aea4a064bdd6ebafb1bc2f5834b503ff0718a63399aa0e8d2f2c9abdf"
+}
