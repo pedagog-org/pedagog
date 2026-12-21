@@ -58,7 +58,7 @@ pub const TOKEN_DIR: &str = "/var/run/pedagog";
 /// The token's file in [`TOKEN_DIR`], and its key in the Secret.
 pub const TOKEN_KEY: &str = "token";
 /// The daemon's CPU and memory (requests, limits), on top of the session's.
-const DAEMON_SIZE: [(&str, &str); 2] = [("10m", "100m"), ("32Mi", "64Mi")];
+const DAEMON_SIZE: [(&str, &str); 2] = [("10m", "250m"), ("48Mi", "128Mi")];
 pub const WORKSPACE_DIR: &str = "/home/student/workspace";
 /// `~/history`: the starter files and earlier copies, read-only to the
 /// student (an emptyDir the daemon fills).
@@ -262,7 +262,7 @@ pub(crate) fn session_pod(s: &SessionPod) -> Pod {
         args: Some(vec![format!(
             "if [ -d {STARTER_DIR} ]; then \
              mkdir -p {HISTORY_DIR}/starter && cp -R {STARTER_DIR}/. {HISTORY_DIR}/starter/; \
-             if [ -z \"$(ls -A {WORKSPACE_DIR})\" ]; then cp -R {STARTER_DIR}/. {WORKSPACE_DIR}/; fi; fi"
+             if [ -z \"$(ls -A {WORKSPACE_DIR} | grep -vx lost+found)\" ]; then cp -R {STARTER_DIR}/. {WORKSPACE_DIR}/; fi; fi"
         )]),
         volume_mounts: Some(vec![mount.clone(), history(false)]),
         resources: Some(resources.clone()),

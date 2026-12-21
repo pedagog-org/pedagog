@@ -3,13 +3,13 @@
 //! again; restores read manifests and contents back. Blocking: the copies'
 //! work runs on its own thread, and files stream from and to disk.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pedagog_core::api::{
     FileEntry, Manifest, OverLimit, RestoreManifest, SnapshotInfo, SnapshotKind, SnapshotReply,
-    SnapshotUpload,
 };
 
 /// Rounds of manifest, contents, manifest before a copy gives up (a file
@@ -124,17 +124,26 @@ impl Api {
         manifest: &Manifest,
     ) -> Result<SnapshotInfo, CopyError> {
         let failed = |f: Failed| CopyError::Failed(f.why);
-        let body = SnapshotUpload {
-            kind,
-            manifest: manifest.clone(),
-        };
+        // `SnapshotUpload`, borrowing the manifest.
+        #[derive(serde::Serialize)]
+        struct Upload<'a> {
+            kind: SnapshotKind,
+            manifest: &'a Manifest,
+        }
+        let body = serde_json::to_vec(&Upload { kind, manifest })
+            .map_err(|e| CopyError::Failed(e.to_string()))?;
+        let by_hash: HashMap<&str, &FileEntry> = manifest
+            .files
+            .iter()
+            .map(|f| (f.sha256.as_str(), f))
+            .collect();
         for _ in 0..ROUNDS {
             let response = self
                 .http
                 .post(format!("{}/api/session/snapshots", self.base))
                 .bearer_auth(self.token().map_err(failed)?)
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(serde_json::to_vec(&body).map_err(|e| CopyError::Failed(e.to_string()))?)
+                .body(body.clone())
                 .send()
                 .map_err(|e| CopyError::Failed(e.to_string()))?;
             let status = response.status().as_u16();
@@ -153,7 +162,7 @@ impl Api {
                 return Ok(info);
             }
             for sha in &reply.missing {
-                let Some(file) = manifest.files.iter().find(|f| &f.sha256 == sha) else {
+                let Some(file) = by_hash.get(sha.as_str()) else {
                     continue;
                 };
                 self.put(root, file).map_err(failed)?;
