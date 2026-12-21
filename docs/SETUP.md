@@ -324,8 +324,8 @@ podman push <registry-ip>:5000/pedagog/jobs-init:dev
 Then edit for your target overlay:
 
 - `deploy/overlays/{dev,prod}/kustomization.yaml` → `images:` `newName` = `<registry-ip>:5000/pedagog/jobs`
-- **dev:** `deploy/overlays/dev/patches/jobs-dev.yaml` → set both host paths to your recipes checkout on the node, and `PEDAGOG_JOBS_IMAGE` / `PEDAGOG_JOBS_INIT_IMAGE` to the pushed refs
-- **prod:** `deploy/overlays/prod/patches/jobs-prod.yaml` → `PEDAGOG_JOBS_IMAGE` / `PEDAGOG_JOBS_INIT_IMAGE` = the same pushed refs
+- **dev:** `deploy/overlays/dev/patches/jobs-dev.yaml` → set both host paths to your recipes checkout on the node, and `PEDAGOG_JOBS_INIT_IMAGE` to the pushed ref
+- **prod:** `deploy/overlays/prod/patches/jobs-prod.yaml` → the registry in `PEDAGOG_JOBS_INIT_IMAGE` (its tag follows the jobs image's). Prod images are tagged by release, not `dev`: build, push and set the tag as in [Upgrades and Rollback](#upgrades-and-rollback) (Upgrading, steps 1 and 2)
 
 ---
 
@@ -649,11 +649,12 @@ this: Kubernetes restarts the pod on the same version.
 
 ### Upgrading
 
-1. **Images, with a tag per release.** Keep the previous release's: a rollback starts
-   them again. A reused tag (`prod`) doesn't work: a node that has it keeps its copy.
+1. **Images, tagged by release** (the release's commit), from a checkout of it. Keep
+   the previous release's in the registry: a rollback deploys them again. Never reuse a
+   tag: a node that has it keeps its copy.
 
    ```sh
-   TAG=$(git rev-parse --short HEAD)
+   TAG=$(git rev-parse --short=12 HEAD)
    R=<registry-ip>:5000/pedagog
    podman build -f crates/api/Containerfile -t $R/api:$TAG .
    podman build -f crates/jobs/Containerfile -t $R/jobs:$TAG .
@@ -661,13 +662,19 @@ this: Kubernetes restarts the pod on the same version.
    for i in api jobs jobs-init; do podman push $R/$i:$TAG; done
    ```
 
-2. **Point the overlay at them:** `newTag: <TAG>` for both images in
-   `deploy/overlays/prod/kustomization.yaml`, and `PEDAGOG_JOBS_INIT_IMAGE` in
-   `patches/jobs-prod.yaml`.
-3. **Note the database's migration** (a rollback goes back to it) **and take a dump**
-   (a rollback's downs drop what the new release added, data included):
+2. **Point the overlay at them:** both images' `newTag` (jobs-init's follows jobs'):
 
    ```sh
+   sed -i.bak "s/newTag: .*/newTag: $TAG/" deploy/overlays/prod/kustomization.yaml
+   rm deploy/overlays/prod/kustomization.yaml.bak
+   ```
+
+3. **Note the release running now and the database's migration** (a rollback goes back
+   to both) **and take a dump** (a rollback's downs drop what the new release added,
+   data included):
+
+   ```sh
+   kubectl -n pedagog-system get deploy pedagog-api -o jsonpath='{.spec.template.spec.containers[0].image}'
    kubectl -n pedagog-data exec deploy/postgres -- \
      psql -U pedagog -d pedagog -tAc 'SELECT max(version) FROM _sqlx_migrations'
    kubectl -n pedagog-data exec deploy/postgres -- \
@@ -716,10 +723,11 @@ built first, while the old ones still serve.
    kubectl -n pedagog-system delete pod pedagog-migrate-down
    ```
 
-   If the wait times out, the logs say why. What was written into the reverted
+   It refuses while api or jobs is still connected to the database (`--force`, before
+   `<version>`, overrides). If the wait times out, the logs say why. What was written into the reverted
    migrations' tables and columns since the upgrade is gone; the dump has it.
-3. **Start both on the older images:** the overlay's tags back to the older release, then
-   Upgrading, step 5.
+3. **Deploy the previous release's tag** (noted in step 3 of Upgrading): Upgrading,
+   step 2 with `TAG=<previous>`, then step 5.
 
 ---
 
