@@ -27,6 +27,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/internal/recipes/rebuild", post(rebuild))
         .route("/internal/registry/cleanup", post(registry_cleanup))
+        .route("/internal/registries", get(recipe_registries))
         .route(
             "/internal/courses/{course}/assignments",
             post(intake::upload).layer(DefaultBodyLimit::max(max_upload)),
@@ -66,6 +67,21 @@ struct RebuildQuery {
 
 /// Runs a dispatch pass and returns immediately with what was kicked off —
 /// not the build outcome (callers read `build_runs` / the live Job).
+/// The package registries the recipes define, for the api's list.
+async fn recipe_registries(State(state): State<AppState>) -> impl IntoResponse {
+    match crate::registry_interfaces::recipe_registries(&state.config.recipes_dir) {
+        Ok(found) => Json(found).into_response(),
+        Err(e) => {
+            tracing::error!(error = %e, "reading the recipes' registries failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "the recipes can't be read" })),
+            )
+                .into_response()
+        }
+    }
+}
+
 /// Run the registry cleanup now (operators; it also runs nightly), in the
 /// background: its result is logged.
 async fn registry_cleanup(State(state): State<AppState>) -> impl IntoResponse {

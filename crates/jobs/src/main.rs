@@ -18,6 +18,7 @@ mod http;
 mod ingredients;
 mod intake;
 mod registry;
+mod registry_interfaces;
 mod runs;
 mod sessions;
 mod settings;
@@ -103,6 +104,8 @@ async fn serve() -> anyhow::Result<()> {
         .sessions
         .as_ref()
         .map(|s| pedagog_k8s::sessions::Sessions::new(kube.in_namespace(&s.namespace)));
+    let registries =
+        pedagog_k8s::registries::Registries::new(kube.in_namespace(&config.registries_namespace));
     let builder = Arc::new(Builder::new(kube, runs, config.build_env()?));
     let objects = Objects::connect(&config.objects)?;
 
@@ -113,6 +116,7 @@ async fn serve() -> anyhow::Result<()> {
         config: Arc::new(config),
         maintenance,
         sessions,
+        registries,
     };
 
     // prod builds the pinned recipes at startup; dev waits for the endpoint
@@ -148,6 +152,7 @@ async fn serve() -> anyhow::Result<()> {
     background.spawn(registry::run(state.clone()));
     background.spawn(ingredients::run(state.clone()));
     background.spawn(sessions::run(state.clone()));
+    background.spawn(registry_interfaces::run(state.clone()));
 
     let addr = state.config.listen_addr.clone();
     let listener = TcpListener::bind(&addr).await?;

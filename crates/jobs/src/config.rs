@@ -56,6 +56,7 @@ pub const BUILD_DISK_LIMIT: &str = "PEDAGOG_BUILD_EPHEMERAL_LIMIT";
 pub const TEST_DISK_REQUEST: &str = "PEDAGOG_TEST_EPHEMERAL_REQUEST";
 pub const TEST_DISK_LIMIT: &str = "PEDAGOG_TEST_EPHEMERAL_LIMIT";
 pub const SESSION_NAMESPACE: &str = "PEDAGOG_SESSION_NAMESPACE";
+pub const REGISTRIES_NAMESPACE: &str = "PEDAGOG_REGISTRIES_NAMESPACE";
 pub const SESSION_DOMAIN: &str = "PEDAGOG_SESSION_DOMAIN";
 pub const SESSION_API: &str = "PEDAGOG_SESSION_API";
 pub const SESSION_VOLUME: &str = "PEDAGOG_SESSION_VOLUME";
@@ -64,6 +65,7 @@ pub const SESSION_DAEMON_IMAGE: &str = "PEDAGOG_SESSION_DAEMON_IMAGE";
 const DEFAULT_RECIPES_DIR: &str = "/opt/pedagog/recipes";
 const DEFAULT_NAMESPACE: &str = "pedagog-builds";
 const DEFAULT_RUN_NAMESPACE: &str = "pedagog-grading";
+const DEFAULT_REGISTRIES_NAMESPACE: &str = "pedagog-registries";
 const DEFAULT_REGISTRY: &str = "registry-service.pedagog-data.svc:5000";
 const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
 // Fallbacks until assignments can set their own.
@@ -128,6 +130,8 @@ pub struct Config {
     pub disk: crate::disk::Thresholds,
     /// Workspace sessions, when `PEDAGOG_SESSIONS` turns them on.
     pub sessions: Option<SessionsConfig>,
+    /// Where enabled registries' interfaces run.
+    pub registries_namespace: String,
 }
 
 /// Where the sessions controller makes sessions, and what they're given.
@@ -251,6 +255,7 @@ impl Config {
                 max_files: num_or(MAX_SUBMISSION_FILES, DEFAULT_SUBMISSION_LIMITS.max_files)?,
             },
             sessions: SessionsConfig::from_vars(|k| std::env::var(k).ok())?,
+            registries_namespace: var_or(REGISTRIES_NAMESPACE, DEFAULT_REGISTRIES_NAMESPACE),
             blocked_cidrs: var_or(BLOCKED_CIDRS, "")
                 .split(',')
                 .map(|c| c.trim().to_owned())

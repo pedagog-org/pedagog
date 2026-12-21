@@ -19,4 +19,6 @@ pub struct AppState {
     pub maintenance: Arc<Maintenance>,
     /// The sessions namespace, when sessions are on.
     pub sessions: Option<pedagog_k8s::sessions::Sessions>,
+    /// The registries namespace.
+    pub registries: pedagog_k8s::registries::Registries,
 }
