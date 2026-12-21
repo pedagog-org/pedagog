@@ -15,7 +15,7 @@ use std::time::Duration;
 use pedagog_k8s::sessions::{FinalCopy, Sessions, pod_name};
 use pedagog_store::db::sessions as sessions_db;
 use pedagog_store::db::snapshots::{self as db, FinalDue};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
 use crate::config::SessionsConfig;
 use crate::sessions::{api_address, hash_token, new_token};
@@ -27,14 +27,17 @@ pub const FINAL_WAIT_SECS: i64 = 60;
 const WITHIN_SECS: i64 = 7 * 86_400;
 const TICK: Duration = Duration::from_secs(15);
 
+/// How long a session stopped for idle keeps its pod for its daemon's last
+/// checkpoint (its volume stays either way).
+pub const CHECKPOINT_WAIT_SECS: i64 = 60;
+
 /// The pods the controller keeps for now: their attempt ended, and their
-/// daemon may still send its final copy.
-pub async fn holding<'e>(db: impl sqlx::PgExecutor<'e>) -> sqlx::Result<HashSet<String>> {
-    Ok(db::awaiting_final(db, FINAL_WAIT_SECS)
-        .await?
-        .into_iter()
-        .map(pod_name)
-        .collect())
+/// daemon may still send its final copy; or they stopped for idle, and it
+/// may still send a last checkpoint.
+pub async fn holding(db: &mut PgConnection) -> sqlx::Result<HashSet<String>> {
+    let mut held = db::awaiting_final(&mut *db, FINAL_WAIT_SECS).await?;
+    held.extend(db::awaiting_checkpoint(&mut *db, CHECKPOINT_WAIT_SECS).await?);
+    Ok(held.into_iter().map(pod_name).collect())
 }
 
 /// The loop; idle while sessions are off.

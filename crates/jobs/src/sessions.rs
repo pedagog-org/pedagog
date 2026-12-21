@@ -119,7 +119,7 @@ async fn tick(
     };
     let pods = sessions.pods().await?;
     let open = db::open(&mut *tx).await?;
-    let holding = crate::finals::holding(&mut *tx).await?;
+    let holding = crate::finals::holding(&mut tx).await?;
     for step in reconcile(&open, &pods, now_ms())
         .into_iter()
         .filter(|s| !matches!(s, Step::Delete(pod) if holding.contains(pod)))
@@ -742,6 +742,41 @@ mod tests {
         tick(&real, &cluster, &config).await?;
         assert!(cluster.names().is_empty(), "its pod is deleted");
         drop(busy);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn an_idle_stop_holds_the_pod_for_a_last_checkpoint(pool: PgPool) -> anyhow::Result<()> {
+        let (attempt, session) = queued(&pool).await?;
+        let config = SessionsConfig {
+            namespace: "pedagog-sessions".into(),
+            domain: "ws.localhost".into(),
+            api: "127.0.0.1:8080".into(),
+            volume_size: "1Gi".into(),
+            daemon_image: "reg/pedagog/daemon:dev".into(),
+        };
+        let cluster = Fake::default();
+        tick(&pool, &cluster, &config).await?;
+        cluster.ready();
+        tick(&pool, &cluster, &config).await?;
+        db::stop(&pool, session, StopReason::Idle).await?;
+        tick(&pool, &cluster, &config).await?;
+        assert_eq!(
+            cluster.names(),
+            [pod_name(session)],
+            "held for its last checkpoint"
+        );
+        let copy = pedagog_store::db::snapshots::NewSnapshot {
+            attempt,
+            kind: "checkpoint",
+            manifest: "m/last",
+            files: 1,
+            bytes: 1,
+            submission: None,
+        };
+        pedagog_store::db::snapshots::record(&pool, &copy).await?;
+        tick(&pool, &cluster, &config).await?;
+        assert!(cluster.names().is_empty(), "it came: the pod is deleted");
         Ok(())
     }
 
