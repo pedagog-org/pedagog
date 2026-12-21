@@ -188,14 +188,14 @@ pub async fn by_any_token(
 /// Sessions stopped because their attempt ended, less than `wait_secs` ago,
 /// whose final copy hasn't come: the controller keeps their pods for the
 /// daemon to send it.
-pub async fn awaiting_final(pool: &PgPool, wait_secs: i64) -> sqlx::Result<Vec<i64>> {
+pub async fn awaiting_final<'e>(db: impl sqlx::PgExecutor<'e>, wait_secs: i64) -> sqlx::Result<Vec<i64>> {
     sqlx::query_scalar!(
         "SELECT s.id FROM workspace_sessions s JOIN attempts a ON a.id = s.attempt_id
           WHERE s.stop_reason = 'ended' AND a.final_manifest IS NULL
             AND s.stopped_at > now() - $1 * interval '1 second'",
         wait_secs as f64
     )
-    .fetch_all(pool)
+    .fetch_all(db)
     .await
 }
 

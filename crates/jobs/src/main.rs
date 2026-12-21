@@ -13,6 +13,7 @@ mod disk;
 mod dispatch;
 mod egress;
 mod fetch;
+mod finals;
 mod grading;
 mod http;
 mod ingredients;
@@ -163,6 +164,7 @@ async fn serve() -> anyhow::Result<()> {
     background.spawn(ingredients::run(state.clone()));
     background.spawn(sessions::run(state.clone()));
     background.spawn(registry_interfaces::run(state.clone()));
+    background.spawn(finals::run(state.clone()));
 
     let addr = state.config.listen_addr.clone();
     let listener = TcpListener::bind(&addr).await?;
