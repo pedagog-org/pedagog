@@ -729,9 +729,30 @@ its `Cargo.lock`, so nothing changes in the interface's repo.
     at startup, as test runs' `mode: allow`, so one setting fences both). jobs may
     manage Deployments and Services there, read pods and apply that policy; nothing
     else.
-- **Not yet:** calls through the api (`versions`, `lock`, `signals`), hammer going
-  through the instance, and fencing to only the registry's hosts. `verify` over HTTP
-  waits for builds from locks, since a Deployment can't mount the caller's folders.
+- **Calls through the instance:** `POST /api/registries/<id>/versions` (`{id}`), `…/lock`
+  (`{wanted, context}`) and `…/signals` (`{ids}`) answer `{versions}`, `{locked}` and
+  `{signals}`, for admins and instructors of any course (graders and students get 403).
+  The api calls the registry's Service (`PEDAGOG_REGISTRY_URL`, default
+  `http://registry-{id}.pedagog-registries.svc:8080`) through `HttpRunner`, so the
+  interface's own deadline (15 s, then `Unavailable`) answers before `HttpRunner`'s
+  20 s. A registry's errors keep their meaning (not found 404, incompatible 422,
+  invalid 400, unavailable 503); an interface that can't be reached, crashes or speaks
+  another contract is a 502. A registry that's off (409), starting or failed (503) says
+  what to do by role: an admin gets the command (`hammer registries enable <id>`, or
+  `list` while starting), an instructor is told to ask an admin.
+- **hammer** asks the same way: `hammer registries versions <id> <package>`, `lock <id>
+  <ID@VERSION>… --target T… [--requires K=V]…` and `signals <id> [<package>…]` call
+  those routes when logged in to an instance, so authors pull no interface images and
+  get the answers the instance's builds use. `--local` (or `--image REF`, an interface
+  being built), or no instance logged in, runs the interface's image here with
+  `Client::container` instead, from the recipes' image (`HAMMER_RECIPES`, `--recipes`).
+  Errors say which was used: `open-vsx on the instance at <host>: …` or `open-vsx run
+  locally (podman, <image>[, since no instance is logged in]): …`.
+- **`verify` stays local:** a Deployment can't mount the caller's folders, so `verify`
+  over HTTP waits for builds from locks. A local build will verify with
+  `Client::container`, so it needs podman or docker (`PEDAGOG_ENGINE`) and pulls each
+  interface's image once.
+- **Not yet:** fencing to only the registry's hosts.
 
 ### Packages in Assignments and Recipes
 
