@@ -5,7 +5,8 @@
 //! an advisory lock (one replica at a time), it:
 //! - ends attempts whose end has come (the clock is the server's alone);
 //! - stops sessions with no tab for [`IDLE_MS`] (the daemon's heartbeat);
-//!   a session that never had one isn't stopped as idle;
+//!   the idle clock starts when the session's workspace is ready, so one whose
+//!   tab never connects stops as if its last heartbeat were then;
 //! - marks sessions ready when their pod is (the clock's start on an
 //!   attempt's first), and stops those whose pod went away, ended, or didn't
 //!   get ready within [`START_MS`];
@@ -187,6 +188,7 @@ fn reconcile(open: &[Context], pods: &[PodState], now: i64) -> Vec<Step> {
                 .then_some(Step::Stop(s.id, StopReason::Failed)),
             Some(_) => s
                 .heartbeat_ms
+                .or(s.ready_ms)
                 .is_some_and(|beat| now - beat > IDLE_MS)
                 .then_some(Step::Stop(s.id, StopReason::Idle)),
         };
@@ -456,12 +458,16 @@ mod tests {
         silent.ready_ms = Some(0);
         let stuck = live(3, Some("ws-3"));
         let crashed = live(4, Some("ws-4"));
-        let open = [beat, silent, stuck, crashed].map(|s| context(Some(s)));
+        // Never a tab either, but ready a minute later than the others.
+        let mut later = live(5, Some("ws-5"));
+        later.ready_ms = Some(60_000);
+        let open = [beat, silent, stuck, crashed, later].map(|s| context(Some(s)));
         let pods = [
             pod(1, true, false),
             pod(2, true, false),
             pod(3, false, false),
             pod(4, false, true),
+            pod(5, true, false),
         ];
         assert_eq!(
             reconcile(&open, &pods, IDLE_MS),
@@ -472,10 +478,19 @@ mod tests {
             reconcile(&open, &pods, IDLE_MS + 1),
             [
                 Step::Stop(1, StopReason::Idle),
+                Step::Stop(2, StopReason::Idle),
                 Step::Stop(3, StopReason::Failed),
                 Step::Stop(4, StopReason::Lost),
             ],
-            "a session that never heard a heartbeat isn't idle"
+            "a session that never heard a heartbeat is idle from its start"
+        );
+        assert_eq!(
+            reconcile(&open, &pods, 60_000 + IDLE_MS + 1)
+                .iter()
+                .filter(|s| **s == Step::Stop(5, StopReason::Idle))
+                .count(),
+            1,
+            "the limit counts from its own start (not yet at IDLE_MS + 1, above)"
         );
     }
 

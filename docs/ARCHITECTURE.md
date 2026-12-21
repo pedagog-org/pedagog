@@ -754,7 +754,7 @@ Behind `PEDAGOG_SESSIONS` (off by default; on in the kind overlay). What's built
 - **The clock** is the server's alone (`core::clock`): an attempt ends at the earlier of (first ready + the time limit) and the close, plus time added; an end staff set wins. It keeps running while the workspace is stopped, lost or idle; only Stop for later stops it.
 - **The sessions controller** (jobs, `sessions.rs`): every 2 s, or when a start is queued or a session stops, under an advisory lock (one replica):
   - ends attempts whose end has come (`time` or `close`); their session stops;
-  - stops sessions with no tab for 10 minutes (the daemon's heartbeat; a session that never had one isn't stopped as idle) and those whose pod went away or wasn't ready within 10 minutes; the attempt can be started again;
+  - stops sessions with no tab for 10 minutes (the daemon's heartbeat; the idle clock starts when the session is ready, so one whose tab never connects stops 10 minutes after its start) and those whose pod went away or wasn't ready within 10 minutes; the attempt can be started again;
   - marks a session ready when its pod is, which starts the attempt's clock on its first;
   - deletes every session pod that isn't its live session's (its Service and IngressRoute are owned by the pod and go with it; the attempt's volume stays);
   - admits queued starts while `session-quota` has room, counting each session's daemon (and waits when the API says the quota is exceeded); each admitted session gets a fresh token (32 random bytes), whose blake3 hash the store keeps, set in the transaction that admits it.
