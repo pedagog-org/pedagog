@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use pedagog_e2e::{Result, ok};
 
-use crate::shown;
+use crate::{shown, without_cargo_run_env};
 
 /// Past this, cloning gives up and the worktree builds cold: the hook that
 /// waits on it must stay well inside its timeout.
@@ -371,14 +371,8 @@ fn refresh_seed(main: &Path) -> Result<()> {
     }
     let built = SEED_BUILDS.iter().try_for_each(|args| {
         println!("seed: cargo {}", args.join(" "));
-        let mut cargo = Command::new("cargo");
-        for (name, _) in std::env::vars_os() {
-            if name.to_str().is_some_and(set_by_cargo_run) {
-                cargo.env_remove(name);
-            }
-        }
         shown(
-            cargo
+            without_cargo_run_env(&mut Command::new("cargo"))
                 .args(*args)
                 .env("CARGO_TARGET_DIR", seed.next())
                 .env("SQLX_OFFLINE", "true")
@@ -406,24 +400,6 @@ fn refresh_seed(main: &Path) -> Result<()> {
         started.elapsed().as_secs_f64()
     );
     Ok(())
-}
-
-/// What `cargo xtask` (`cargo run`) adds to xtask's environment. Build scripts
-/// watch some of it (ring: CARGO_MANIFEST_DIR), so a seed built with it would
-/// rebuild ring and everything above it in every worktree.
-fn set_by_cargo_run(name: &str) -> bool {
-    name.starts_with("CARGO_PKG_")
-        || matches!(
-            name,
-            "CARGO"
-                | "CARGO_MANIFEST_DIR"
-                | "CARGO_MANIFEST_PATH"
-                | "CARGO_CRATE_NAME"
-                | "CARGO_BIN_NAME"
-                | "CARGO_PRIMARY_PACKAGE"
-                | "DYLD_FALLBACK_LIBRARY_PATH"
-                | "RUSTUP_TOOLCHAIN"
-        )
 }
 
 /// The seed's source: a detached worktree at origin/main.
@@ -593,28 +569,6 @@ mod tests {
         };
         assert_eq!(plan(false, None, Some("a t")), none);
         assert_eq!(plan(false, None, None), none);
-    }
-
-    #[test]
-    fn the_seed_builds_without_what_cargo_run_adds() {
-        for name in [
-            "CARGO_MANIFEST_DIR",
-            "CARGO_PKG_NAME",
-            "CARGO",
-            "DYLD_FALLBACK_LIBRARY_PATH",
-            "RUSTUP_TOOLCHAIN",
-        ] {
-            assert!(set_by_cargo_run(name), "{name}");
-        }
-        for name in [
-            "CARGO_HOME",
-            "CARGO_TARGET_DIR",
-            "RUSTUP_HOME",
-            "PATH",
-            "CC",
-        ] {
-            assert!(!set_by_cargo_run(name), "{name}");
-        }
     }
 
     #[test]

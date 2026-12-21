@@ -10,7 +10,7 @@ use pedagog_e2e::{API_PORT, Forward, MAILPIT_PORT, Persona, Result, answers, kub
 
 use crate::{
     Task, build_hammer, build_image, engine, keep_build_cache, kind, kind_deploy, load_image,
-    restart, run, shown, wait_os_builds,
+    restart, run, shown, wait_os_builds, without_cargo_run_env,
 };
 
 const COURSE: &str = "review";
@@ -695,7 +695,7 @@ fn database(dir: &Path, new_migration: bool) -> Result<bool> {
 /// The pull request's hammer, built beside other reviews' (its path).
 fn pr_hammer(dir: &Path) -> Result<String> {
     shown(
-        Command::new("cargo")
+        without_cargo_run_env(&mut Command::new("cargo"))
             .args(["build", "-q", "-p", "hammer"])
             .env("CARGO_TARGET_DIR", review_target())
             .current_dir(dir),
