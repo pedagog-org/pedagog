@@ -228,6 +228,7 @@ fn api(state: AppState) -> Router {
             post(sessions::restart),
         )
         .route("/session/heartbeat", post(sessions::heartbeat))
+        .route("/session/stream", get(sessions::stream))
         .fallback(|| async { refused(StatusCode::NOT_FOUND, "no such api endpoint") })
         .layer(axum::middleware::from_fn(crate::auth::require_web_header))
         .with_state(state)

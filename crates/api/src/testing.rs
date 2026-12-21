@@ -214,6 +214,13 @@ async fn serve_internal(
     let url = format!("http://{}/api", listener.local_addr().unwrap());
     let inside = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let internal = format!("http://{}", inside.local_addr().unwrap());
+    // Sessions' tests follow live updates (the daemon's stream).
+    if state.config.sessions.is_some() {
+        tokio::spawn(crate::events::listen(
+            state.pool.clone(),
+            state.events.clone(),
+        ));
+    }
     let internal_router = crate::http::internal_router(state.clone());
     tokio::spawn(async move { axum::serve(inside, internal_router).await });
     tokio::spawn(async move { axum::serve(listener, crate::http::router(state).unwrap()).await });

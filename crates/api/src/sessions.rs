@@ -1,7 +1,8 @@
 //! Workspace sessions: students start, follow, open and end them; staff
 //! change their time, stop them for later, continue, end and restart them
-//! (each in the student's History); the daemon reports heartbeats with its
-//! session's token; and Traefik asks ForwardAuth about every request to a
+//! (each in the student's History); the daemon follows its session (a stream
+//! of server-sent events) and reports heartbeats with its session's token,
+//! with its student's permissions; and Traefik asks ForwardAuth about every request to a
 //! session's host. All of it is off (404, or 401 for ForwardAuth) unless
 //! `PEDAGOG_SESSIONS` turns sessions on.
 //!
@@ -11,30 +12,38 @@
 //! newest; older tabs' cookies stop getting in. The app's sign-in cookie
 //! never reaches a session host.
 
+use std::collections::VecDeque;
+use std::convert::Infallible;
+use std::time::Duration;
+
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::header::{COOKIE, LOCATION, SET_COOKIE};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
+use futures::Stream;
 use pedagog_core::api::{
     ContinueSession, Heartbeat, MySession, SessionLink, SessionView, StaffMessage, StartSession,
-    StartingView, TimeChange, TimeChanged,
+    StartingView, StreamClock, StreamNotice, StreamState, TimeChange, TimeChanged, stream,
 };
 use pedagog_core::clock::{SHORTEST_NOTICE, from_millis, millis};
 use pedagog_core::recipe::policy::Acceptance;
 use pedagog_store::PlatformKind;
-use pedagog_store::db::assignments as builds_db;
 use pedagog_store::db::sessions::{
     self as db, AttemptState, Change, Context, EndedHow, Grant, Start, Started,
 };
+use pedagog_store::db::{accounts, assignments as builds_db};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use tokio::sync::broadcast;
 
 use crate::assignments::find;
 use crate::auth::{CurrentUser, hash_token, new_token};
 use crate::config::SessionHosts;
 use crate::courses::{Need, require};
 use crate::error::{ApiError, internal, refused, unauthorized};
+use crate::events;
 use crate::state::AppState;
 
 /// A session host's cookie.
@@ -659,6 +668,36 @@ fn daemon_token(headers: &HeaderMap) -> Result<String, ApiError> {
         .ok_or_else(|| unauthorized("a session's token is needed"))
 }
 
+/// Whether `c`'s student still belongs to its course: the daemon has the
+/// student's permissions, no more.
+async fn still_member(state: &AppState, c: &Context) -> Result<bool, ApiError> {
+    accounts::role_in(&state.pool, &c.course_id, c.attempt.user_id)
+        .await
+        .map(|role| role.is_some())
+        .map_err(|e| internal("reading the student's role", e))
+}
+
+/// The live session whose daemon holds the request's token (its hash, and
+/// the session): 401 for a wrong token or a stopped session, 403 once its
+/// student has left the course.
+async fn daemon_session(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(String, Context), ApiError> {
+    let hash = hash_token(&daemon_token(headers)?);
+    let c = db::by_token(&state.pool, &hash)
+        .await
+        .map_err(|e| internal("reading the session", e))?
+        .ok_or_else(|| unauthorized("this session has stopped, or the token isn't one"))?;
+    if !still_member(state, &c).await? {
+        return Err(refused(
+            StatusCode::FORBIDDEN,
+            "this session's student is no longer in its course",
+        ));
+    }
+    Ok((hash, c))
+}
+
 /// `POST /api/session/heartbeat` (the daemon, with its session's token).
 pub async fn heartbeat(
     State(state): State<AppState>,
@@ -666,9 +705,9 @@ pub async fn heartbeat(
     Json(body): Json<Heartbeat>,
 ) -> Result<Response, ApiError> {
     hosts(&state)?;
-    let token = daemon_token(&headers)?;
+    let (hash, _) = daemon_session(&state, &headers).await?;
     let at = parse_time("last_tab", &body.last_tab)?;
-    let live = db::heartbeat(&state.pool, &hash_token(&token), at)
+    let live = db::heartbeat(&state.pool, &hash, at)
         .await
         .map_err(|e| internal("recording the heartbeat", e))?;
     if !live {
@@ -677,6 +716,176 @@ pub async fn heartbeat(
         ));
     }
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// How often the daemon's stream says the server's time (and re-reads the
+/// session, in case a change wasn't announced).
+const CLOCK_EVERY: Duration = Duration::from_secs(10);
+/// History kinds the student is told about in VS Code.
+const NOTICES: [&str; 6] = [
+    "time_added",
+    "end_set",
+    "stopped",
+    "continued",
+    "ended",
+    "restarted",
+];
+
+fn now_text() -> String {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_default()
+}
+
+fn event(name: &str, body: &impl serde::Serialize) -> Event {
+    Event::default()
+        .event(name)
+        .data(serde_json::to_string(body).unwrap_or_default())
+}
+
+/// `GET /api/session/stream` (the daemon, with its session's token):
+/// server-sent events of its session (first, and on every change), the
+/// server's time, and what staff (or the clock) changed. It ends once the
+/// session has stopped (after saying so) or its student left the course.
+pub async fn stream(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    let hosts = hosts(&state)?.clone();
+    let (_, c) = daemon_session(&state, &headers).await?;
+    let session = c
+        .session
+        .as_ref()
+        .map(|s| s.id)
+        .ok_or_else(|| internal("reading the session", "a token without one"))?;
+    let mut tick = tokio::time::interval(CLOCK_EVERY);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut follow = Follow {
+        rx: state.events.subscribe(),
+        state,
+        hosts,
+        session,
+        assignment: c.attempt.assignment_id,
+        user: c.attempt.user_id,
+        tick,
+        last: None,
+        out: VecDeque::new(),
+        over: false,
+    };
+    follow.show(Some(c)).await;
+    let events = futures::stream::unfold(follow, |mut f| async move {
+        loop {
+            if let Some(e) = f.out.pop_front() {
+                return Some((Ok(e), f));
+            }
+            if f.over {
+                return None;
+            }
+            tokio::select! {
+                got = f.rx.recv() => match got {
+                    Ok(change) => f.take(&change).await,
+                    Err(broadcast::error::RecvError::Lagged(_)) => f.refresh().await,
+                    Err(broadcast::error::RecvError::Closed) => return None,
+                },
+                _ = f.tick.tick() => {
+                    f.out.push_back(event(stream::CLOCK, &StreamClock { now: now_text() }));
+                    f.refresh().await;
+                }
+            }
+        }
+    });
+    Ok(Sse::new(events).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
+}
+
+/// One daemon's stream.
+struct Follow {
+    state: AppState,
+    hosts: SessionHosts,
+    session: i64,
+    assignment: i64,
+    user: i64,
+    rx: broadcast::Receiver<events::Change>,
+    tick: tokio::time::Interval,
+    /// The session as last sent.
+    last: Option<SessionView>,
+    out: VecDeque<Event>,
+    /// The session stopped or its student left: end once `out` is sent.
+    over: bool,
+}
+
+impl Follow {
+    async fn take(&mut self, change: &events::Change) {
+        match change {
+            events::Change::Student {
+                assignment,
+                user,
+                what,
+            } if *assignment == self.assignment && *user == self.user => {
+                self.refresh().await;
+                if NOTICES.contains(&what.as_str()) {
+                    let message = match what.as_str() {
+                        "stopped" | "ended" => self.last.as_ref().and_then(|v| v.message.clone()),
+                        _ => None,
+                    };
+                    self.out.push_back(event(
+                        stream::NOTICE,
+                        &StreamNotice {
+                            what: what.clone(),
+                            at: now_text(),
+                            message,
+                        },
+                    ));
+                }
+            }
+            events::Change::Assignment { assignment, .. } if *assignment == self.assignment => {
+                self.refresh().await;
+            }
+            _ => {}
+        }
+    }
+
+    async fn refresh(&mut self) {
+        match db::session(&self.state.pool, self.session).await {
+            Ok(c) => self.show(c).await,
+            Err(e) => {
+                tracing::warn!(session = self.session, error = %e, "reading a daemon's session failed")
+            }
+        }
+    }
+
+    /// Queue `c`'s state if it changed; over once it has stopped, or its
+    /// student left the course.
+    async fn show(&mut self, c: Option<Context>) {
+        let Some(c) = c else {
+            self.over = true;
+            return;
+        };
+        let shown = async {
+            if !still_member(&self.state, &c).await? {
+                return Ok(None);
+            }
+            view(&self.state, &self.hosts, &c).await.map(Some)
+        };
+        match shown.await {
+            Ok(Some(v)) => {
+                if self.last.as_ref() != Some(&v) {
+                    self.out.push_back(event(
+                        stream::STATE,
+                        &StreamState {
+                            now: now_text(),
+                            session: v.clone(),
+                        },
+                    ));
+                }
+                self.over = v.session == "stopped";
+                self.last = Some(v);
+            }
+            Ok(None) => self.over = true,
+            Err(e) => {
+                tracing::warn!(session = self.session, error = %e.error, "showing a daemon its session failed")
+            }
+        }
+    }
 }
 
 /// Why ForwardAuth turned a request away (said to the browser).
@@ -1392,6 +1601,192 @@ mod tests {
         assert_eq!(r.status(), 401);
         let c = store::session(&pool, id).await?.unwrap();
         assert!(c.session.unwrap().heartbeat_ms.is_some());
+        Ok(())
+    }
+
+    /// A daemon's stream, read an event at a time.
+    struct Events {
+        response: reqwest::Response,
+        buffer: String,
+        ended: bool,
+    }
+
+    impl Events {
+        async fn open(url: &str, token: &str) -> reqwest::Response {
+            get(&format!("{url}/session/stream"), token).await
+        }
+
+        async fn of(url: &str, token: &str) -> Events {
+            let response = Self::open(url, token).await;
+            assert_eq!(response.status(), 200);
+            assert_eq!(
+                response.headers()["content-type"].to_str().unwrap(),
+                "text/event-stream"
+            );
+            Events {
+                response,
+                buffer: String::new(),
+                ended: false,
+            }
+        }
+
+        /// The next event named `name` within `secs` (others are skipped).
+        async fn next(&mut self, name: &str, secs: u64) -> Option<serde_json::Value> {
+            let until = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
+            loop {
+                if let Some(i) = self.buffer.find("\n\n") {
+                    let block: String = self.buffer.drain(..i + 2).collect();
+                    let field = |f: &str| {
+                        block
+                            .lines()
+                            .find_map(|l| l.strip_prefix(f))
+                            .map(|v| v.trim().to_owned())
+                    };
+                    if field("event:").as_deref() == Some(name) {
+                        return Some(serde_json::from_str(&field("data:").unwrap()).unwrap());
+                    }
+                    continue;
+                }
+                match tokio::time::timeout_at(until, self.response.chunk()).await {
+                    Ok(Ok(Some(bytes))) => {
+                        self.buffer.push_str(std::str::from_utf8(&bytes).unwrap())
+                    }
+                    Ok(_) => {
+                        self.ended = true;
+                        return None;
+                    }
+                    Err(_) => return None,
+                }
+            }
+        }
+    }
+
+    fn ends_at(state: &serde_json::Value) -> OffsetDateTime {
+        OffsetDateTime::parse(state["session"]["ends_at"].as_str().unwrap(), &Rfc3339).unwrap()
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn the_daemon_follows_its_own_session(pool: PgPool) -> sqlx::Result<()> {
+        lab(&pool, 120, 60).await?;
+        let (url, _, outbox) = serve_sessions(pool.clone(), true).await;
+        let alice = login(&url, &outbox, "alice@ufl.edu").await;
+        let bob = login(&url, &outbox, "bob@ufl.edu").await;
+        let ta = login(&url, &outbox, "ta@ufl.edu").await;
+        let mut ids = Vec::new();
+        for (who, token) in [(&alice, "alice-daemon"), (&bob, "bob-daemon")] {
+            let s = json(
+                post(
+                    &format!("{url}{LAB}/sessions"),
+                    serde_json::json!({}),
+                    Some(who),
+                )
+                .await,
+            )
+            .await;
+            let id = s["id"].as_i64().unwrap();
+            ready(&pool).await?;
+            store::set_token(&pool, id, &hash_token(token)).await?;
+            ids.push(id);
+        }
+        let (alices, bobs) = (ids[0], ids[1]);
+
+        // Only a live session's own token: not a guess, nor a sign-in token.
+        for token in ["a-guess", alice.as_str()] {
+            assert_eq!(Events::open(&url, token).await.status(), 401, "{token}");
+        }
+        let none = reqwest::Client::new()
+            .get(format!("{url}/session/stream"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(none.status(), 401);
+
+        // Each daemon sees its own session first, and the server's time.
+        let mut mine = Events::of(&url, "alice-daemon").await;
+        let first = mine.next(stream::STATE, 5).await.expect("its state");
+        assert_eq!(first["session"]["id"], alices);
+        assert!(OffsetDateTime::parse(first["now"].as_str().unwrap(), &Rfc3339).is_ok());
+        assert!(mine.next(stream::CLOCK, 5).await.is_some());
+        let mut theirs = Events::of(&url, "bob-daemon").await;
+        assert_eq!(
+            theirs.next(stream::STATE, 5).await.unwrap()["session"]["id"],
+            bobs
+        );
+        theirs.next(stream::CLOCK, 5).await.unwrap();
+
+        // Staff add time: the stream says the new end, and why.
+        let added = post(
+            &format!("{url}/courses/cop3502-f26/sessions/{alices}/time"),
+            serde_json::json!({"add_minutes": 5, "note": "fire alarm"}),
+            Some(&ta),
+        )
+        .await;
+        assert_eq!(added.status(), 200);
+        let later = mine.next(stream::STATE, 5).await.expect("the new end");
+        assert_eq!((ends_at(&later) - ends_at(&first)).whole_minutes(), 5);
+        let notice = mine.next(stream::NOTICE, 5).await.expect("a notice");
+        assert_eq!(notice["what"], "time_added");
+        assert_eq!(
+            notice["message"],
+            serde_json::Value::Null,
+            "staff's note stays theirs"
+        );
+        // Another student's daemon hears nothing of it.
+        assert_eq!(theirs.next(stream::STATE, 2).await, None);
+        assert!(!theirs.ended);
+
+        // Ended: the last state says so, the stream ends, and the token is done.
+        let ended = post(
+            &format!("{url}/courses/cop3502-f26/sessions/{alices}/end"),
+            serde_json::json!({"message": "see me"}),
+            Some(&ta),
+        )
+        .await;
+        assert_eq!(ended.status(), 200);
+        let last = mine.next(stream::STATE, 5).await.expect("the end");
+        assert_eq!(
+            (
+                last["session"]["state"].as_str(),
+                last["session"]["session"].as_str(),
+                last["session"]["message"].as_str()
+            ),
+            (Some("ended"), Some("stopped"), Some("see me"))
+        );
+        assert_eq!(mine.next(stream::STATE, 5).await, None);
+        assert!(mine.ended, "the stream ends with the session");
+        assert_eq!(Events::open(&url, "alice-daemon").await.status(), 401);
+        let beat = post(
+            &format!("{url}/session/heartbeat"),
+            serde_json::json!({"last_tab": "2026-12-20T10:00:00Z"}),
+            Some("alice-daemon"),
+        )
+        .await;
+        assert_eq!(beat.status(), 401);
+
+        // A restart is a new session: the old token has expired.
+        let restarted = json(
+            post(
+                &format!("{url}/courses/cop3502-f26/sessions/{bobs}/restart"),
+                serde_json::json!({}),
+                Some(&ta),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            theirs.next(stream::STATE, 5).await.unwrap()["session"]["stop_reason"],
+            "restarted"
+        );
+        assert_eq!(Events::open(&url, "bob-daemon").await.status(), 401);
+        ready(&pool).await?;
+        let next = restarted["id"].as_i64().unwrap();
+        store::set_token(&pool, next, &hash_token("bob-daemon-2")).await?;
+        Events::of(&url, "bob-daemon-2").await;
+        // The student's permissions: none once they've left the course.
+        sqlx::query("UPDATE memberships SET dropped_at = now() WHERE user_id = (SELECT id FROM users WHERE email = 'bob@ufl.edu')")
+            .execute(&pool)
+            .await?;
+        assert_eq!(Events::open(&url, "bob-daemon-2").await.status(), 403);
         Ok(())
     }
 
