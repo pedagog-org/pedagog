@@ -73,6 +73,18 @@ jobs:
 
       - run: cargo xtask e2e
 
+      # What each failed check left in target/e2e-artifacts/<check>/: the
+      # browser's screenshot and page, chromedriver's log, pod logs, events.
+      - name: Failed checks' evidence
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-artifacts-${{ github.run_attempt }}
+          path: target/e2e-artifacts
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Logs on failure
         if: failure()
         run: |

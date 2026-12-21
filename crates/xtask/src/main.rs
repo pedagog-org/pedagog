@@ -2,6 +2,7 @@
 //! personas, end-to-end tests, pre-commit checks), so none of them is a shell
 //! script. `just` recipes call these.
 
+mod flakes;
 mod registry_dev;
 mod review;
 mod upgrade;
@@ -87,6 +88,12 @@ enum Task {
         #[arg(long)]
         web_dev: bool,
         filters: Vec<String>,
+    },
+    /// Each e2e check's failures over the last RUNS runs of the e2e workflow,
+    /// worst first, with its latest failure (logs through `gh`, cached in target/flakes).
+    Flakes {
+        #[arg(long, default_value_t = 50)]
+        runs: u32,
     },
     /// Point git at the tracked hooks in .githooks/ (once per clone).
     InstallHooks,
@@ -501,6 +508,7 @@ fn run(task: Task) -> Result<()> {
             assignment,
         } => review::review(pr, fresh, assignment.as_deref()),
         Task::RegistryDev { id } => registry_dev::registry_dev(&id),
+        Task::Flakes { runs } => flakes::flakes(runs),
         Task::E2e {
             reuse,
             web_dev,

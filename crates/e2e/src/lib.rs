@@ -375,6 +375,16 @@ impl Persona {
     }
 }
 
+/// The pods in `name created` lines (kubectl's jsonpath) made at or after
+/// `since`: both RFC 3339 in UTC to the second, so they compare as text.
+pub fn made_since<'a>(pods: &'a str, since: &str) -> Vec<&'a str> {
+    pods.lines()
+        .filter_map(|l| l.split_once(' '))
+        .filter(|(_, made)| *made >= since)
+        .map(|(name, _)| name)
+        .collect()
+}
+
 /// Hammer's error report wraps long lines, draws a frame and colours it: one
 /// line of plain text.
 pub fn flat(text: &str) -> String {
@@ -406,6 +416,14 @@ mod tests {
         assert!(!stale("api-new", Some(&ready), false));
         assert!(stale("api-new", Some(&ready), true), "kubectl exited");
         assert!(!stale("api-old", None, false), "a failed lookup keeps it");
+    }
+
+    #[test]
+    fn pods_made_since_a_moment() {
+        let pods =
+            "old 2026-12-20T07:45:39Z\nsame 2026-12-20T07:45:40Z\nnew 2026-12-20T08:00:00Z\n";
+        assert_eq!(made_since(pods, "2026-12-20T07:45:40Z"), ["same", "new"]);
+        assert!(made_since("", "2026-12-20T07:45:40Z").is_empty());
     }
 
     #[test]

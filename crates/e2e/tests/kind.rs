@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 
 use pedagog_e2e::schedule::{Outcome, Scheduler};
 use pedagog_e2e::{
-    Forward, Persona, Result, flat, kubectl, latest_mail, mail_after, ok, root, run, sql, wait_for,
+    Forward, Persona, Result, flat, kubectl, latest_mail, made_since, mail_after, ok, root, run,
+    sql, wait_for,
 };
 
 const D: &str = "kind.local";
@@ -1881,9 +1882,10 @@ fn activation(e: &Env) -> Result<String> {
 /// Log in through the web UI in headless Chrome: the email, the code from
 /// Mailpit, then your courses. Exercises the page boot under its CSP, the
 /// session cookie and the X-Pedagog header together.
-/// Run `check` against a fresh headless Chrome, driven by its own chromedriver
-/// on a free port; the page's source is saved to `target/<name>-failure.html`
-/// and chromedriver's log to `target/<name>-chromedriver.log` if it fails.
+/// Run `check` against a fresh headless Chrome in a session of its own, driven
+/// by its own chromedriver on a free port (restarted once if it can't be
+/// reached). If it fails, a screenshot, the page's source and chromedriver's
+/// log go to the failed check's evidence (`target/e2e-artifacts/<check>/`).
 fn in_browser<F>(name: &str, check: impl FnOnce(fantoccini::Client) -> F) -> Result<String>
 where
     F: std::future::Future<Output = Result<String>>,
@@ -1891,27 +1893,62 @@ where
     // One browser at a time, so the browser checks don't load the runner together.
     static BROWSER_IN_USE: Mutex<()> = Mutex::new(());
     let _turn = BROWSER_IN_USE.lock().unwrap_or_else(|p| p.into_inner());
-    let failure = root().join(format!("target/{name}-failure.html"));
-    let mut driver = Chromedriver::start(&root().join(format!("target/{name}-chromedriver.log")))?;
-    let result = tokio::runtime::Builder::new_current_thread()
+    let log = root().join(format!("target/{name}-chromedriver.log"));
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|x| x.to_string())?
-        .block_on(async {
-            let c = browser(&mut driver).await?;
-            let outcome = check(c.clone()).await;
-            if outcome.is_err()
-                && let Ok(page) = c.source().await
-            {
-                let _ = std::fs::write(&failure, page);
-            }
-            let _ = c.close().await;
-            outcome
-        });
+        .map_err(|x| x.to_string())?;
+    let connect = || -> Result<(Chromedriver, fantoccini::Client)> {
+        let mut driver = Chromedriver::start(&log)?;
+        let c = runtime.block_on(browser(&mut driver))?;
+        Ok((driver, c))
+    };
+    let (driver, c) = match connect() {
+        Ok(started) => started,
+        Err(first) => {
+            println!("{name}: {first}\nrestarting chromedriver once");
+            connect().map_err(|again| format!("{first}\nand after a restart: {again}"))?
+        }
+    };
+    let result = runtime.block_on(async {
+        let outcome = check(c.clone()).await;
+        if outcome.is_err() {
+            browser_evidence(name, &c).await;
+        }
+        let _ = c.close().await;
+        outcome
+    });
     if result.is_ok() {
         let _ = std::fs::remove_file(&driver.log);
+    } else if let Some(dir) = evidence_dir() {
+        keep(
+            &dir,
+            "chromedriver",
+            std::fs::copy(&driver.log, dir.join(format!("{name}-chromedriver.log"))),
+        );
     }
     result
+}
+
+/// The page a browser check failed on: its screenshot and source.
+async fn browser_evidence(name: &str, c: &fantoccini::Client) {
+    let Some(dir) = evidence_dir() else { return };
+    match c.screenshot().await {
+        Ok(png) => keep(
+            &dir,
+            "a screenshot",
+            std::fs::write(dir.join(format!("{name}.png")), png),
+        ),
+        Err(x) => eprintln!("warning: no screenshot of {name}: {x}"),
+    }
+    match c.source().await {
+        Ok(page) => keep(
+            &dir,
+            "the page",
+            std::fs::write(dir.join(format!("{name}.html")), page),
+        ),
+        Err(x) => eprintln!("warning: no page source of {name}: {x}"),
+    }
 }
 
 /// A chromedriver of one browser check, stopped (and waited for) when dropped.
@@ -1922,6 +1959,7 @@ struct Chromedriver {
 }
 
 impl Chromedriver {
+    /// Start one and wait (up to 20 seconds) until its status says it's ready.
     fn start(log: &std::path::Path) -> Result<Chromedriver> {
         let program = std::env::var("CHROMEDRIVER")
             .map_err(|_| "CHROMEDRIVER isn't set (run through `cargo xtask e2e`)")?;
@@ -1937,11 +1975,47 @@ impl Chromedriver {
             .stderr(err)
             .spawn()
             .map_err(|x| format!("couldn't start chromedriver: {x}"))?;
-        Ok(Chromedriver {
+        let mut driver = Chromedriver {
             child,
             port,
             log: log.to_path_buf(),
-        })
+        };
+        let status = format!("http://127.0.0.1:{port}/status");
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .map_err(|x| x.to_string())?;
+        let mut last = String::from("no answer");
+        let ready = wait_for(Duration::from_secs(20), || {
+            if matches!(driver.child.try_wait(), Ok(Some(_))) {
+                return true;
+            }
+            match client
+                .get(&status)
+                .send()
+                .and_then(|r| r.text())
+                .map_err(|x| x.to_string())
+                .and_then(|t| {
+                    serde_json::from_str::<serde_json::Value>(&t).map_err(|x| format!("{x}: {t}"))
+                }) {
+                Ok(v) if v["value"]["ready"] == true => true,
+                Ok(v) => {
+                    last = v.to_string();
+                    false
+                }
+                Err(x) => {
+                    last = x;
+                    false
+                }
+            }
+        });
+        if matches!(driver.child.try_wait(), Ok(Some(_))) {
+            return Err(driver.failed(format!("it exited before it was ready: {last}")));
+        }
+        if !ready {
+            return Err(driver.failed(format!("not ready within 20s: {last}")));
+        }
+        Ok(driver)
     }
 
     /// Why it can't be reached, with the end of its log.
@@ -1976,8 +2050,8 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
         .map_err(|x| x.to_string())?
 }
 
-/// A session on `driver`, retried for up to 30 seconds: starting Chrome is slow
-/// on a runner busy with builds.
+/// A session on a ready `driver`, retried for up to 30 seconds: starting
+/// Chrome is slow on a runner busy with builds.
 async fn browser(driver: &mut Chromedriver) -> Result<fantoccini::Client> {
     let mut caps = serde_json::Map::new();
     caps.insert(
@@ -3331,6 +3405,88 @@ const CHECKS: &[Spec] = &[
     ),
 ];
 
+/// Where failed checks leave their evidence, a directory each.
+const ARTIFACTS: &str = "target/e2e-artifacts";
+
+/// The namespaces whose pods and events a failed check's evidence takes in.
+const EVIDENCE_NAMESPACES: [&str; 4] = [
+    "pedagog-system",
+    "pedagog-builds",
+    "pedagog-grading",
+    SESSIONS_NS,
+];
+
+thread_local! {
+    /// The check running on this thread (each lane is a thread).
+    static CHECK: std::cell::RefCell<Option<&'static str>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The running check's evidence directory, made if needed.
+fn evidence_dir() -> Option<PathBuf> {
+    let check = CHECK.with(|c| *c.borrow())?;
+    let dir = root().join(ARTIFACTS).join(check);
+    match std::fs::create_dir_all(&dir) {
+        Ok(()) => Some(dir),
+        Err(x) => {
+            eprintln!("warning: no evidence directory {}: {x}", dir.display());
+            None
+        }
+    }
+}
+
+/// Evidence is best effort: a failure to keep some is a warning.
+fn keep<T>(dir: &Path, what: &str, done: std::io::Result<T>) {
+    if let Err(x) = done {
+        eprintln!("warning: couldn't keep {what} in {}: {x}", dir.display());
+    }
+}
+
+/// What the cluster did while a check ran (it started at `since`, `took`
+/// ago): the api's and jobs' logs, the logs of pods made since, and events.
+fn cluster_evidence(dir: &Path, since: &str, took: Duration) {
+    let secs = format!("--since={}s", took.as_secs() + 30);
+    let save = |file: &str, args: &[&str]| {
+        let text = match run(&mut kubectl(args)) {
+            Ok(out) => format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+            Err(x) => x,
+        };
+        keep(dir, file, std::fs::write(dir.join(file), text));
+    };
+    save(
+        "api.log",
+        &["-n", "pedagog-system", "logs", "deploy/pedagog-api", &secs],
+    );
+    save(
+        "jobs.log",
+        &["-n", "pedagog-builds", "logs", "deploy/pedagog-jobs", &secs],
+    );
+    for ns in EVIDENCE_NAMESPACES {
+        save(
+            &format!("events-{ns}.txt"),
+            &["-n", ns, "get", "events", "--sort-by=.lastTimestamp"],
+        );
+        let pods = ok(&mut kubectl(&[
+            "-n",
+            ns,
+            "get",
+            "pods",
+            "-o",
+            "jsonpath={range .items[*]}{.metadata.name} {.metadata.creationTimestamp}{\"\\n\"}{end}",
+        ]))
+        .unwrap_or_default();
+        for pod in made_since(&pods, since) {
+            save(
+                &format!("pod-{ns}-{pod}.log"),
+                &["-n", ns, "logs", pod, "--all-containers", "--tail=500"],
+            );
+        }
+    }
+}
+
 /// Run the chosen checks, lanes side by side; print each with its time.
 fn run_checks(
     e: &Env,
@@ -3374,8 +3530,16 @@ fn run_checks(
                     }
                     scheduler.enter(c.alone);
                     let started = Instant::now();
+                    let since = at(0);
+                    CHECK.with(|now| *now.borrow_mut() = Some(c.name));
                     let outcome = (c.check)(e);
                     let took = started.elapsed();
+                    if outcome.is_err()
+                        && let Some(dir) = evidence_dir()
+                    {
+                        cluster_evidence(&dir, &since, took);
+                    }
+                    CHECK.with(|now| *now.borrow_mut() = None);
                     scheduler.leave(c.alone);
                     let outcome = match outcome {
                         Ok(what) => {
@@ -3488,6 +3652,8 @@ fn main() -> ExitCode {
             }
         }
     }
+    // This run's evidence only.
+    let _ = std::fs::remove_dir_all(root().join(ARTIFACTS));
     let results = run_checks(&e, &chosen, &already);
     let mut passed: Vec<String> = before;
     for (name, outcome, _) in &results {
