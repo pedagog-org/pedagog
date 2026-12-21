@@ -59,9 +59,12 @@ toolchain changes; the first one is by hand:
 ```sh
 cargo xtask seed-target --refresh   # in the main checkout: build target/seed at origin/main (minutes)
 cargo xtask seed-target             # in a new worktree, before its first build
+cargo xtask seed-target --stats     # checkouts per seed commit, bytes each worktree has written since
 ```
 
-Without a seed, it warns and the worktree builds cold.
+Without a seed, it warns and the worktree builds cold. Each seeding is logged in
+`target/seed/uses.log`. `--stats` counts files written after the clone, not `du`, which counts
+the shared clone blocks again in every worktree.
 
 ### Web UI
 
