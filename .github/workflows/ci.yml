@@ -37,7 +37,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           # Corpus tests resolve the real recipes and fail without them.
           submodules: true
@@ -82,7 +82,7 @@ jobs:
       # The first load against its budget (wasm, js, css, preloaded fonts), and
       # its change from main's, in the run's summary; over budget only warns.
       - name: Main's web size
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: target/web-size-main
           key: web-size-main-${{ github.sha }}
@@ -94,7 +94,7 @@ jobs:
         if: github.ref == 'refs/heads/main'
         run: cp target/web-size target/web-size-main
       - if: github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@v6
         with:
           path: target/web-size-main
           key: web-size-main-${{ github.sha }}

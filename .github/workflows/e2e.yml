@@ -24,7 +24,7 @@ jobs:
       # v0.32+: its kindnet applies egress policies to pod-to-node traffic too.
       KIND_VERSION: v0.33.0
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           submodules: true
 
@@ -37,7 +37,7 @@ jobs:
       # builder before kind-load builds the images.
       - name: Docker cache mounts (restore)
         id: mounts
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: buildkit-cache
           key: buildkit-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
