@@ -13,7 +13,9 @@
 //!   route go with it; the attempt's volume stays);
 //! - admits queued starts, oldest first, while the namespace's quota has room.
 //!
-//! Each pod gets the api's address in its environment: session pods have no DNS.
+//! Each pod's daemon gets the api's address in its environment (session pods
+//! have no DNS) and a fresh token in a Secret only its container mounts; the
+//! store keeps the token's hash, set in the transaction that admits it.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -229,9 +231,11 @@ async fn admit(
             drop(claim);
             return Ok(());
         }
-        match sessions.create(&pod, &config.volume_size).await {
+        let token = new_token()?;
+        match sessions.create(&pod, &config.volume_size, &token).await {
             Ok(()) => {
                 db::admitted(&mut claim, session.id, &pod_name(session.id), &pod.volume).await?;
+                db::set_token(&mut *claim, session.id, &hash_token(&token)).await?;
                 claim.commit().await?;
                 tracing::info!(session = session.id, host = %pod.host, "session admitted");
             }
@@ -259,6 +263,22 @@ async fn fail(state: &AppState, session: i64, why: &str) {
     if let Err(e) = db::stop(&state.pool, session, StopReason::Failed).await {
         tracing::warn!(session, error = %e, "stopping it failed");
     }
+}
+
+/// A daemon's session-scoped token: 32 random bytes, as hex.
+fn new_token() -> anyhow::Result<String> {
+    let mut bytes = [0u8; 32];
+    rustls::crypto::ring::default_provider()
+        .secure_random
+        .fill(&mut bytes)
+        .map_err(|_| anyhow::anyhow!("no randomness for a session's token"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// What the store keeps of a token: its blake3 hash, as the api hashes the
+/// token it's shown.
+fn hash_token(token: &str) -> String {
+    blake3::hash(token.as_bytes()).to_hex().to_string()
 }
 
 /// The api's address for pods without DNS: `http://<ip>:<port>`.
@@ -296,13 +316,11 @@ fn session_pod(next: &Admitted, config: &SessionsConfig, api: &str) -> Result<Se
         .map(serde_json::from_str)
         .transpose()
         .map_err(|e| format!("the student's own policy: {e}"))?;
-    let mut env = runtime::session_env(
+    let env = runtime::session_env(
         &params,
         &course.workspace.params,
         own.as_ref().map(|o| &o.workspace.params),
     );
-    env.push(("PEDAGOG_API".into(), api.to_owned()));
-    env.push(("PEDAGOG_SESSION".into(), session.id.to_string()));
     Ok(SessionPod {
         session: session.id,
         attempt: c.attempt.id,
@@ -314,6 +332,8 @@ fn session_pod(next: &Admitted, config: &SessionsConfig, api: &str) -> Result<Se
         host: format!("{}-{}.{}", c.slug, session.host, config.domain),
         env,
         size: size_of(c.policies.file.as_deref()),
+        daemon_image: config.daemon_image.clone(),
+        api: api.to_owned(),
     })
 }
 
@@ -478,6 +498,7 @@ mod tests {
             domain: "ws.localhost".into(),
             api: "pedagog-api.pedagog-system.svc:8080".into(),
             volume_size: "1Gi".into(),
+            daemon_image: "reg/pedagog/daemon:dev".into(),
         };
         let pod = session_pod(&next, &config, "http://10.96.0.9:8080").unwrap();
         assert_eq!(pod.host, "ll-a1b2.ws.localhost");
@@ -487,10 +508,12 @@ mod tests {
             pod.env
                 .contains(&("PEDAGOG_PARAM_TERMINAL".into(), "false".into()))
         );
+        assert_eq!(pod.api, "http://10.96.0.9:8080", "for its daemon");
         assert!(
-            pod.env
-                .contains(&("PEDAGOG_API".into(), "http://10.96.0.9:8080".into()))
+            !pod.env.iter().any(|(name, _)| name == "PEDAGOG_API"),
+            "not for code-server, where student code runs"
         );
+        assert_eq!(pod.daemon_image, "reg/pedagog/daemon:dev");
         assert_eq!(
             (
                 pod.size.memory_request.as_str(),
@@ -503,6 +526,15 @@ mod tests {
             ..next
         };
         assert!(session_pod(&no_image, &config, "x").is_err());
+    }
+
+    #[test]
+    fn each_token_is_new_and_kept_only_as_its_hash() {
+        let (a, b) = (new_token().unwrap(), new_token().unwrap());
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 64);
+        assert_eq!(hash_token(&a), hash_token(&a));
+        assert_ne!(hash_token(&a), a);
     }
 
     #[tokio::test]

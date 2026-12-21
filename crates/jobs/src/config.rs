@@ -59,6 +59,7 @@ pub const SESSION_NAMESPACE: &str = "PEDAGOG_SESSION_NAMESPACE";
 pub const SESSION_DOMAIN: &str = "PEDAGOG_SESSION_DOMAIN";
 pub const SESSION_API: &str = "PEDAGOG_SESSION_API";
 pub const SESSION_VOLUME: &str = "PEDAGOG_SESSION_VOLUME";
+pub const SESSION_DAEMON_IMAGE: &str = "PEDAGOG_SESSION_DAEMON_IMAGE";
 
 const DEFAULT_RECIPES_DIR: &str = "/opt/pedagog/recipes";
 const DEFAULT_NAMESPACE: &str = "pedagog-builds";
@@ -140,6 +141,8 @@ pub struct SessionsConfig {
     pub api: String,
     /// Each attempt's volume.
     pub volume_size: String,
+    /// The `pedagog/daemon` image every session pod runs beside code-server.
+    pub daemon_image: String,
 }
 
 impl SessionsConfig {
@@ -155,11 +158,19 @@ impl SessionsConfig {
                 )
             })?;
         let domain = domain.trim().trim_start_matches('.');
+        let daemon_image = var(SESSION_DAEMON_IMAGE)
+            .filter(|i| !i.trim().is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "sessions are on, so {SESSION_DAEMON_IMAGE} must name the pedagog/daemon image"
+                )
+            })?;
         Ok(Some(SessionsConfig {
             namespace: var(SESSION_NAMESPACE).unwrap_or_else(|| "pedagog-sessions".into()),
             domain: domain.split(':').next().unwrap_or(domain).to_owned(),
             api: var(SESSION_API).unwrap_or_else(|| "pedagog-api.pedagog-system.svc:8080".into()),
             volume_size: var(SESSION_VOLUME).unwrap_or_else(|| "1Gi".into()),
+            daemon_image: daemon_image.trim().to_owned(),
         }))
     }
 }
@@ -319,15 +330,29 @@ mod tests {
         assert_eq!(sessions(&[]).unwrap(), None);
         assert_eq!(sessions(&[(SESSION_DOMAIN, "ws.localhost")]).unwrap(), None);
         assert!(
-            sessions(&[("PEDAGOG_SESSIONS", "on")]).is_err(),
+            sessions(&[
+                ("PEDAGOG_SESSIONS", "on"),
+                (SESSION_DAEMON_IMAGE, "pedagog/daemon:dev")
+            ])
+            .is_err(),
             "no domain"
+        );
+        assert!(
+            sessions(&[
+                ("PEDAGOG_SESSIONS", "on"),
+                (SESSION_DOMAIN, "ws.localhost:18443"),
+            ])
+            .is_err(),
+            "no daemon"
         );
         let on = sessions(&[
             ("PEDAGOG_SESSIONS", "on"),
             (SESSION_DOMAIN, "ws.localhost:18443"),
+            (SESSION_DAEMON_IMAGE, "pedagog/daemon:dev"),
         ])
         .unwrap()
         .unwrap();
+        assert_eq!(on.daemon_image, "pedagog/daemon:dev");
         assert_eq!(on.domain, "ws.localhost", "the port is the api's");
         assert_eq!(on.namespace, "pedagog-sessions");
         assert_eq!(on.api, "pedagog-api.pedagog-system.svc:8080");

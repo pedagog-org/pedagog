@@ -924,14 +924,19 @@ pub async fn restart(pool: &PgPool, attempt: i64, change: Change<'_>) -> sqlx::R
     Ok(Some(session))
 }
 
-/// Give a live session's daemon its token (its hash).
-pub async fn set_token(pool: &PgPool, session: i64, token_hash: &str) -> sqlx::Result<bool> {
+/// Give a live session's daemon its token (its hash): the controller does,
+/// in the transaction that admits it.
+pub async fn set_token<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    session: i64,
+    token_hash: &str,
+) -> sqlx::Result<bool> {
     let done = sqlx::query!(
         "UPDATE workspace_sessions SET token_hash = $2 WHERE id = $1 AND stopped_at IS NULL",
         session,
         token_hash
     )
-    .execute(pool)
+    .execute(db)
     .await?;
     Ok(done.rows_affected() == 1)
 }
