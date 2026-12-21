@@ -1885,10 +1885,16 @@ fn web_login(e: &Env) -> Result<String> {
     let course = e.course.clone();
     in_browser("web-login", |c| async move {
         log_in(&c, &student("good")).await?;
-        let page = c.source().await.map_err(cmd)?;
-        require(page.contains(&course), || {
-            format!("the course {course} isn't on Home")
-        })?;
+        // The course list loads after the heading.
+        c.wait()
+            .at_most(Duration::from_secs(30))
+            .for_element(fantoccini::Locator::Css(&format!(
+                "a[href$='/courses/{course}']"
+            )))
+            .await
+            .map_err(|x| {
+                format!("the course {course} isn't on Home (waited 30s for its link): {x}")
+            })?;
         c.goto(&format!("{}/courses/{course}", base()))
             .await
             .map_err(cmd)?;
