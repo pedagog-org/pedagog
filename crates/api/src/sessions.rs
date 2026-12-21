@@ -486,7 +486,7 @@ pub async fn stop(
     body: Option<Json<StaffMessage>>,
 ) -> Result<Response, ApiError> {
     let hosts = hosts(&state)?;
-    let c = session_for(&state, &current, &course, id, Need::Manage).await?;
+    let c = session_for(&state, &current, &course, id, Need::See).await?;
     open_attempt(&c)?;
     let now = now_ms();
     let left = ends_ms(&c)?.map(|end| (end - now).max(0));
@@ -523,7 +523,7 @@ pub async fn resume(
     body: Option<Json<ContinueSession>>,
 ) -> Result<Response, ApiError> {
     let hosts = hosts(&state)?;
-    let c = session_for(&state, &current, &course, id, Need::Manage).await?;
+    let c = session_for(&state, &current, &course, id, Need::See).await?;
     if c.attempt.state != AttemptState::Paused {
         return Err(refused(
             StatusCode::CONFLICT,
@@ -580,7 +580,7 @@ pub async fn staff_end(
     body: Option<Json<StaffMessage>>,
 ) -> Result<Response, ApiError> {
     let hosts = hosts(&state)?;
-    let c = session_for(&state, &current, &course, id, Need::Manage).await?;
+    let c = session_for(&state, &current, &course, id, Need::See).await?;
     open_attempt(&c)?;
     let message = message(body);
     let details =
@@ -632,7 +632,7 @@ pub async fn restart(
     Path((course, id)): Path<(String, i64)>,
 ) -> Result<Response, ApiError> {
     let hosts = hosts(&state)?;
-    let c = session_for(&state, &current, &course, id, Need::Manage).await?;
+    let c = session_for(&state, &current, &course, id, Need::See).await?;
     open_attempt(&c)?;
     let restarted = db::restart(
         &state.pool,
@@ -876,14 +876,13 @@ mod tests {
         Ok(())
     }
 
-    /// Traefik asking about a request to `host` for `uri`, with `cookie`.
+    /// Traefik asking `base` about a request to `host` for `uri`, with `cookie`.
     async fn ask(
-        url: &str,
+        base: &str,
         host: &str,
         uri: &str,
         cookie: Option<&str>,
     ) -> (u16, Option<String>, Option<String>) {
-        let base = url.trim_end_matches("/api");
         let mut req = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -902,7 +901,7 @@ mod tests {
     }
 
     /// Open a one-time link and follow it as Traefik would: the tab's cookie.
-    async fn open_tab(url: &str, id: i64, token: &str) -> (String, String) {
+    async fn open_tab(url: &str, internal: &str, id: i64, token: &str) -> (String, String) {
         let link = json(
             post(
                 &format!("{url}/courses/cop3502-f26/sessions/{id}/open"),
@@ -915,7 +914,7 @@ mod tests {
         let full = link["url"].as_str().unwrap().to_owned();
         let rest = full.strip_prefix("https://").unwrap();
         let (host, uri) = rest.split_once('/').unwrap();
-        let (status, location, cookie) = ask(url, host, &format!("/{uri}"), None).await;
+        let (status, location, cookie) = ask(internal, host, &format!("/{uri}"), None).await;
         assert_eq!((status, location.as_deref()), (302, Some("/")), "{full}");
         let cookie = cookie.unwrap();
         assert!(
@@ -936,7 +935,7 @@ mod tests {
     #[sqlx::test(migrations = "../store/migrations")]
     async fn sessions_are_off_unless_turned_on(pool: PgPool) -> sqlx::Result<()> {
         lab(&pool, 120, 60).await?;
-        let (url, outbox) = crate::testing::serve(pool).await;
+        let (url, internal, outbox) = serve_sessions(pool, false).await;
         let alice = login(&url, &outbox, "alice@ufl.edu").await;
         let r = post(
             &format!("{url}{LAB}/sessions"),
@@ -945,14 +944,17 @@ mod tests {
         )
         .await;
         assert_eq!(r.status(), 404);
-        assert_eq!(ask(&url, "lab-aaaa.ws.localhost", "/", None).await.0, 401);
+        assert_eq!(
+            ask(&internal, "lab-aaaa.ws.localhost", "/", None).await.0,
+            401
+        );
         Ok(())
     }
 
     #[sqlx::test(migrations = "../store/migrations")]
     async fn a_start_waits_then_opens_in_the_newest_tab(pool: PgPool) -> sqlx::Result<()> {
         lab(&pool, 120, 60).await?;
-        let (url, outbox) = serve_sessions(pool.clone()).await;
+        let (url, internal, outbox) = serve_sessions(pool.clone(), true).await;
         let alice = login(&url, &outbox, "alice@ufl.edu").await;
         let bob = login(&url, &outbox, "bob@ufl.edu").await;
 
@@ -1016,12 +1018,15 @@ mod tests {
         .await;
         assert_eq!(theirs.status(), 403);
 
-        let (host, first) = open_tab(&url, s.id, &alice).await;
-        assert_eq!(ask(&url, &host, "/", Some(&first)).await.0, 200);
-        assert_eq!(ask(&url, &host, "/", Some("a-guess")).await.0, 401);
-        assert_eq!(ask(&url, &host, "/", None).await.0, 401);
+        let (host, first) = open_tab(&url, &internal, s.id, &alice).await;
+        assert_eq!(ask(&internal, &host, "/", Some(&first)).await.0, 200);
+        // Not where the public route reaches: the api's own port.
+        let public = url.trim_end_matches("/api");
+        assert_eq!(ask(public, &host, "/", Some(&first)).await.0, 404);
+        assert_eq!(ask(&internal, &host, "/", Some("a-guess")).await.0, 401);
+        assert_eq!(ask(&internal, &host, "/", None).await.0, 401);
         let wrong_slug = host.replacen("lab-", "linked-list-", 1);
-        assert_eq!(ask(&url, &wrong_slug, "/", Some(&first)).await.0, 401);
+        assert_eq!(ask(&internal, &wrong_slug, "/", Some(&first)).await.0, 401);
 
         // A link works once.
         let link = json(
@@ -1044,14 +1049,14 @@ mod tests {
                 .unwrap()
                 .1
         );
-        assert_eq!(ask(&url, &host, &uri, None).await.0, 302);
-        assert_eq!(ask(&url, &host, &uri, None).await.0, 401, "used");
+        assert_eq!(ask(&internal, &host, &uri, None).await.0, 302);
+        assert_eq!(ask(&internal, &host, &uri, None).await.0, 401, "used");
 
         // The newest tab wins; the older one is turned away.
-        let (_, second) = open_tab(&url, s.id, &alice).await;
-        assert_eq!(ask(&url, &host, "/", Some(&second)).await.0, 200);
+        let (_, second) = open_tab(&url, &internal, s.id, &alice).await;
+        assert_eq!(ask(&internal, &host, "/", Some(&second)).await.0, 200);
         assert_eq!(
-            ask(&url, &host, "/", Some(&first)).await.0,
+            ask(&internal, &host, "/", Some(&first)).await.0,
             401,
             "an older tab"
         );
@@ -1065,11 +1070,16 @@ mod tests {
         .await;
         ready(&pool).await?;
         let bobs = json(get(&format!("{url}{LAB}/sessions/mine"), &bob).await).await;
-        let (bob_host, bob_tab) =
-            open_tab(&url, bobs["session"]["id"].as_i64().unwrap(), &bob).await;
-        assert_eq!(ask(&url, &bob_host, "/", Some(&bob_tab)).await.0, 200);
+        let (bob_host, bob_tab) = open_tab(
+            &url,
+            &internal,
+            bobs["session"]["id"].as_i64().unwrap(),
+            &bob,
+        )
+        .await;
+        assert_eq!(ask(&internal, &bob_host, "/", Some(&bob_tab)).await.0, 200);
         assert_eq!(
-            ask(&url, &host, "/", Some(&bob_tab)).await.0,
+            ask(&internal, &host, "/", Some(&bob_tab)).await.0,
             401,
             "wrong user"
         );
@@ -1088,7 +1098,11 @@ mod tests {
             (ended["state"].as_str(), ended["ended_how"].as_str()),
             (Some("ended"), Some("student"))
         );
-        assert_eq!(ask(&url, &host, "/", Some(&second)).await.0, 401, "ended");
+        assert_eq!(
+            ask(&internal, &host, "/", Some(&second)).await.0,
+            401,
+            "ended"
+        );
         let mine = json(get(&format!("{url}{LAB}/sessions/mine"), &alice).await).await;
         assert_eq!(
             mine["starting"]["limit_minutes"], 60,
@@ -1100,7 +1114,7 @@ mod tests {
     #[sqlx::test(migrations = "../store/migrations")]
     async fn a_session_past_its_end_is_turned_away(pool: PgPool) -> sqlx::Result<()> {
         lab(&pool, 120, 60).await?;
-        let (url, outbox) = serve_sessions(pool.clone()).await;
+        let (url, internal, outbox) = serve_sessions(pool.clone(), true).await;
         let alice = login(&url, &outbox, "alice@ufl.edu").await;
         let s = json(
             post(
@@ -1113,8 +1127,8 @@ mod tests {
         .await;
         let id = s["id"].as_i64().unwrap();
         ready(&pool).await?;
-        let (host, tab) = open_tab(&url, id, &alice).await;
-        assert_eq!(ask(&url, &host, "/", Some(&tab)).await.0, 200);
+        let (host, tab) = open_tab(&url, &internal, id, &alice).await;
+        assert_eq!(ask(&internal, &host, "/", Some(&tab)).await.0, 200);
         // A minute left: a grader may still add one (no notice needed).
         let attempt = store::session(&pool, id).await?.unwrap().attempt.id;
         store::set_end(&pool, attempt, now_ms() + 60_000, Change::default()).await?;
@@ -1128,14 +1142,14 @@ mod tests {
         assert_eq!(more.status(), 200);
         // Its end passes before the controller's next tick.
         store::set_end(&pool, attempt, now_ms() - 1_000, Change::default()).await?;
-        assert_eq!(ask(&url, &host, "/", Some(&tab)).await.0, 401);
+        assert_eq!(ask(&internal, &host, "/", Some(&tab)).await.0, 401);
         Ok(())
     }
 
     #[sqlx::test(migrations = "../store/migrations")]
     async fn a_short_start_is_confirmed_first(pool: PgPool) -> sqlx::Result<()> {
         lab(&pool, 30, 60).await?;
-        let (url, outbox) = serve_sessions(pool.clone()).await;
+        let (url, _, outbox) = serve_sessions(pool.clone(), true).await;
         let alice = login(&url, &outbox, "alice@ufl.edu").await;
         let mine = json(get(&format!("{url}{LAB}/sessions/mine"), &alice).await).await;
         assert_eq!(mine["session"], serde_json::Value::Null);
@@ -1163,7 +1177,7 @@ mod tests {
     #[sqlx::test(migrations = "../store/migrations")]
     async fn staff_change_the_time_and_history_says_so(pool: PgPool) -> sqlx::Result<()> {
         let a = lab(&pool, 120, 60).await?;
-        let (url, outbox) = serve_sessions(pool.clone()).await;
+        let (url, _, outbox) = serve_sessions(pool.clone(), true).await;
         let alice = login(&url, &outbox, "alice@ufl.edu").await;
         let bob = login(&url, &outbox, "bob@ufl.edu").await;
         let ta = login(&url, &outbox, "ta@ufl.edu").await;
@@ -1340,7 +1354,7 @@ mod tests {
     #[sqlx::test(migrations = "../store/migrations")]
     async fn the_daemon_beats_with_its_sessions_token(pool: PgPool) -> sqlx::Result<()> {
         lab(&pool, 120, 60).await?;
-        let (url, outbox) = serve_sessions(pool.clone()).await;
+        let (url, _, outbox) = serve_sessions(pool.clone(), true).await;
         let alice = login(&url, &outbox, "alice@ufl.edu").await;
         let s = json(
             post(

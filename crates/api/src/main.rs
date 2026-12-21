@@ -110,12 +110,16 @@ async fn serve() -> anyhow::Result<()> {
     background.spawn(events::listen(state.pool.clone(), state.events.clone()));
 
     let addr = state.config.listen_addr.clone();
+    let internal_addr = state.config.internal_listen_addr.clone();
     let web = state.config.web_dir.clone();
+    let internal = http::internal_router(state.clone());
     let router = http::router(state)?;
     let listener = TcpListener::bind(&addr).await?;
-    tracing::info!(%addr, web = ?web, "listening");
+    let internal_listener = TcpListener::bind(&internal_addr).await?;
+    tracing::info!(%addr, %internal_addr, web = ?web, "listening");
     tokio::select! {
         served = axum::serve(listener, router) => served?,
+        served = axum::serve(internal_listener, internal) => served?,
         Some(stopped) = background.join_next() => {
             anyhow::bail!("a background task stopped: {stopped:?}");
         }

@@ -32,16 +32,26 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
         .as_deref()
         .map(crate::web::router)
         .transpose()?;
+    // The internal endpoints are on their own listener ([`internal_router`]); here,
+    // where the public route reaches, they don't exist.
     let app = Router::new()
         .route(
-            "/internal/forward-auth",
-            get(crate::sessions::forward_auth).with_state(state.clone()),
+            "/internal/{*rest}",
+            axum::routing::any(|| async { refused(StatusCode::NOT_FOUND, "no such endpoint") }),
         )
         .nest("/api", api(state));
     Ok(match web {
         Some(web) => app.fallback_service(web),
         None => app,
     })
+}
+
+/// The in-cluster service, on its own port (`PEDAGOG_INTERNAL_LISTEN_ADDR`)
+/// that no public route reaches: Traefik's ForwardAuth for session hosts.
+pub fn internal_router(state: AppState) -> Router {
+    Router::new()
+        .route("/internal/forward-auth", get(crate::sessions::forward_auth))
+        .with_state(state)
 }
 
 fn api(state: AppState) -> Router {

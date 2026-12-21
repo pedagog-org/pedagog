@@ -24,6 +24,9 @@ spec:
           image: pedagog-api # overridden per overlay via kustomize images
           ports:
             - containerPort: 8080
+            # Traefik's ForwardAuth only: no public route reaches this port.
+            - name: internal
+              containerPort: 8081
           env:
             - name: DATABASE_URL
               valueFrom:

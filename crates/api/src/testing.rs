@@ -163,22 +163,31 @@ pub async fn serve_dev(pool: PgPool) -> String {
     serve_configured(pool, |c| c.dev_sign_in = true).await.0
 }
 
-/// [`serve`], with workspace sessions on at `*.ws.localhost:18443`.
-pub async fn serve_sessions(pool: PgPool) -> (String, Arc<Mutex<Vec<Mail>>>) {
-    let (url, outbox, _) = serve_configured(pool, |c| {
-        c.sessions = Some(crate::config::SessionHosts {
-            domain: "ws.localhost".into(),
-            port: Some(18443),
-        })
-    })
-    .await;
-    (url, outbox)
+/// [`serve`], with workspace sessions on at `*.ws.localhost:18443` (or off),
+/// and the internal service too: (the api's url, the internal service's,
+/// the outbox).
+pub async fn serve_sessions(pool: PgPool, on: bool) -> (String, String, Arc<Mutex<Vec<Mail>>>) {
+    let sessions = on.then(|| crate::config::SessionHosts {
+        domain: "ws.localhost".into(),
+        port: Some(18443),
+    });
+    let (url, outbox, _, internal) = serve_internal(pool, |c| c.sessions = sessions).await;
+    (url, internal, outbox)
 }
 
 async fn serve_configured(
     pool: PgPool,
     tweak: impl FnOnce(&mut Config),
 ) -> (String, Arc<Mutex<Vec<Mail>>>, JobsSeen) {
+    let (url, outbox, seen, _) = serve_internal(pool, tweak).await;
+    (url, outbox, seen)
+}
+
+/// [`serve_configured`], and the internal service: its url last.
+async fn serve_internal(
+    pool: PgPool,
+    tweak: impl FnOnce(&mut Config),
+) -> (String, Arc<Mutex<Vec<Mail>>>, JobsSeen, String) {
     let (jobs_url, seen) = stub_jobs().await;
     let (mailer, outbox) = Mailer::memory();
     let mut config = config(jobs_url);
@@ -203,8 +212,12 @@ async fn serve_configured(
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/api", listener.local_addr().unwrap());
+    let inside = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let internal = format!("http://{}", inside.local_addr().unwrap());
+    let internal_router = crate::http::internal_router(state.clone());
+    tokio::spawn(async move { axum::serve(inside, internal_router).await });
     tokio::spawn(async move { axum::serve(listener, crate::http::router(state).unwrap()).await });
-    (url, outbox, seen)
+    (url, outbox, seen, internal)
 }
 
 pub async fn post(url: &str, body: serde_json::Value, token: Option<&str>) -> reqwest::Response {
@@ -307,6 +320,7 @@ fn config(jobs_url: String) -> Config {
     Config {
         database_url: String::new(),
         listen_addr: String::new(),
+        internal_listen_addr: String::new(),
         public_url: "https://pedagog.example".into(),
         cookie_secure: true,
         smtp: Smtp {

@@ -4,6 +4,7 @@ use std::time::Duration;
 
 pub const DATABASE_URL: &str = "DATABASE_URL";
 pub const LISTEN_ADDR: &str = "PEDAGOG_LISTEN_ADDR";
+pub const INTERNAL_LISTEN_ADDR: &str = "PEDAGOG_INTERNAL_LISTEN_ADDR";
 pub const PUBLIC_URL: &str = "PEDAGOG_PUBLIC_URL";
 pub const COOKIE_SECURE: &str = "PEDAGOG_COOKIE_SECURE";
 pub const SMTP_HOST: &str = "PEDAGOG_SMTP_HOST";
@@ -23,6 +24,7 @@ pub const DEV_SIGN_IN: &str = "PEDAGOG_DEV_SIGN_IN";
 pub const SESSION_DOMAIN: &str = "PEDAGOG_SESSION_DOMAIN";
 
 const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
+const DEFAULT_INTERNAL_LISTEN: &str = "0.0.0.0:8081";
 const DEFAULT_JOBS_URL: &str = "http://pedagog-jobs.pedagog-builds.svc:8080";
 /// jobs' own default limit on an assignment archive.
 const DEFAULT_MAX_UPLOAD: usize = 50 << 20;
@@ -31,6 +33,8 @@ const DEFAULT_MAX_UPLOAD: usize = 50 << 20;
 pub struct Config {
     pub database_url: String,
     pub listen_addr: String,
+    /// In-cluster only (Traefik's ForwardAuth): never behind the public route.
+    pub internal_listen_addr: String,
     /// Where people reach the platform; used in emails.
     pub public_url: String,
     /// Mark the session cookie `Secure` (off only for plain-HTTP local dev).
@@ -196,6 +200,8 @@ impl Config {
         Ok(Self {
             database_url: required(DATABASE_URL)?,
             listen_addr: var(LISTEN_ADDR).unwrap_or_else(|| DEFAULT_LISTEN.to_owned()),
+            internal_listen_addr: var(INTERNAL_LISTEN_ADDR)
+                .unwrap_or_else(|| DEFAULT_INTERNAL_LISTEN.to_owned()),
             public_url: required(PUBLIC_URL)?.trim_end_matches('/').to_owned(),
             cookie_secure: var(COOKIE_SECURE).as_deref() != Some("false"),
             smtp: Smtp {

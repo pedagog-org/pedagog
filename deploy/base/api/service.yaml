@@ -7,5 +7,11 @@ spec:
   selector:
     app: pedagog-api
   ports:
-    - port: 8080
+    - name: http
+      port: 8080
       targetPort: 8080
+    # Traefik's ForwardAuth for session hosts; the public Ingress routes only
+    # to 8080, where /internal doesn't exist.
+    - name: internal
+      port: 8081
+      targetPort: 8081
