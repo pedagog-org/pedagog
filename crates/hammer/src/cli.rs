@@ -41,8 +41,9 @@ pub enum Command {
     /// Find users and set their global roles (admins only).
     #[command(subcommand)]
     Users(UsersCmd),
-    /// Package registries on the instance (admins only): which the recipes
-    /// define, and turning their interfaces on, up and off.
+    /// Package registries: which the recipes define and turning their
+    /// interfaces on, up and off on the instance (admins); asking one about
+    /// packages (instructors and admins, or --local).
     #[command(subcommand)]
     Registries(RegistriesCmd),
     /// Create, list and inspect courses.
@@ -397,6 +398,64 @@ pub enum RegistriesCmd {
     Upgrade { id: String },
     /// Stop a registry's interface and remove it.
     Disable { id: String },
+    /// Every version of a package a registry has.
+    Versions {
+        /// The registry (open-vsx).
+        id: String,
+        /// The package (ms-python.debugpy).
+        package: String,
+        #[command(flatten)]
+        via: ViaArgs,
+    },
+    /// The exact files for packages at exact versions, with every package
+    /// they need.
+    Lock {
+        /// The registry (open-vsx).
+        id: String,
+        /// The packages wanted.
+        #[arg(required = true, value_name = "ID@VERSION", value_parser = crate::registry_calls::parse_wanted)]
+        packages: Vec<pedagog_registry::v1::Wanted>,
+        /// What the files run on (linux-arm64, linux-x64, any); repeat for more.
+        #[arg(long = "target", required = true, value_name = "TARGET")]
+        targets: Vec<String>,
+        /// What they run in or with (vscode=1.127.0); repeat for more.
+        #[arg(long = "requires", value_name = "K=V", value_parser = crate::registries::parse_env)]
+        requires: Vec<(String, String)>,
+        #[command(flatten)]
+        via: ViaArgs,
+    },
+    /// What a registry says about packages: deprecated, delisted, a
+    /// replacement.
+    Signals {
+        /// The registry (open-vsx).
+        id: String,
+        /// The packages (none: a call that only checks the registry answers).
+        packages: Vec<String>,
+        #[command(flatten)]
+        via: ViaArgs,
+    },
+}
+
+/// Where a registry's calls go: the logged-in instance, or its interface run
+/// here.
+#[derive(clap::Args)]
+pub struct ViaArgs {
+    /// Run the registry's interface here instead of asking the instance:
+    /// for working on an interface, or recipes the instance doesn't have.
+    /// Needs podman (or PEDAGOG_ENGINE=docker) and pulls the recipes' image
+    /// for the registry. Without an instance logged in, calls run here
+    /// anyway.
+    #[arg(long)]
+    pub local: bool,
+
+    /// Run this image instead of the recipes' (an interface you've built);
+    /// implies --local.
+    #[arg(long, value_name = "REF")]
+    pub image: Option<String>,
+
+    /// Additional recipe directory for finding the image; repeatable, searched after HAMMER_RECIPES.
+    #[arg(short = 'r', long, value_name = "DIR", action = clap::ArgAction::Append)]
+    pub recipes: Vec<PathBuf>,
 }
 
 #[derive(clap::Subcommand)]

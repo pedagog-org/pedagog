@@ -5,6 +5,7 @@ mod course;
 mod download;
 mod manage;
 mod registries;
+mod registry_calls;
 mod submit;
 mod upload;
 mod vend;
@@ -83,29 +84,7 @@ fn main() -> Result<()> {
 
 fn run_plan(args: PlanArgs) -> Result<()> {
     let dirs = recipe_dirs(&args.recipes, args.quiet)?;
-    let store = RecipeStore::load(&dirs).map_err(|errs| {
-        let messages: Vec<String> = errs
-            .into_iter()
-            .map(|e| {
-                // Use only the filename to keep lines short; the full path is rarely needed
-                // for a parse error since the message identifies the problem.
-                let name = e
-                    .path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| e.path.display().to_string());
-                let mut lines = e.message.lines();
-                let first = lines.next().unwrap_or("");
-                let rest: String = lines.map(|l| format!("\n         {l}")).collect();
-                format!("  · {name}: {first}{rest}")
-            })
-            .collect();
-        miette!(
-            "failed to load {} recipe file(s):\n{}",
-            messages.len(),
-            messages.join("\n")
-        )
-    })?;
+    let store = load_recipes(&dirs)?;
 
     let spec = match (&args.assignment, &args.os) {
         (Some(path), None) => {
@@ -256,6 +235,33 @@ fn recipe_dirs(extra: &[PathBuf], quiet: bool) -> Result<Vec<PathBuf>> {
     }
 
     Ok(dirs)
+}
+
+/// The recipes in `dirs`, or every file that doesn't load.
+fn load_recipes(dirs: &[PathBuf]) -> Result<RecipeStore> {
+    RecipeStore::load(dirs).map_err(|errs| {
+        let messages: Vec<String> = errs
+            .into_iter()
+            .map(|e| {
+                // Use only the filename to keep lines short; the full path is rarely needed
+                // for a parse error since the message identifies the problem.
+                let name = e
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| e.path.display().to_string());
+                let mut lines = e.message.lines();
+                let first = lines.next().unwrap_or("");
+                let rest: String = lines.map(|l| format!("\n         {l}")).collect();
+                format!("  · {name}: {first}{rest}")
+            })
+            .collect();
+        miette!(
+            "failed to load {} recipe file(s):\n{}",
+            messages.len(),
+            messages.join("\n")
+        )
+    })
 }
 
 fn expand_tilde(path: PathBuf) -> PathBuf {
@@ -938,15 +944,81 @@ fn run_users(cmd: UsersCmd) -> Result<()> {
 }
 
 fn run_registries(cmd: RegistriesCmd) -> Result<()> {
-    let api = api()?;
     let lines = match cmd {
-        RegistriesCmd::List => registries::list(&api),
-        RegistriesCmd::Enable { id, image, env } => registries::enable(&api, &id, image, env),
-        RegistriesCmd::Upgrade { id } => registries::upgrade(&api, &id),
-        RegistriesCmd::Disable { id } => registries::disable(&api, &id),
+        RegistriesCmd::List => registries::list(&api()?),
+        RegistriesCmd::Enable { id, image, env } => registries::enable(&api()?, &id, image, env),
+        RegistriesCmd::Upgrade { id } => registries::upgrade(&api()?, &id),
+        RegistriesCmd::Disable { id } => registries::disable(&api()?, &id),
+        RegistriesCmd::Versions { id, package, via } => registry_via(&id, via)?
+            .versions(&id, &package)
+            .map(|v| registry_calls::versions_lines(&v)),
+        RegistriesCmd::Lock {
+            id,
+            packages,
+            targets,
+            requires,
+            via,
+        } => {
+            let context = pedagog_registry::v1::Context {
+                targets: targets.iter().map(|t| t.as_str().into()).collect(),
+                requires: requires.into_iter().collect(),
+            };
+            registry_via(&id, via)?
+                .lock(&id, &packages, &context)
+                .map(|l| registry_calls::lock_lines(&l))
+        }
+        RegistriesCmd::Signals { id, packages, via } => registry_via(&id, via)?
+            .signals(&id, &packages)
+            .map(|s| registry_calls::signals_lines(&s)),
     }
     .map_err(|e| miette!("{e}"))?;
     print_lines(lines)
+}
+
+/// The logged-in instance, unless `--local` or `--image`, or none is logged
+/// in: then the registry's interface run here, from the recipes' image.
+fn registry_via(id: &str, via: cli::ViaArgs) -> Result<registry_calls::Via> {
+    let local = via.local || via.image.is_some();
+    match registry_calls::choose(local, account::load()) {
+        Ok(session) => Ok(registry_calls::Via::Instance {
+            api: manage::Api::new(&session.api, session.token).map_err(|e| miette!("{e}"))?,
+            host: session.api,
+        }),
+        Err(why) => {
+            let image = match via.image {
+                Some(image) => image,
+                None => recipes_image(id, &via.recipes, why)?,
+            };
+            Ok(registry_calls::Via::Local {
+                engine: registry_calls::engine(),
+                image,
+                why,
+            })
+        }
+    }
+}
+
+/// The image the recipes name for registry `id`'s interface.
+fn recipes_image(id: &str, extra: &[PathBuf], why: registry_calls::WhyLocal) -> Result<String> {
+    let dirs = recipe_dirs(extra, true).map_err(|e| match why {
+        registry_calls::WhyLocal::NoInstance => miette!(
+            "no instance is logged in, so {id} runs here, from the recipes' image: {e}\n\
+             Or `hammer login` to ask the instance"
+        ),
+        registry_calls::WhyLocal::Asked => e,
+    })?;
+    let store = load_recipes(&dirs)?;
+    let recipe = store
+        .registries()
+        .into_iter()
+        .find(|r| r.id.as_str() == id)
+        .ok_or_else(|| miette!("the recipes define no registry {id:?}"))?;
+    match &recipe.interface.image {
+        Some(image) => Ok(image.reference.clone()),
+        None => Err(miette!(
+            "the recipes have no image for {id} (building one isn't supported yet): give one with --image"
+        )),
+    }
 }
 
 fn run_courses(cmd: CoursesCmd) -> Result<()> {
