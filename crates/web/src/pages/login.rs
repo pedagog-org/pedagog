@@ -339,7 +339,7 @@ mod browser {
     use wasm_bindgen_test::*;
 
     use super::*;
-    use crate::testing::{all, mount, settle, text};
+    use crate::testing::{all, mount, text, until};
 
     wasm_bindgen_test_configure!(run_in_browser);
 
@@ -357,7 +357,7 @@ mod browser {
         );
         assert!(button.has_attribute("disabled"));
         wait.set(0);
-        settle(50).await;
+        until("the button enabled", || !button.has_attribute("disabled")).await;
         assert!(!button.has_attribute("disabled"));
         assert_eq!(button.text_content().unwrap_or_default(), "Resend code");
         button.click();
@@ -386,7 +386,7 @@ mod browser {
         let form: web_sys::HtmlFormElement = all(&page, "form")[0].clone().unchecked_into();
         form.request_submit().unwrap();
         // No api behind the test page: the reply is refused, and says so beside the field.
-        settle(300).await;
+        until("the refusal", || !all(&page, ".field-error").is_empty()).await;
         assert_eq!(all(&page, ".field-error").len(), 1, "{}", page.inner_html());
         assert_eq!(all(&page, "#login-code").len(), 0);
     }

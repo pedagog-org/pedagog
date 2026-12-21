@@ -151,7 +151,7 @@ mod browser {
         let _owner = crate::testing::owner();
         let theme = provide();
         theme.set(Choice::Dark);
-        crate::testing::settle(50).await;
+        crate::testing::until("the dark class", root_is_dark).await;
         assert!(root_is_dark());
         assert_eq!(
             storage()
@@ -160,7 +160,7 @@ mod browser {
             Some("dark")
         );
         theme.set(Choice::Light);
-        crate::testing::settle(50).await;
+        crate::testing::until("the dark class gone", || !root_is_dark()).await;
         assert!(!root_is_dark());
         theme.set(Choice::System);
         assert_eq!(
