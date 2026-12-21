@@ -584,6 +584,75 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A one-crate workspace laid out like ours (`crates/probe`), in git's
+    /// index so [`touch_sources`] finds it.
+    fn probe_project(dir: &Path, says: &str) {
+        fs::create_dir_all(dir.join("crates/probe/src")).unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/probe\"]\nresolver = \"2\"\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("crates/probe/Cargo.toml"),
+            "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        say(dir, says);
+        ok(Command::new("git").args(["init", "-q"]).current_dir(dir)).unwrap();
+        ok(Command::new("git").args(["add", "."]).current_dir(dir)).unwrap();
+    }
+
+    fn say(dir: &Path, says: &str) {
+        let main = format!("fn main() {{ println!(\"{says}\"); }}\n");
+        fs::write(dir.join("crates/probe/src/main.rs"), main).unwrap();
+    }
+
+    /// `cargo run` in `dir` with `target`: what the probe prints.
+    fn probe_says(dir: &Path, target: &Path) -> String {
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let out = ok(without_cargo_run_env(&mut Command::new(cargo))
+            .args(["run", "-q", "--offline", "-p", "probe"])
+            .env("CARGO_TARGET_DIR", target)
+            .current_dir(dir))
+        .unwrap();
+        out.trim().to_owned()
+    }
+
+    /// Seeding's copy: an APFS clone on macOS, elsewhere a copy that also
+    /// keeps mtimes.
+    fn copy_like_seeding(from: &Path, to: &Path) {
+        if cfg!(target_os = "macos") {
+            clone_tree(from, to, None).unwrap();
+        } else {
+            ok(Command::new("cp").arg("-R").arg("-p").arg(from).arg(to)).unwrap();
+        }
+    }
+
+    /// #191, end to end: a seeded worktree whose changed source is older than
+    /// the seed's build runs the seed's code, unless its sources are touched.
+    #[test]
+    fn touching_sources_rebuilds_a_backdated_change_that_cargo_would_skip() {
+        let dir = scratch("probe");
+        let (seed, worktree) = (dir.join("seed"), dir.join("worktree"));
+        probe_project(&seed, "seed");
+        assert_eq!(probe_says(&seed, &seed.join("target")), "seed");
+
+        probe_project(&worktree, "seed");
+        copy_like_seeding(&seed.join("target"), &worktree.join("target"));
+        say(&worktree, "worktree");
+        let y2k = SystemTime::UNIX_EPOCH + Duration::from_secs(946_684_800);
+        let main = File::open(worktree.join("crates/probe/src/main.rs")).unwrap();
+        main.set_modified(y2k).unwrap();
+
+        // The control: cargo trusts the mtime and reuses the seed's build.
+        let target = worktree.join("target");
+        assert_eq!(probe_says(&worktree, &target), "seed");
+        touch_sources(&worktree).unwrap();
+        assert_eq!(probe_says(&worktree, &target), "worktree");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_failed_clone_leaves_nothing() {
         let dir = scratch("clone");
