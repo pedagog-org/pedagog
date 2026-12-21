@@ -525,6 +525,9 @@ fn worktree(pr: u32, head: &str) -> Result<PathBuf> {
             ])?;
         }
     }
+    // Every review builds into one target/: without this, a checkout older
+    // than another PR's build would reuse that PR's code.
+    crate::seed::touch_sources(&dir)?;
     println!("{} at {}", dir.display(), &head[..head.len().min(12)]);
     Ok(dir)
 }
