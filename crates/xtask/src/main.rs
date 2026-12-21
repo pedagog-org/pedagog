@@ -2,6 +2,7 @@
 //! personas, end-to-end tests, pre-commit checks), so none of them is a shell
 //! script. `just` recipes call these.
 
+mod registry_dev;
 mod review;
 
 use std::path::Path;
@@ -130,6 +131,9 @@ enum Task {
         #[arg(long)]
         assignment: Option<String>,
     },
+    /// Build and test `registries/<ID>` against this checkout's contract crate
+    /// (crates/registry) instead of its git pin, then restore its Cargo.lock.
+    RegistryDev { id: String },
     /// Run an assignment image: WORKDIR (default .) at /workspace, PORT (default 8080) exposed.
     Run {
         assignment: String,
@@ -490,6 +494,7 @@ fn run(task: Task) -> Result<()> {
             fresh,
             assignment,
         } => review::review(pr, fresh, assignment.as_deref()),
+        Task::RegistryDev { id } => registry_dev::registry_dev(&id),
         Task::E2e {
             reuse,
             web_dev,
