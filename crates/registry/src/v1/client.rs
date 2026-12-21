@@ -7,7 +7,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use super::wire::{self, Head, Operation, Outcome, Request, Response};
-use super::{CONTRACT, CallError, Context, File, Locked, Signal, Verified, Version, Wanted};
+use super::{CONTRACT, CallError, Context, File, Lock, Signal, Verified, Version, Wanted};
 
 /// Calls a registry interface, one operation per run.
 pub struct Client<R> {
@@ -40,17 +40,12 @@ impl<R: Runner> Client<R> {
         Ok(answer.versions)
     }
 
-    pub async fn lock(
-        &self,
-        wanted: &[Wanted],
-        context: &Context,
-    ) -> Result<Vec<Locked>, CallError> {
+    pub async fn lock(&self, wanted: &[Wanted], context: &Context) -> Result<Lock, CallError> {
         let operation = Operation::Lock {
             wanted: wanted.to_vec(),
             context: context.clone(),
         };
-        let answer: wire::Lock = self.call(operation, &[]).await?;
-        Ok(answer.locked)
+        self.call(operation, &[]).await
     }
 
     /// Checks the file downloaded to `path` (and its signature, if apart)

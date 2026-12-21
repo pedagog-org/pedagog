@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use pedagog_registry::v1::{
-    CallError, Client, Context, Error, ProcessRunner, SignalKind, Target, Verified, Wanted,
+    CallError, Client, Context, Error, Note, ProcessRunner, SignalKind, Target, Verified, Wanted,
 };
 
 fn block_on<F: Future>(future: F) -> F::Output {
@@ -65,15 +65,15 @@ fn versions() {
 #[test]
 fn lock_includes_dependencies_per_target() {
     block_on(async {
-        let locked = fake()
+        let lock = fake()
             .lock(
                 &ok_ext(),
                 &context(&[Target::LinuxArm64, Target::LinuxX64], "1.127.0"),
             )
             .await
             .unwrap();
-        let [ok, dep] = locked.as_slice() else {
-            panic!("{locked:?}");
+        let [ok, dep] = lock.locked.as_slice() else {
+            panic!("{lock:?}");
         };
         assert!(ok.requested);
         assert_eq!(ok.depends, ["dep.ext"]);
@@ -93,17 +93,25 @@ fn lock_includes_dependencies_per_target() {
         let any = &dep.files[&Target::Any];
         assert_eq!(any.provenance, None, "unsigned");
         assert_eq!(any.download.url, "https://fake.example/dep.ext-0.1.0.vsix");
+
+        assert_eq!(
+            lock.notes,
+            [Note {
+                id: Some("ok.ext".into()),
+                text: "gone.ext isn't in this registry, so it's left out of the pack".into(),
+            }]
+        );
     });
 }
 
 #[test]
 fn verify_passes_files_by_path() {
     block_on(async {
-        let locked = fake()
+        let lock = fake()
             .lock(&ok_ext(), &context(&[Target::LinuxX64], "1.127.0"))
             .await
             .unwrap();
-        let file = &locked[0].files[&Target::LinuxX64];
+        let file = &lock.locked[0].files[&Target::LinuxX64];
         let dir = scratch("verify");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(&file.name);

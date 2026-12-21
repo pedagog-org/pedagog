@@ -124,6 +124,27 @@ pub struct Locked {
     pub files: BTreeMap<Target, File>,
 }
 
+/// What `lock` answers: the packages, and anything people should know about
+/// how they were resolved.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lock {
+    pub locked: Vec<Locked>,
+    /// Added after contract 1 began: older interfaces send none, and older
+    /// clients ignore them.
+    #[serde(default)]
+    pub notes: Vec<Note>,
+}
+
+/// One short sentence for people, such as a pack member the registry
+/// doesn't have and so left out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    /// The package it's about, if one.
+    #[serde(default)]
+    pub id: Option<String>,
+    pub text: String,
+}
+
 /// A file to download and check.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Download {
@@ -321,6 +342,40 @@ mod tests {
             back.data.read::<Vec<u8>>(),
             Err(Error::Invalid { .. })
         ));
+    }
+
+    #[test]
+    fn lock_notes_round_trip_and_are_optional() {
+        let lock = Lock {
+            locked: vec![],
+            notes: vec![
+                Note {
+                    id: Some("ms-python.python".into()),
+                    text: "Open VSX has no ms-python.vscode-pylance".into(),
+                },
+                Note {
+                    id: None,
+                    text: "about the whole lock".into(),
+                },
+            ],
+        };
+        let value = serde_json::to_value(&lock).unwrap();
+        assert_eq!(
+            value["notes"],
+            json!([
+                { "id": "ms-python.python", "text": "Open VSX has no ms-python.vscode-pylance" },
+                { "id": null, "text": "about the whole lock" },
+            ])
+        );
+        assert_eq!(serde_json::from_value::<Lock>(value).unwrap(), lock);
+
+        let quiet = Lock::default();
+        assert_eq!(
+            serde_json::from_str::<Lock>(&serde_json::to_string(&quiet).unwrap()).unwrap(),
+            quiet
+        );
+        let bare: Note = serde_json::from_value(json!({ "text": "x" })).unwrap();
+        assert_eq!(bare.id, None);
     }
 
     #[test]

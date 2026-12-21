@@ -19,8 +19,8 @@ pub use error::{CallError, Error};
 pub use http::HttpRunner;
 pub use serve::serve;
 pub use types::{
-    Context, Download, File, Locked, Opaque, Provenance, Signal, SignalKind, Target, Verified,
-    Version, Wanted,
+    Context, Download, File, Lock, Locked, Note, Opaque, Provenance, Signal, SignalKind, Target,
+    Verified, Version, Wanted,
 };
 
 /// This module's contract number, carried by every request and response.
@@ -33,12 +33,12 @@ pub trait Registry {
     fn versions(&self, id: &str) -> impl Future<Output = Result<Vec<Version>, Error>> + Send;
 
     /// The exact files for what's wanted in this context, everything they need
-    /// included, each package once.
+    /// included, each package once, with notes on anything left out.
     fn lock(
         &self,
         wanted: &[Wanted],
         context: &Context,
-    ) -> impl Future<Output = Result<Vec<Locked>, Error>> + Send;
+    ) -> impl Future<Output = Result<Lock, Error>> + Send;
 
     /// Whether the file downloaded to `path` matches `file`'s provenance, with
     /// its signature (when it has one apart from the file) at `signature`.
