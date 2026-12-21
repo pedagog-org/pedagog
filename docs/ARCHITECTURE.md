@@ -648,8 +648,13 @@ PyPI), each with a small registry interface Pedagog calls through a versioned Ru
 ([plan](plans/2026-12-19-packages-and-registries.md),
 [interfaces](plans/2026-12-20-registry-interfaces.md)). Only the contract exists so far:
 `crates/registry` (`pedagog-registry`), small (serde and tokio, unless a feature is on)
-because registry interfaces depend on it. Each interface will have its own repo, mounted
-as a submodule at `registries/<id>`.
+because registry interfaces depend on it. Each interface has its own repo, mounted as a
+submodule at `registries/<id>`: so far `registries/open-vsx`
+(`pedagog-org/registry-open-vsx`). An interface takes the contract crate by a git pin
+(`rev`, locked by its `Cargo.lock`), so a contract change means bumping the rev there.
+Before that, `cargo xtask registry-dev <id>` builds and tests the interface against this
+checkout's `crates/registry` (a cargo `--config` patch of the git source), then restores
+its `Cargo.lock`, so nothing changes in the interface's repo.
 
 - **One module per contract version** (`v1`, later `v2`). Each has the types, the
   `Registry` trait, `serve` and `Client`. Everything is async: an interface implements
