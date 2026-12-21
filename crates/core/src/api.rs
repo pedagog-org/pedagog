@@ -1298,3 +1298,83 @@ pub struct Heartbeat {
     /// RFC 3339.
     pub last_tab: String,
 }
+
+/// `GET /api/session/stream` (the daemon, with its session's token): server-sent
+/// events, each named by one of these, with its JSON.
+pub mod stream {
+    /// [`super::StreamState`]: first, then whenever the session changes. The
+    /// last one, once the session has stopped, ends the stream.
+    pub const STATE: &str = "state";
+    /// [`super::StreamClock`]: the server's time, every few seconds.
+    pub const CLOCK: &str = "clock";
+    /// [`super::StreamNotice`]: staff (or the clock) changed the attempt.
+    pub const NOTICE: &str = "notice";
+}
+
+/// The daemon's session as the server has it, and the server's time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamState {
+    /// The server's time (RFC 3339, with milliseconds).
+    pub now: String,
+    pub session: SessionView,
+}
+
+/// The server's time (RFC 3339, with milliseconds).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamClock {
+    pub now: String,
+}
+
+/// A change to the attempt the student is told about in VS Code: `what` is
+/// its History kind (`time_added`, `end_set`, `stopped`, `continued`,
+/// `ended`, `restarted`), with staff's message if they left one. Staff's own
+/// notes stay in History.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamNotice {
+    pub what: String,
+    /// When the server sent it (RFC 3339).
+    pub at: String,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+/// The daemon's localhost API, for the `pedagog` command and the extension.
+/// Anything in the pod can call it, as the student could: it never does what
+/// the student couldn't do themselves.
+///
+/// - `GET /health`: 200 while the daemon runs;
+/// - `GET /v1/state`: [`LocalState`];
+/// - `GET /v1/clock`: [`LocalClock`];
+/// - later: `POST /v1/submit` and `/v1/end` (the command, step 9), and
+///   `GET /v1/restore` and `POST /v1/restore` (snapshots, step 8b), each
+///   passed on to the api with the session's token.
+pub mod local {
+    /// Where the daemon listens, in the pod's network namespace.
+    pub const ADDR: &str = "127.0.0.1:7417";
+}
+
+/// `GET /v1/state` on the daemon.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalState {
+    /// The daemon's stream to the api is open.
+    pub connected: bool,
+    /// The session, as the api last said.
+    pub session: Option<SessionView>,
+    pub clock: LocalClock,
+    /// code-server answers its `/healthz`.
+    pub workspace_up: bool,
+    /// What the api has said since the daemon started, oldest first (the
+    /// last 50).
+    pub notices: Vec<StreamNotice>,
+}
+
+/// `GET /v1/clock` on the daemon: the server's time, mirrored.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalClock {
+    /// The server's time now (RFC 3339), once the api has said it.
+    pub now: Option<String>,
+    /// When the attempt ends (RFC 3339), if it has an end.
+    pub ends_at: Option<String>,
+    /// Milliseconds left until then, never below 0.
+    pub left_ms: Option<i64>,
+}
