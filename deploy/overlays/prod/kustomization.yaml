@@ -22,8 +22,8 @@ images:
     newName: REPLACE-WITH-REGISTRY-IP:5000/pedagog/api
     newTag: REPLACE-WITH-RELEASE
 
-# jobs-init is the same release as jobs: its tag follows the jobs image's (the
-# third ":"-separated part, after the registry's port).
+# jobs-init and the daemon are the same release as jobs: their tags follow the
+# jobs image's (the third ":"-separated part, after the registry's port).
 replacements:
   - source:
       kind: Deployment
@@ -38,6 +38,7 @@ replacements:
           name: pedagog-jobs
         fieldPaths:
           - spec.template.spec.containers.[name=jobs].env.[name=PEDAGOG_JOBS_INIT_IMAGE].value
+          - spec.template.spec.containers.[name=jobs].env.[name=PEDAGOG_SESSION_DAEMON_IMAGE].value
         options:
           delimiter: ":"
           index: 2

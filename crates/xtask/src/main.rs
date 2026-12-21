@@ -342,6 +342,15 @@ fn run(task: Task) -> Result<()> {
                     "localhost/pedagog/jobs-init:dev",
                     "jobs-init-image.tar",
                 )?;
+                // The session daemon comes from the same build; new session
+                // pods take it up (nothing to restart).
+                load(
+                    &root(),
+                    "crates/jobs/Containerfile",
+                    Some("daemon"),
+                    "localhost/pedagog/daemon:dev",
+                    "daemon-image.tar",
+                )?;
             }
             if image == "api" || image == "all" {
                 load(

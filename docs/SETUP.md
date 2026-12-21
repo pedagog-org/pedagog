@@ -347,13 +347,16 @@ Build and push the `jobs` images, then point the overlay at them (substitute you
 registry IP from `kubectl get svc registry-service -n pedagog-data`). `pedagog/jobs`
 is the service, with the recipes baked in; `pedagog/jobs-init` (~66 MB) has only its
 binary, for the initContainers of every test run and build, so a node pulls the big
-image only for builds:
+image only for builds; `pedagog/daemon` runs beside code-server in every workspace
+session's pod:
 
 ```sh
 podman build -f crates/jobs/Containerfile -t <registry-ip>:5000/pedagog/jobs:dev .
 podman build -f crates/jobs/Containerfile --target init -t <registry-ip>:5000/pedagog/jobs-init:dev .
+podman build -f crates/jobs/Containerfile --target daemon -t <registry-ip>:5000/pedagog/daemon:dev .
 podman push <registry-ip>:5000/pedagog/jobs:dev
 podman push <registry-ip>:5000/pedagog/jobs-init:dev
+podman push <registry-ip>:5000/pedagog/daemon:dev
 ```
 
 Then edit for your target overlay:
@@ -694,10 +697,11 @@ this: Kubernetes restarts the pod on the same version.
    podman build -f crates/api/Containerfile -t $R/api:$TAG .
    podman build -f crates/jobs/Containerfile -t $R/jobs:$TAG .
    podman build -f crates/jobs/Containerfile --target init -t $R/jobs-init:$TAG .
-   for i in api jobs jobs-init; do podman push $R/$i:$TAG; done
+   podman build -f crates/jobs/Containerfile --target daemon -t $R/daemon:$TAG .
+   for i in api jobs jobs-init daemon; do podman push $R/$i:$TAG; done
    ```
 
-2. **Point the overlay at them:** both images' `newTag` (jobs-init's follows jobs'):
+2. **Point the overlay at them:** both images' `newTag` (jobs-init's and the daemon's follow jobs'):
 
    ```sh
    sed -i.bak "s/newTag: .*/newTag: $TAG/" deploy/overlays/prod/kustomization.yaml

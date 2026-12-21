@@ -5,6 +5,17 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
+pedagog-core = { path = "../core" }
+axum = { workspace = true }
+reqwest = { workspace = true }
+# reqwest's rustls on ring, chosen explicitly as the api and jobs do.
+rustls = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+time = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true

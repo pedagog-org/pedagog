@@ -1,6 +1,7 @@
 # jobs (in pedagog-builds) runs the sessions controller: each attempt's pod,
 # volume, Service and IngressRoute, the final-copy Job, and session.network's
-# policies. Session pods get no service account token.
+# policies. It makes each session's token Secret (for its daemon) but never
+# reads Secrets. Session pods get no service account token.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -13,6 +14,10 @@ rules:
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
+  # each session's token, owned by its pod (so it goes with it)
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
   - apiGroups: ["traefik.io"]
     resources: ["ingressroutes"]
     verbs: ["create", "get", "list", "watch", "patch", "delete"]

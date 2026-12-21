@@ -25,6 +25,9 @@ spec:
               value: "on"
             - name: PEDAGOG_SESSION_DOMAIN
               value: ws.localhost:18443
+            # Beside code-server in every session pod (kind-load jobs loads it).
+            - name: PEDAGOG_SESSION_DAEMON_IMAGE
+              value: localhost/pedagog/daemon:dev
           volumeMounts:
             - name: recipes-src
               mountPath: /host/recipes

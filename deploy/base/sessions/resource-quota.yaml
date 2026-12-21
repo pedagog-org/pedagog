@@ -1,6 +1,7 @@
 # Bounds sessions apart from builds and grading. The sessions controller admits
 # queued starts against it, so it's the number of sessions at once: eight at the
-# defaults. Raise it with your nodes.
+# defaults, each with its daemon (10m and 32Mi requested, 100m and 64Mi limit).
+# Raise it with your nodes.
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -8,7 +9,7 @@ metadata:
   namespace: pedagog-sessions
 spec:
   hard:
-    requests.cpu: "2"
-    requests.memory: 4Gi
-    limits.cpu: "8"
-    limits.memory: 12Gi
+    requests.cpu: 2080m
+    requests.memory: 4352Mi
+    limits.cpu: 8800m
+    limits.memory: 12800Mi
