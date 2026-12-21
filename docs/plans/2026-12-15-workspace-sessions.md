@@ -63,10 +63,11 @@ Detail: [Extra time and changing time while sessions run](https://github.com/ped
   - The close doesn't move; staff set their own close.
   - Staff are warned when someone's limit won't fit their window.
 - **Adding time:**
-  - + time per attempt, or for everyone running, by instructors and graders. It may pass the close.
-  - − time: instructors only, ending no sooner than now + 2 minutes.
-- **Set end time** (instructors): a specific end for the attempt.
-- **Stop for later and Continue** (instructors):
+  - Graders and instructors do every session action alike: time, the end, Stop for later, Continue, End, Restart and messages.
+  - + time per attempt, or for everyone running. It may pass the close.
+  - − time: ending no sooner than now + 2 minutes.
+- **Set end time:** a specific end for the attempt (no sooner than now + 2 minutes).
+- **Stop for later and Continue:**
   - Stopping closes the workspace and keeps the remaining time.
   - Continue grants that time, N minutes, or until a set time. For the first two, the clock starts when the student next opens the workspace.
 - **A message to the student** can go with End and Stop for later. It's shown as the session closes and on their pages, emailed, and kept in History.
@@ -254,7 +255,7 @@ Decided with the user on 2026-12-20.
   - uploads for checkpoints, snapshots and submissions (manifest plus missing blobs);
   - restore manifests;
   - heartbeats.
-- **ForwardAuth:** `GET /internal/forward-auth` checks the host's cookie against `workspace_sessions` (owner or instructor view, running, before its end, newest tab).
+- **ForwardAuth:** `GET /internal/forward-auth`, on the api's internal port (8081) that no public route reaches, checks the host's cookie against `workspace_sessions` (owner or instructor view, running, before its end, newest tab).
 - **Admin:** `DELETE …/attempts/{id}/files` with a reason.
 - **Types:** everything is typed in `core::api`, like the results pages.
 
