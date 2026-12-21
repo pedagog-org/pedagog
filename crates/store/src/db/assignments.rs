@@ -84,13 +84,16 @@ pub async fn assignment(
     .await
 }
 
-pub async fn assignment_by_id(pool: &PgPool, id: i64) -> sqlx::Result<Option<Assignment>> {
+pub async fn assignment_by_id<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    id: i64,
+) -> sqlx::Result<Option<Assignment>> {
     sqlx::query_as!(
         Assignment,
         "SELECT id, course_id, slug, name, current_build_id FROM assignments WHERE id = $1",
         id
     )
-    .fetch_optional(pool)
+    .fetch_optional(db)
     .await
 }
 
@@ -399,8 +402,8 @@ pub async fn finish_build(
 }
 
 /// Save the settings of a build from before they were recorded at dispatch.
-pub async fn set_build_settings(
-    pool: &PgPool,
+pub async fn set_build_settings<'e>(
+    db: impl sqlx::PgExecutor<'e>,
     build: i64,
     settings: &BuildSettings,
 ) -> sqlx::Result<()> {
@@ -414,7 +417,7 @@ pub async fn set_build_settings(
         settings.egress,
         settings.submission
     )
-    .execute(pool)
+    .execute(db)
     .await?;
     Ok(())
 }
@@ -434,9 +437,12 @@ pub async fn start_validation<'e>(db: impl sqlx::PgExecutor<'e>, build: i64) -> 
 }
 
 /// One attempt by id, whatever its assignment.
-pub async fn build_by_id(pool: &PgPool, build: i64) -> sqlx::Result<Option<AssignmentBuild>> {
+pub async fn build_by_id<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    build: i64,
+) -> sqlx::Result<Option<AssignmentBuild>> {
     select_builds!("WHERE id = $1", build)
-        .fetch_optional(pool)
+        .fetch_optional(db)
         .await?
         .map(AssignmentBuild::try_from)
         .transpose()
@@ -905,14 +911,17 @@ pub async fn uploads_without_builds(pool: &PgPool) -> sqlx::Result<Vec<Assignmen
 }
 
 /// One upload by id.
-pub async fn get_upload(pool: &PgPool, upload: i64) -> sqlx::Result<Option<AssignmentUpload>> {
+pub async fn get_upload<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    upload: i64,
+) -> sqlx::Result<Option<AssignmentUpload>> {
     sqlx::query_as!(
         AssignmentUpload,
         "SELECT id, assignment_id, tree_hash, object_key, size_bytes
            FROM assignment_uploads WHERE id = $1",
         upload
     )
-    .fetch_optional(pool)
+    .fetch_optional(db)
     .await
 }
 

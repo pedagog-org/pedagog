@@ -994,7 +994,10 @@ pub struct RunContext {
     pub regrade_batch_id: Option<i64>,
 }
 
-pub async fn run_context(pool: &PgPool, run: i64) -> sqlx::Result<Option<RunContext>> {
+pub async fn run_context<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    run: i64,
+) -> sqlx::Result<Option<RunContext>> {
     sqlx::query_as!(
         RunContext,
         "SELECT g.id AS run_id, s.id AS submission_id, s.assignment_id, a.course_id, a.slug,
@@ -1007,7 +1010,7 @@ pub async fn run_context(pool: &PgPool, run: i64) -> sqlx::Result<Option<RunCont
           WHERE g.id = $1",
         run
     )
-    .fetch_optional(pool)
+    .fetch_optional(db)
     .await
 }
 

@@ -13,7 +13,7 @@ use std::str::FromStr;
 use pedagog_core::clock::{Attempt as ClockAttempt, Clock, EndedBy, millis};
 use pedagog_core::counting::out_of_attempts;
 use pedagog_core::recipe::limits::Limit;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{Connection, PgConnection, PgPool};
 
 use crate::db::history::{self, HistoryKind};
 use crate::db::submissions::Refused;
@@ -516,13 +516,13 @@ pub async fn latest(pool: &PgPool, assignment_id: i64, user: i64) -> sqlx::Resul
 
 /// Attempts whose clock may be running (neither ended nor stopped for
 /// later), with their live session if any: what the controller checks.
-pub async fn open(pool: &PgPool) -> sqlx::Result<Vec<Context>> {
+pub async fn open<'e>(db: impl sqlx::PgExecutor<'e>) -> sqlx::Result<Vec<Context>> {
     contexts(
         select_contexts!(
             "s.stopped_at IS NULL",
             "WHERE a.state NOT IN ('ended', 'paused') ORDER BY a.id"
         )
-        .fetch_all(pool)
+        .fetch_all(db)
         .await?,
     )
 }
@@ -633,7 +633,12 @@ pub async fn admitted(
 /// starts if this is its first (or a Continue's time starts now). False if
 /// it was already ready or has stopped.
 pub async fn mark_ready(pool: &PgPool, session: i64) -> sqlx::Result<bool> {
-    let mut tx = pool.begin().await?;
+    mark_ready_in(&mut *pool.acquire().await?, session).await
+}
+
+/// [`mark_ready`] on `conn` (inside its transaction, if it has one).
+pub async fn mark_ready_in(conn: &mut PgConnection, session: i64) -> sqlx::Result<bool> {
+    let mut tx = conn.begin().await?;
     let Some(attempt) = sqlx::query_scalar!(
         "UPDATE workspace_sessions SET ready_at = now()
           WHERE id = $1 AND ready_at IS NULL AND stopped_at IS NULL
@@ -687,7 +692,16 @@ async fn stop_live(
 /// Stop a live session whose workspace went idle, was lost or couldn't
 /// start: its attempt can be started again (its clock, if timed, runs on).
 pub async fn stop(pool: &PgPool, session: i64, reason: StopReason) -> sqlx::Result<bool> {
-    let mut tx = pool.begin().await?;
+    stop_in(&mut *pool.acquire().await?, session, reason).await
+}
+
+/// [`stop`] on `conn` (inside its transaction, if it has one).
+pub async fn stop_in(
+    conn: &mut PgConnection,
+    session: i64,
+    reason: StopReason,
+) -> sqlx::Result<bool> {
+    let mut tx = conn.begin().await?;
     let Some(attempt) = sqlx::query_scalar!(
         "SELECT attempt_id FROM workspace_sessions WHERE id = $1 AND stopped_at IS NULL",
         session
@@ -757,7 +771,18 @@ pub async fn end(
     message: Option<&str>,
     change: Change<'_>,
 ) -> sqlx::Result<bool> {
-    let mut tx = pool.begin().await?;
+    end_in(&mut *pool.acquire().await?, attempt, how, message, change).await
+}
+
+/// [`end`] on `conn` (inside its transaction, if it has one).
+pub async fn end_in(
+    conn: &mut PgConnection,
+    attempt: i64,
+    how: EndedHow,
+    message: Option<&str>,
+    change: Change<'_>,
+) -> sqlx::Result<bool> {
+    let mut tx = conn.begin().await?;
     let ended = sqlx::query!(
         "UPDATE attempts SET state = 'ended', ended_at = now(), ended_how = $2,
                 message = COALESCE($3, message)
