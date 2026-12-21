@@ -400,21 +400,7 @@ pub fn base_policies(blocked_cidrs: &[String]) -> Vec<NetworkPolicy> {
         }]),
         ports: Some(vec![port("TCP", 3900)]),
     };
-    let internet = NetworkPolicyEgressRule {
-        to: Some(
-            ["0.0.0.0/0", "::/0"]
-                .iter()
-                .map(|all| NetworkPolicyPeer {
-                    ip_block: Some(IPBlock {
-                        cidr: (*all).to_string(),
-                        except: Some(excluded(blocked_cidrs, all.contains(':'))),
-                    }),
-                    ..Default::default()
-                })
-                .collect(),
-        ),
-        ports: None,
-    };
+    let internet = internet(blocked_cidrs);
     vec![
         policy("validate-base", has_label(NETWORK_LABEL), vec![dns, garage]),
         policy(
@@ -423,6 +409,25 @@ pub fn base_policies(blocked_cidrs: &[String]) -> Vec<NetworkPolicy> {
             vec![internet],
         ),
     ]
+}
+
+/// Any public address (IPv4 and IPv6), never the private ranges or `blocked`.
+pub(crate) fn internet(blocked: &[String]) -> NetworkPolicyEgressRule {
+    NetworkPolicyEgressRule {
+        to: Some(
+            ["0.0.0.0/0", "::/0"]
+                .iter()
+                .map(|all| NetworkPolicyPeer {
+                    ip_block: Some(IPBlock {
+                        cidr: (*all).to_string(),
+                        except: Some(excluded(blocked, all.contains(':'))),
+                    }),
+                    ..Default::default()
+                })
+                .collect(),
+        ),
+        ports: None,
+    }
 }
 
 /// The private ranges plus `blocked`, for one address family.

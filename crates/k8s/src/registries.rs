@@ -3,7 +3,8 @@
 //! Deployment, so deleting the Deployment removes both. The interface runs
 //! `<entrypoint> listen` as the image's own non-root user, with a read-only
 //! root filesystem and an `emptyDir` at `/tmp`. The namespace's policies
-//! fence it (DNS and the public internet out; the api and jobs in).
+//! fence it: the manifests let the api and jobs in and DNS out, and jobs
+//! applies [`internet_policy`] (with the instance's blocked ranges).
 
 use std::collections::BTreeMap;
 
@@ -13,6 +14,7 @@ use k8s_openapi::api::core::v1::{
     PodSecurityContext, PodSpec, PodTemplateSpec, Probe, ResourceRequirements, SeccompProfile,
     SecurityContext, Service, ServicePort, ServiceSpec, Volume, VolumeMount,
 };
+use k8s_openapi::api::networking::v1::{NetworkPolicy, NetworkPolicySpec};
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta, OwnerReference};
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
@@ -33,6 +35,9 @@ const SCRATCH_SIZE: &str = "256Mi";
 /// A rollout not done in this long has failed.
 pub const PROGRESS_DEADLINE_SECS: i32 = 300;
 const FIELD_MANAGER: &str = "pedagog-jobs";
+
+/// The namespace's internet egress policy, which jobs applies.
+pub const INTERNET_POLICY: &str = "to-internet";
 
 /// Variables the interface is given by Pedagog, never by an admin.
 pub const RESERVED_ENV_PREFIX: &str = "PEDAGOG_";
@@ -234,6 +239,25 @@ pub(crate) fn service(id: &str, owner: &Deployment) -> Service {
     }
 }
 
+/// Every interface may reach any public address, never the private ranges
+/// or `blocked` (`PEDAGOG_BLOCKED_CIDRS`), as for test runs with
+/// `mode: allow`. Host rules wait for Cilium.
+pub fn internet_policy(blocked: &[String]) -> NetworkPolicy {
+    NetworkPolicy {
+        metadata: ObjectMeta {
+            name: Some(INTERNET_POLICY.into()),
+            labels: Some(BTreeMap::from([("app".to_owned(), APP.to_owned())])),
+            ..Default::default()
+        },
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(LabelSelector::default()),
+            policy_types: Some(vec!["Egress".into()]),
+            egress: Some(vec![crate::validate::internet(blocked)]),
+            ingress: None,
+        }),
+    }
+}
+
 /// Why a pod of the current spec won't come up, if it won't by itself.
 fn stuck(pod: &Pod, image: &str) -> Option<String> {
     let statuses = pod.status.as_ref()?.container_statuses.as_ref()?;
@@ -402,6 +426,19 @@ impl Registries {
         Ok(())
     }
 
+    /// Install (or update) the namespace's internet egress policy.
+    pub async fn apply_fence(&self, blocked: &[String]) -> kube::Result<()> {
+        self.client
+            .network_policies()
+            .patch(
+                INTERNET_POLICY,
+                &PatchParams::apply(FIELD_MANAGER).force(),
+                &Patch::Apply(internet_policy(blocked)),
+            )
+            .await
+            .map(drop)
+    }
+
     /// Delete a registry's Deployment (its Service and pods go with it).
     pub async fn delete(&self, name: &str) -> kube::Result<()> {
         let dp = DeleteParams {
@@ -480,6 +517,68 @@ mod tests {
             (limits["cpu"].0.as_str(), limits["memory"].0.as_str()),
             ("500m", "256Mi")
         );
+    }
+
+    fn excepted(policy: &NetworkPolicy) -> Vec<(String, Vec<String>)> {
+        let spec = policy.spec.clone().unwrap();
+        assert_eq!(
+            spec.policy_types.as_deref(),
+            Some(&["Egress".to_owned()][..])
+        );
+        assert_eq!(
+            spec.pod_selector,
+            Some(LabelSelector::default()),
+            "every pod"
+        );
+        let rules = spec.egress.unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].ports, None, "any port");
+        rules[0]
+            .to
+            .clone()
+            .unwrap()
+            .into_iter()
+            .map(|p| {
+                let block = p.ip_block.unwrap();
+                (block.cidr, block.except.unwrap())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn interfaces_reach_only_public_addresses() {
+        let policy = internet_policy(&[]);
+        assert_eq!(policy.metadata.name.as_deref(), Some(INTERNET_POLICY));
+        assert_eq!(
+            excepted(&policy),
+            [
+                (
+                    "0.0.0.0/0".to_owned(),
+                    [
+                        "10.0.0.0/8",
+                        "172.16.0.0/12",
+                        "192.168.0.0/16",
+                        "100.64.0.0/10",
+                        "169.254.0.0/16"
+                    ]
+                    .map(str::to_owned)
+                    .to_vec()
+                ),
+                (
+                    "::/0".to_owned(),
+                    ["fc00::/7", "fe80::/10"].map(str::to_owned).to_vec()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_instances_blocked_ranges_are_fenced_off_too() {
+        let blocked = ["203.0.113.0/24", "2001:db8::/32", "10.0.0.0/8"].map(str::to_owned);
+        let [(_, v4), (_, v6)] = excepted(&internet_policy(&blocked)).try_into().unwrap();
+        assert_eq!(v4.len(), 6, "a private range isn't listed twice");
+        assert_eq!(v4.last().map(String::as_str), Some("203.0.113.0/24"));
+        assert_eq!(v6, ["fc00::/7", "fe80::/10", "2001:db8::/32"]);
     }
 
     #[test]
