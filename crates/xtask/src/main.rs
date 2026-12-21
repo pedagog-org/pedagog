@@ -53,7 +53,8 @@ enum Task {
         #[arg(value_parser = ["jobs", "api", "all"])]
         image: String,
     },
-    /// Apply the kind overlay, then let the node pull from the in-cluster registry.
+    /// Apply the kind overlay, let the node pull from the in-cluster registry,
+    /// and wait until jobs has stored the ingredients the recipes pin.
     KindDeploy,
     /// Upgrade kind to this checkout as production upgrades: build the images,
     /// stop api and jobs, load the images, apply the overlay, start both (the
@@ -360,7 +361,10 @@ fn run(task: Task) -> Result<()> {
             }
             Ok(())
         }
-        Task::KindDeploy => kind_deploy(&root()),
+        Task::KindDeploy => {
+            kind_deploy(&root())?;
+            wait_ingredients()
+        }
         Task::KindUpgrade => upgrade::kind_upgrade(),
         Task::KindAddAdmin { email } => shown(&mut kubectl(&[
             "-n",
@@ -926,6 +930,77 @@ fn kind_deploy(dir: &Path) -> Result<()> {
     registry_access()
 }
 
+/// What jobs' log says of the ingredients the recipes pin.
+#[derive(Debug, PartialEq, Eq)]
+enum Ingredients {
+    Ready,
+    Syncing,
+    /// A pass left some missing; jobs tries again in ten minutes.
+    Failed(Vec<String>),
+}
+
+fn ingredients_in(log: &str) -> Ingredients {
+    if log.lines().any(|l| l.contains("ingredients ready")) {
+        return Ingredients::Ready;
+    }
+    let failed: Vec<String> = log
+        .lines()
+        .filter(|l| {
+            l.contains("an ingredient couldn't be stored")
+                || l.contains("syncing ingredients failed")
+        })
+        .map(str::to_owned)
+        .collect();
+    if failed.is_empty() {
+        Ingredients::Syncing
+    } else {
+        Ingredients::Failed(failed)
+    }
+}
+
+/// Wait until jobs has stored every ingredient the recipes pin, so the first
+/// builds don't fail on one that isn't there yet.
+fn wait_ingredients() -> Result<()> {
+    const WITHIN: std::time::Duration = std::time::Duration::from_secs(600);
+    shown(&mut kubectl(&[
+        "-n",
+        "pedagog-builds",
+        "rollout",
+        "status",
+        "deploy/pedagog-jobs",
+        "--timeout=300s",
+    ]))?;
+    let start = std::time::Instant::now();
+    println!("waiting for jobs to store the ingredients the recipes pin");
+    loop {
+        let log = ok(&mut kubectl(&[
+            "-n",
+            "pedagog-builds",
+            "logs",
+            "deploy/pedagog-jobs",
+        ]))?;
+        match ingredients_in(&log) {
+            Ingredients::Ready => {
+                println!("ingredients ready ({}s)", start.elapsed().as_secs());
+                return Ok(());
+            }
+            Ingredients::Failed(lines) => {
+                return Err(format!(
+                    "deployed, but jobs couldn't store every ingredient; builds that need one fail until its next try, in ten minutes:\n{}",
+                    lines.join("\n")
+                ));
+            }
+            Ingredients::Syncing if start.elapsed() > WITHIN => {
+                return Err(format!(
+                    "deployed, but jobs didn't say `ingredients ready` within {}s (an image older than this checkout never says it: cargo xtask kind-load jobs)",
+                    WITHIN.as_secs()
+                ));
+            }
+            Ingredients::Syncing => std::thread::sleep(std::time::Duration::from_secs(2)),
+        }
+    }
+}
+
 /// Let the node pull from the in-cluster registry by its Service name over
 /// plain HTTP (validation pods run built images). Idempotent.
 fn registry_access() -> Result<()> {
@@ -1230,6 +1305,28 @@ mod tests {
         ] {
             assert!(!set_by_cargo_run(name), "{name}");
         }
+    }
+
+    #[test]
+    fn ingredients_are_ready_once_a_pass_left_none_missing() {
+        let synced = "INFO pedagog_jobs: listening addr=0.0.0.0:8080\n\
+            INFO pedagog_jobs::ingredients: ingredients synced stored=[\"a\"] deleted=[]\n";
+        assert_eq!(ingredients_in(synced), Ingredients::Syncing);
+        let ready = format!("{synced}INFO pedagog_jobs::ingredients: ingredients ready\n");
+        assert_eq!(ingredients_in(&ready), Ingredients::Ready);
+        let missing =
+            "ERROR pedagog_jobs::ingredients: an ingredient couldn't be stored ingredient=x: 403\n";
+        assert_eq!(
+            ingredients_in(missing),
+            Ingredients::Failed(vec![missing.trim_end().to_owned()])
+        );
+        // A later pass that stored it is what counts.
+        let recovered = format!("{missing}INFO pedagog_jobs::ingredients: ingredients ready\n");
+        assert_eq!(ingredients_in(&recovered), Ingredients::Ready);
+        assert!(matches!(
+            ingredients_in("ERROR pedagog_jobs::ingredients: syncing ingredients failed error=…"),
+            Ingredients::Failed(_)
+        ));
     }
 
     #[test]

@@ -355,27 +355,7 @@ fn build_resumes_after_restart(e: &Env) -> Result<String> {
         "deploy/pedagog-jobs",
         "--timeout=180s",
     ]))?;
-    // The rollout ends when the new pod is ready, but the node routes jobs'
-    // Service to it a moment later, and until then the api's calls are refused.
-    // The checks after this one need the api to reach jobs, so wait for that.
-    let session = std::fs::read_to_string(e.prof.dir().join("pedagog/session.json"))
-        .map_err(|x| x.to_string())?;
-    let token: serde_json::Value = serde_json::from_str(&session).map_err(|x| x.to_string())?;
-    let log = format!(
-        "http://localhost:{}/api/courses/{}/assignments/{EXAMPLE_ID}/builds/{second}/log?phase=build&tail=1",
-        pedagog_e2e::API_PORT,
-        e.course
-    );
-    let reached = || {
-        reqwest::blocking::Client::new()
-            .get(&log)
-            .bearer_auth(token["token"].as_str().unwrap_or_default())
-            .send()
-            .is_ok_and(|r| r.status() != reqwest::StatusCode::BAD_GATEWAY)
-    };
-    require(wait_for(Duration::from_secs(60), reached), || {
-        "the api can't reach jobs after the restart".into()
-    })?;
+    jobs_takes_submissions(e)?;
     let finished = || {
         sql(&format!("SELECT validation_status FROM assignment_builds WHERE id = {second} AND finished_at IS NOT NULL"))
             .unwrap_or_default()
@@ -388,6 +368,63 @@ fn build_resumes_after_restart(e: &Env) -> Result<String> {
     Ok(format!(
         "build {second} resumed and passed (restarted during '{during}')"
     ))
+}
+
+/// After a jobs restart, wait until the api's submissions reach jobs every
+/// time for a few seconds. The rollout ends when the new pod is ready, but for
+/// a moment after that the api's calls still fail now and then (in CI, one
+/// went through and the next submits were refused), so one answer isn't
+/// enough. The probe is an empty submission to the workspace example, which
+/// jobs refuses without storing anything; only an unreachable jobs is a 502.
+fn jobs_takes_submissions(e: &Env) -> Result<()> {
+    const STEADY: u32 = 5;
+    const WITHIN: Duration = Duration::from_secs(90);
+    let session = std::fs::read_to_string(e.prof.dir().join("pedagog/session.json"))
+        .map_err(|x| x.to_string())?;
+    let token: serde_json::Value = serde_json::from_str(&session).map_err(|x| x.to_string())?;
+    let url = format!(
+        "http://localhost:{}/api/courses/{}/assignments/{EXAMPLE_ID}/submissions",
+        pedagog_e2e::API_PORT,
+        e.course
+    );
+    let client = reqwest::blocking::Client::new();
+    let probe = || -> Result<()> {
+        let reply = client
+            .post(&url)
+            .bearer_auth(token["token"].as_str().unwrap_or_default())
+            .header("content-type", "multipart/form-data; boundary=probe")
+            .body("--probe--\r\n")
+            .send()
+            .map_err(|x| format!("the api: {x}"))?;
+        let status = reply.status();
+        let text = reply.text().unwrap_or_default();
+        if status == reqwest::StatusCode::BAD_GATEWAY {
+            Err(format!("{status}: {}", text.trim()))
+        } else {
+            Ok(())
+        }
+    };
+    let start = Instant::now();
+    let (mut steady, mut last) = (0, String::from("no reply yet"));
+    while steady < STEADY {
+        if start.elapsed() > WITHIN {
+            return Err(format!(
+                "jobs didn't take submissions {STEADY} times in a row within {}s of the restart; last: {last}",
+                WITHIN.as_secs()
+            ));
+        }
+        match probe() {
+            Ok(()) => steady += 1,
+            Err(why) => {
+                steady = 0;
+                last = why;
+            }
+        }
+        if steady < STEADY {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+    Ok(())
 }
 
 /// Block scalar lines must sit deeper than the `- |` that holds them.

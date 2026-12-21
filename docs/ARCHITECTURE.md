@@ -569,6 +569,8 @@ ingredients:
   for them. A file no recipe pins any more is deleted by the next pass, unless a build in
   flight declared it (each build records its ingredients). Missing ones are errors
   (GlitchTip), and builds needing them fail with "ingredient X isn't available yet".
+  The first pass that leaves none missing logs `ingredients ready`; `cargo xtask
+  kind-deploy` waits for it (up to ten minutes) and fails on a pass's errors.
 - **A build fetches only what it declares**: its `fetch-ingredients` initContainer
   (`jobs-init`) downloads each through a presigned URL, checks its sha256, and puts it
   where `vend` looks (`/pedagog/ingredients/<type>/<id>/<file>`, or

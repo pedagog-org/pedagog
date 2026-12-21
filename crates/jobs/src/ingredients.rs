@@ -217,8 +217,11 @@ pub async fn sync(state: &AppState) -> anyhow::Result<Synced> {
 }
 
 /// Background: sync at startup and every ten minutes. Missing ingredients are
-/// errors (GlitchTip); builds needing one fail until a pass stores it.
+/// errors (GlitchTip); builds needing one fail until a pass stores it. The
+/// first pass that leaves none missing says `ingredients ready` (`cargo xtask
+/// kind-deploy` waits for it).
 pub async fn run(state: AppState) {
+    let mut ready = false;
     loop {
         match sync(&state).await {
             Ok(s) => {
@@ -227,6 +230,10 @@ pub async fn run(state: AppState) {
                 }
                 for m in &s.missing {
                     tracing::error!(ingredient = %m, "an ingredient couldn't be stored");
+                }
+                if !ready && s.missing.is_empty() {
+                    ready = true;
+                    tracing::info!("ingredients ready");
                 }
             }
             Err(e) => tracing::error!(error = %format!("{e:#}"), "syncing ingredients failed"),

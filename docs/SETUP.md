@@ -115,7 +115,8 @@ the switch are still reachable with `podman --connection podman-machine-default 
 cargo xtask kind-up                     # (re)create the cluster, recipes/ mounted into the node
 cargo xtask kind-load all               # build the jobs and api images, load them into the node
                                         # (and restart their deployments once deployed)
-cargo xtask kind-deploy                 # the CRDs, then deploy/overlays/kind; let the node pull from the registry
+cargo xtask kind-deploy                 # the CRDs, then deploy/overlays/kind; let the node pull from the registry;
+                                        # wait until jobs has stored the pinned ingredients
 cargo xtask kind-upgrade                # as production upgrades: build the images, stop api and jobs,
                                         # load the images, kind-deploy, start both (the first migrates)
 cargo xtask kind-rebuild --wait         # build the OS images (`force=true` to rebuild them)
