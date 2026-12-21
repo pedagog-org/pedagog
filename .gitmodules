@@ -4,3 +4,6 @@
 [submodule "test-frameworks/python-pytest"]
 	path = test-frameworks/python-pytest
 	url = https://github.com/pedagog-org/python-pytest.git
+[submodule "registries/open-vsx"]
+	path = registries/open-vsx
+	url = https://github.com/pedagog-org/registry-open-vsx.git
