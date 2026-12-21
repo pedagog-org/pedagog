@@ -265,7 +265,7 @@ async fn context(state: &AppState, id: i64) -> Result<Context, ApiError> {
 }
 
 /// Session `id` of `course`, if the caller may `need` it: its student, or
-/// staff (`Need::See` or `Need::Manage`).
+/// staff. Every staff action is the same for graders and instructors.
 async fn session_for(
     state: &AppState,
     current: &CurrentUser,
@@ -374,8 +374,8 @@ fn open_attempt(c: &Context) -> Result<(), ApiError> {
     }
 }
 
-/// `POST …/sessions/{id}/time` (staff): add time (instructors and graders),
-/// take it away or set the end (instructors; no sooner than 2 minutes from
+/// `POST …/sessions/{id}/time` (staff): add time, take it away or set the
+/// end (an earlier end no sooner than 2 minutes from
 /// now). The new end may pass the close; the reply says so.
 pub async fn time(
     State(state): State<AppState>,
@@ -384,10 +384,10 @@ pub async fn time(
     Json(body): Json<TimeChange>,
 ) -> Result<Response, ApiError> {
     let hosts = hosts(&state)?;
-    let need = match (body.add_minutes, &body.set_end) {
-        (Some(m), None) if m > 0 => Need::See,
-        (Some(m), None) if m < 0 => Need::Manage,
-        (None, Some(_)) => Need::Manage,
+    let earlier = match (body.add_minutes, &body.set_end) {
+        (Some(m), None) if m > 0 => false,
+        (Some(m), None) if m < 0 => true,
+        (None, Some(_)) => true,
         _ => {
             return Err(refused(
                 StatusCode::BAD_REQUEST,
@@ -395,7 +395,7 @@ pub async fn time(
             ));
         }
     };
-    let c = session_for(&state, &current, &course, id, need).await?;
+    let c = session_for(&state, &current, &course, id, Need::See).await?;
     open_attempt(&c)?;
     let clock = c.clock().map_err(|e| internal("reading the clock", e))?;
     let before = c
@@ -409,7 +409,6 @@ pub async fn time(
         _ => None,
     };
     // Only an earlier end needs notice: adding time never cuts anyone short.
-    let earlier = !matches!(need, Need::See);
     let paused = c.attempt.state == AttemptState::Paused;
     if let Some(end) = after
         && end < soonest
@@ -478,7 +477,7 @@ fn message(body: Option<Json<StaffMessage>>) -> Option<String> {
         .filter(|m| !m.is_empty())
 }
 
-/// `POST …/sessions/{id}/stop` (instructors): stop for later. The workspace
+/// `POST …/sessions/{id}/stop` (staff): stop for later. The workspace
 /// closes and the clock stops, keeping what's left for a Continue.
 pub async fn stop(
     State(state): State<AppState>,
@@ -515,7 +514,7 @@ pub async fn stop(
     Ok(Json(view(&state, hosts, &c).await?).into_response())
 }
 
-/// `POST …/sessions/{id}/continue` (instructors): let a stopped-for-later
+/// `POST …/sessions/{id}/continue` (staff): let a stopped-for-later
 /// attempt start again, with what was left, N minutes, or until a time.
 pub async fn resume(
     State(state): State<AppState>,
@@ -572,7 +571,7 @@ pub async fn resume(
     Ok(Json(view(&state, hosts, &c).await?).into_response())
 }
 
-/// `POST …/sessions/{id}/end` for staff (instructors): end the attempt,
+/// `POST …/sessions/{id}/end` for staff: end the attempt,
 /// with a message for the student.
 pub async fn staff_end(
     State(state): State<AppState>,
@@ -625,7 +624,7 @@ pub async fn end_either(
     }
 }
 
-/// `POST …/sessions/{id}/restart` (instructors): a new pod on the same
+/// `POST …/sessions/{id}/restart` (staff): a new pod on the same
 /// volume and host; the clock runs on.
 pub async fn restart(
     State(state): State<AppState>,
@@ -1166,6 +1165,7 @@ mod tests {
         let a = lab(&pool, 120, 60).await?;
         let (url, outbox) = serve_sessions(pool.clone()).await;
         let alice = login(&url, &outbox, "alice@ufl.edu").await;
+        let bob = login(&url, &outbox, "bob@ufl.edu").await;
         let ta = login(&url, &outbox, "ta@ufl.edu").await;
         let prof = login(&url, &outbox, "prof@ufl.edu").await;
         let s = json(
@@ -1206,19 +1206,12 @@ mod tests {
         assert_eq!(past["passes_close"], true, "{past}");
         assert_eq!((end_of(&past) - end_of(&plus)).whole_minutes(), 90);
 
-        // Taking time away is the instructor's, and never under 2 minutes.
-        let minus = post(
-            &at(id, "time"),
-            serde_json::json!({"add_minutes": -5}),
-            Some(&ta),
-        )
-        .await;
-        assert_eq!(minus.status(), 403);
+        // Graders take time away as instructors do, never under 2 minutes.
         let minus = json(
             post(
                 &at(id, "time"),
                 serde_json::json!({"add_minutes": -5}),
-                Some(&prof),
+                Some(&ta),
             )
             .await,
         )
@@ -1227,7 +1220,7 @@ mod tests {
         let too_soon = post(
             &at(id, "time"),
             serde_json::json!({"add_minutes": -1000}),
-            Some(&prof),
+            Some(&ta),
         )
         .await;
         assert_eq!(too_soon.status(), 409);
@@ -1254,12 +1247,13 @@ mod tests {
         .await;
         assert_eq!(theirs.status(), 403, "students don't add their own time");
 
-        // Stop for later keeps what's left; Continue gives it back.
+        // Stop for later keeps what's left; Continue gives it back. Graders
+        // do every staff action, as instructors do.
         let stopped = json(
             post(
                 &at(id, "stop"),
                 serde_json::json!({"message": "fire drill"}),
-                Some(&prof),
+                Some(&ta),
             )
             .await,
         )
@@ -1276,8 +1270,7 @@ mod tests {
         )
         .await;
         assert_eq!(refused.status(), 409, "waits for staff");
-        let resumed =
-            json(post(&at(id, "continue"), serde_json::json!({}), Some(&prof)).await).await;
+        let resumed = json(post(&at(id, "continue"), serde_json::json!({}), Some(&ta)).await).await;
         assert_eq!(resumed["state"], "resumable");
         let next = json(
             post(
@@ -1300,20 +1293,20 @@ mod tests {
             "what was left: {left}"
         );
 
-        let restarted = post(&at(next_id, "restart"), serde_json::json!({}), Some(&prof)).await;
+        let restarted = post(&at(next_id, "restart"), serde_json::json!({}), Some(&ta)).await;
         assert_eq!(restarted.status(), 201);
         let restarted = json(restarted).await;
         assert_eq!(
             (restarted["session"].as_str(), restarted["host"].as_str()),
             (Some("queued"), running["session"]["host"].as_str())
         );
-        let by_ta = post(&at(next_id, "end"), serde_json::json!({}), Some(&ta)).await;
-        assert_eq!(by_ta.status(), 403, "graders don't end attempts");
+        let by_bob = post(&at(next_id, "end"), serde_json::json!({}), Some(&bob)).await;
+        assert_eq!(by_bob.status(), 403, "another student doesn't end it");
         let ended = json(
             post(
                 &at(next_id, "end"),
                 serde_json::json!({"message": "see me"}),
-                Some(&prof),
+                Some(&ta),
             )
             .await,
         )
