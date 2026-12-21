@@ -18,7 +18,7 @@ use pedagog_core::snapshot::Rules;
 
 use crate::Shared;
 use crate::copies::{Api, CopyError, Failed};
-use crate::history::{self, History};
+use crate::history::{self, History, Room};
 use crate::mirror::now_ms;
 use crate::walk::{Walked, Walker, manifest_hash};
 
@@ -166,22 +166,29 @@ impl Files {
     }
 
     /// Put the student's copies at this assignment not yet in `~/history`
-    /// there; the copies, all of them.
+    /// there, newest first, while they fit; the copies, all of them.
     pub fn fill_history(&mut self) -> Result<Vec<SnapshotInfo>, Failed> {
         let listed = self.api.list()?;
-        let Files { api, history, .. } = self;
-        for info in &listed {
-            if history::folder(info).is_none() || history.of(info.id).is_some() {
-                continue;
-            }
-            let m = api.manifest(info.id)?;
-            let mut fetch =
-                |f: &FileEntry, to: &Path| api.fetch(info.id, &f.sha256, to).map_err(|e| e.why);
-            if let Err(why) = history.copy(info, &m.files, &mut fetch) {
-                tracing::warn!(snapshot = info.id, "keeping a copy in ~/history: {why}");
+        let mut newest: Vec<&SnapshotInfo> = listed
+            .iter()
+            .filter(|i| history::folder(i).is_some() && self.history.of(i.id).is_none())
+            .collect();
+        newest.sort_by_key(|i| std::cmp::Reverse(i.id));
+        for info in newest {
+            if let Err(why) = self.keep_copy(info, Room::Older) {
+                tracing::info!(snapshot = info.id, "not in ~/history: {why}");
             }
         }
         Ok(listed)
+    }
+
+    /// Put copy `info` in `~/history`.
+    fn keep_copy(&mut self, info: &SnapshotInfo, room: Room) -> Result<PathBuf, String> {
+        let m = self.api.manifest(info.id).map_err(|e| e.why)?;
+        let Files { api, history, .. } = self;
+        let mut fetch =
+            |f: &FileEntry, to: &Path| api.fetch(info.id, &f.sha256, to).map_err(|e| e.why);
+        history.copy(info, &m.files, &mut fetch, room)
     }
 
     /// `GET /v1/restore`.
@@ -240,15 +247,17 @@ impl Files {
                     || (req.submission.is_some() && req.submission == i.submission)
             })
             .ok_or((404, "there's no such copy to restore".to_owned()))?;
+        let info = info.clone();
+        if self.history.of(info.id).is_none() {
+            self.keep_copy(&info, Room::Any).map_err(|why| (507, why))?;
+        }
+        self.history.pin(info.id);
         let (from, want) = self
             .history
             .of(info.id)
             .zip(self.history.files_of(info.id))
             .map(|(p, f)| (p.to_owned(), f.to_vec()))
-            .ok_or((
-                507,
-                "that copy doesn't fit in ~/history; ask your instructor".to_owned(),
-            ))?;
+            .ok_or((500, "that copy isn't in ~/history".to_owned()))?;
         let undo = self
             .history
             .fill(

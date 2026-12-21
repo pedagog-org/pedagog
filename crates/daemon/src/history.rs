@@ -7,9 +7,11 @@
 //!
 //! Each file's contents are kept once, in `.files/<sha256>`, and linked into
 //! every folder that has them. A folder is filled beside its place and
-//! moved in whole, so one that's there is complete.
+//! moved in whole, so one that's there is complete. When the contents would
+//! pass the budget, the oldest copies go first; the daemon fetches a copy
+//! again if it's restored.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -18,16 +20,31 @@ use pedagog_core::api::{FileEntry, RestorePlan, SnapshotInfo, SnapshotKind};
 
 use crate::walk::hex;
 
-/// The most the contents in `~/history` come to (its emptyDir holds 2Gi).
-pub const BUDGET: u64 = 1536 << 20;
+/// The most the contents in `~/history` come to (its emptyDir holds 768Mi,
+/// with room for the starter files).
+pub const BUDGET: u64 = 512 << 20;
+
+/// What a copy may push out of `~/history` to make room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Room {
+    /// Only older copies: filling in the background never undoes itself.
+    Older,
+    /// Any other copy, oldest first: one the student asked for.
+    Any,
+}
 
 #[derive(Debug)]
 pub struct History {
     dir: PathBuf,
     budget: u64,
     used: u64,
-    /// Where each copy is, once it's there, and its files.
-    made: HashMap<i64, (PathBuf, Vec<FileEntry>)>,
+    /// Where each copy is, once it's there, and its files; by id, so
+    /// oldest first.
+    made: BTreeMap<i64, (PathBuf, Vec<FileEntry>)>,
+    /// Folders kept by name (`undo`), never pushed out.
+    named: HashMap<String, Vec<FileEntry>>,
+    /// The copy last restored from, kept while the student copies from it.
+    pinned: Option<i64>,
 }
 
 /// Where a copy goes in `~/history`, by its attempt, kind and time.
@@ -50,12 +67,23 @@ fn io(what: &Path) -> impl Fn(std::io::Error) -> String + '_ {
 }
 
 impl History {
+    /// `dir`'s copies are the daemon's alone: what an earlier run left
+    /// there (all but `starter/`) is cleared, and fetched again as needed.
     pub fn new(dir: impl Into<PathBuf>, budget: u64) -> Self {
+        let dir = dir.into();
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if entry.file_name() != "starter" {
+                let path = entry.path();
+                let _ = std::fs::remove_dir_all(&path).or_else(|_| std::fs::remove_file(&path));
+            }
+        }
         History {
-            dir: dir.into(),
+            dir,
             budget,
             used: 0,
-            made: HashMap::new(),
+            made: BTreeMap::new(),
+            named: HashMap::new(),
+            pinned: None,
         }
     }
 
@@ -72,9 +100,71 @@ impl History {
         self.made.get(&id).map(|(_, f)| f.as_slice())
     }
 
+    /// Keep copy `id` while the student restores from it.
+    pub fn pin(&mut self, id: i64) {
+        self.pinned = Some(id);
+    }
+
     fn blob(&self, f: &FileEntry) -> PathBuf {
         let mode = if f.executable { "x" } else { "r" };
         self.dir.join(".files").join(format!("{}-{mode}", f.sha256))
+    }
+
+    /// The bytes `files` add: their contents not kept yet.
+    fn needed(&self, files: &[FileEntry]) -> u64 {
+        let mut new = HashSet::new();
+        files
+            .iter()
+            .filter(|f| {
+                let blob = self.blob(f);
+                !blob.exists() && new.insert(blob)
+            })
+            .map(|f| f.size)
+            .sum()
+    }
+
+    /// Remove the contents of `files` no folder links any more.
+    fn forget(&mut self, files: &[FileEntry]) {
+        let linked: HashSet<PathBuf> = self
+            .made
+            .values()
+            .flat_map(|(_, f)| f)
+            .chain(self.named.values().flatten())
+            .map(|f| self.blob(f))
+            .collect();
+        let mut gone = HashSet::new();
+        for f in files {
+            let blob = self.blob(f);
+            if !linked.contains(&blob)
+                && gone.insert(blob.clone())
+                && std::fs::remove_file(&blob).is_ok()
+            {
+                self.used = self.used.saturating_sub(f.size);
+            }
+        }
+    }
+
+    /// Push out the oldest copies (older than `id`, for [`Room::Older`])
+    /// until `needed` more bytes fit.
+    fn make_room(&mut self, needed: u64, id: Option<i64>, room: Room) -> Result<(), String> {
+        if needed > self.budget {
+            return Err("that copy is bigger than ~/history holds".into());
+        }
+        while self.used + needed > self.budget {
+            let oldest = self.made.keys().copied().find(|k| {
+                Some(*k) != self.pinned
+                    && Some(*k) != id
+                    && (room == Room::Any || id.is_none_or(|id| *k < id))
+            });
+            let Some(oldest) = oldest else {
+                return Err("~/history is full".into());
+            };
+            if let Some((path, files)) = self.made.remove(&oldest) {
+                let _ = std::fs::remove_dir_all(&path);
+                self.forget(&files);
+            }
+        }
+        Ok(())
     }
 
     /// Keep `f`'s contents, from `fill` (which writes them to the path it's
@@ -88,9 +178,6 @@ impl History {
         if blob.exists() {
             return Ok(blob);
         }
-        if self.used + f.size > self.budget {
-            return Err("~/history is full".into());
-        }
         let store = self.dir.join(".files");
         std::fs::create_dir_all(&store).map_err(io(&store))?;
         let part = store.join(format!(".part-{}", f.sha256));
@@ -103,9 +190,8 @@ impl History {
         Ok(blob)
     }
 
-    /// Put `files` in the folder `name` (replacing what's there), each
-    /// file's contents from `fill` unless they're kept already.
-    pub fn fill(
+    /// Put `files` in the folder `name` (replacing what's there).
+    fn link(
         &mut self,
         name: &str,
         files: &[FileEntry],
@@ -133,12 +219,30 @@ impl History {
         Ok(to)
     }
 
-    /// Put copy `info`'s `files` in its folder, once.
+    /// Put `files` in the folder `name`, kept by name (replacing what's
+    /// there), each file's contents from `fill` unless they're kept already.
+    pub fn fill(
+        &mut self,
+        name: &str,
+        files: &[FileEntry],
+        fill: &mut dyn FnMut(&FileEntry, &Path) -> Result<(), String>,
+    ) -> Result<PathBuf, String> {
+        self.make_room(self.needed(files), None, Room::Any)?;
+        let at = self.link(name, files, fill)?;
+        if let Some(before) = self.named.insert(name.to_owned(), files.to_vec()) {
+            self.forget(&before);
+        }
+        Ok(at)
+    }
+
+    /// Put copy `info`'s `files` in its folder, once, pushing out what
+    /// `room` lets it if `~/history` is full.
     pub fn copy(
         &mut self,
         info: &SnapshotInfo,
         files: &[FileEntry],
         fill: &mut dyn FnMut(&FileEntry, &Path) -> Result<(), String>,
+        room: Room,
     ) -> Result<PathBuf, String> {
         if let Some(there) = self.of(info.id) {
             return Ok(there.to_owned());
@@ -147,7 +251,8 @@ impl History {
         if self.made.values().any(|(p, _)| p.ends_with(&name)) {
             name = format!("{name}-{}", info.id);
         }
-        let at = self.fill(&name, files, fill)?;
+        self.make_room(self.needed(files), Some(info.id), room)?;
+        let at = self.link(&name, files, fill)?;
         self.made.insert(info.id, (at.clone(), files.to_vec()));
         Ok(at)
     }
@@ -256,7 +361,7 @@ mod tests {
     #[test]
     fn each_contents_is_fetched_once_and_linked_where_its_needed() {
         let t = Temp::new("history");
-        let mut h = History::new(&t.0, BUDGET);
+        let mut h = History::new(t.0.join("h"), BUDGET);
         let contents: HashMap<String, &[u8]> = [
             (entry("a", b"same").sha256, &b"same"[..]),
             (entry("a", b"other").sha256, &b"other"[..]),
@@ -270,18 +375,38 @@ mod tests {
         let one = [entry("main.py", b"same"), entry("src/b.py", b"other")];
         let two = [entry("main.py", b"same"), entry("copy.py", b"same")];
         let a = h
-            .copy(&info(1, SnapshotKind::Submit, 1), &one, &mut fetch)
+            .copy(
+                &info(1, SnapshotKind::Submit, 1),
+                &one,
+                &mut fetch,
+                Room::Older,
+            )
             .unwrap();
         let b = h
-            .copy(&info(2, SnapshotKind::Final, 1), &two, &mut fetch)
+            .copy(
+                &info(2, SnapshotKind::Final, 1),
+                &two,
+                &mut fetch,
+                Room::Older,
+            )
             .unwrap();
         assert_eq!(
-            h.copy(&info(1, SnapshotKind::Submit, 1), &one, &mut fetch)
-                .unwrap(),
+            h.copy(
+                &info(1, SnapshotKind::Submit, 1),
+                &one,
+                &mut fetch,
+                Room::Older
+            )
+            .unwrap(),
             a
         );
         let mut tiny = History::new(t.0.join("tiny"), 3);
-        let small = tiny.copy(&info(3, SnapshotKind::Final, 1), &one, &mut fetch);
+        let small = tiny.copy(
+            &info(3, SnapshotKind::Final, 1),
+            &one,
+            &mut fetch,
+            Room::Older,
+        );
         assert!(small.is_err(), "over its budget");
         assert_eq!(
             fetched,
@@ -296,6 +421,64 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o444, "read-only");
+    }
+
+    #[test]
+    fn the_oldest_copies_make_room_and_their_contents_go() {
+        let t = Temp::new("history-room");
+        std::fs::create_dir_all(t.0.join("starter")).unwrap();
+        std::fs::create_dir_all(t.0.join("attempt-9/final")).unwrap();
+        // 10 bytes: room for two of these copies.
+        let mut h = History::new(&t.0, 10);
+        assert!(t.0.join("starter").exists(), "the starter files stay");
+        assert!(
+            !t.0.join("attempt-9").exists(),
+            "an earlier run's copies go"
+        );
+        let mut fetch = |f: &FileEntry, to: &Path| {
+            std::fs::write(to, &f.path.as_bytes()[..f.size as usize]).map_err(|e| e.to_string())
+        };
+        let copy = |n: &str| [entry(n, &n.as_bytes()[..4]), entry("same", b"s")];
+        let c = |id| info(id, SnapshotKind::Submit, 1);
+        let (one, two, three) = (copy("one1"), copy("two2"), copy("thr3"));
+        let mut i1 = c(1);
+        i1.created_at = "2026-12-21T10:00:01Z".into();
+        let mut i2 = c(2);
+        i2.created_at = "2026-12-21T10:00:02Z".into();
+        let mut i3 = c(3);
+        i3.created_at = "2026-12-21T10:00:03Z".into();
+        // Filled newest first, as the daemon does: the oldest doesn't fit.
+        h.copy(&i3, &three, &mut fetch, Room::Older).unwrap();
+        h.copy(&i2, &two, &mut fetch, Room::Older).unwrap();
+        assert!(
+            h.copy(&i1, &one, &mut fetch, Room::Older).is_err(),
+            "only older ones make room"
+        );
+        assert_eq!(h.used, 9);
+        // Asked for, it pushes out the oldest there.
+        let at = h.copy(&i1, &one, &mut fetch, Room::Any).unwrap();
+        assert!(h.of(2).is_none() && h.of(3).is_some() && at.exists());
+        let blobs = std::fs::read_dir(t.0.join(".files")).unwrap().count();
+        assert_eq!(
+            (h.used, blobs),
+            (9, 3),
+            "two's contents went; the shared one stayed"
+        );
+        h.pin(1);
+        h.copy(&i2, &two, &mut fetch, Room::Any).unwrap();
+        assert!(
+            h.of(1).is_some() && h.of(3).is_none(),
+            "the pinned copy stays"
+        );
+        let big = [entry("big", b"0123456789A")];
+        assert!(
+            h.copy(&c(4), &big, &mut fetch, Room::Any).is_err(),
+            "too big for it"
+        );
+        assert!(
+            h.of(1).is_some() && h.of(2).is_some(),
+            "nothing pushed out for it"
+        );
     }
 
     #[test]
