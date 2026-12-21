@@ -15,6 +15,7 @@ mod dev;
 mod error;
 mod events;
 mod exports;
+mod files;
 mod http;
 mod mail;
 mod members;
@@ -140,6 +141,19 @@ async fn serve() -> anyhow::Result<()> {
             config::DEV_SIGN_IN
         );
     }
+    // Workspace copies go to object storage through the api (the daemon
+    // never holds its credentials).
+    let objects = match std::env::var(pedagog_store::objects::S3_ENDPOINT) {
+        Ok(_) => Some(pedagog_store::objects::Objects::connect(
+            &pedagog_store::objects::ObjectsConfig::from_env().map_err(anyhow::Error::msg)?,
+        )?),
+        Err(_) => None,
+    };
+    anyhow::ensure!(
+        config.sessions.is_none() || objects.is_some(),
+        "sessions are on, so object storage must be set ({}, …)",
+        pedagog_store::objects::S3_ENDPOINT
+    );
     let state = AppState {
         pool,
         config: Arc::new(config),
@@ -150,6 +164,9 @@ async fn serve() -> anyhow::Result<()> {
             .build()?,
         events: events::Hub::new(),
         client_errors: Default::default(),
+        objects,
+        manifests: Default::default(),
+        blob_uploads: Arc::new(tokio::sync::Semaphore::new(state::BLOB_UPLOADS)),
     };
 
     // Background work owned here: if it stops, the service exits and is restarted.

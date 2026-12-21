@@ -11,7 +11,7 @@ path = "src/main.rs"
 [dependencies]
 pedagog-core = { path = "../core" }
 pedagog-registry = { path = "../registry", features = ["http"] }
-pedagog-store = { path = "../store", features = ["db"] }
+pedagog-store = { path = "../store", features = ["db", "objects"] }
 pedagog-telemetry = { path = "../telemetry" }
 anyhow = { workspace = true }
 axum = { workspace = true }
