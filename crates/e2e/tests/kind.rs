@@ -32,8 +32,9 @@ const UPLOAD_EXAMPLE: &str = "recipes/examples/linked-list-python-upload";
 const UPLOAD_ID: &str = "linked-list-python-upload";
 const NESTED_EXAMPLE: &str = "recipes/examples/subspaces-python";
 const NESTED_ID: &str = "subspaces-python";
-const STUDENTS: [&str; 9] = [
+const STUDENTS: [&str; 10] = [
     "good", "buggy", "zipped", "broken", "late", "browser", "nested", "highest", "session",
+    "refill",
 ];
 
 struct Env {
@@ -1080,6 +1081,161 @@ fn session_runs_out(e: &Env) -> Result<String> {
         "{host}: ready with a 1m clock, its daemon connected with the server's end, \
          opened by its link (302 + cookie, then 200), ForwardAuth refused on the api's \
          public port, +1 minute from the grader (the daemon heard), its pod stopped at the end"
+    ))
+}
+
+/// Start `me`'s workspace at `base` and wait (up to 5 minutes) for it to be
+/// ready: the session's id and what `…/mine` said.
+fn start_ready(me: &Persona, base: &str) -> Result<(i64, serde_json::Value)> {
+    let (status, started) = api(me, reqwest::Method::POST, base, Some(serde_json::json!({})))?;
+    require(status == 200 || status == 201, || {
+        format!("start: {status} {started}")
+    })?;
+    let id = started["id"].as_i64().ok_or(format!("start: {started}"))?;
+    let mut mine = serde_json::Value::Null;
+    let ready = wait_for(Duration::from_secs(300), || {
+        match api(me, reqwest::Method::GET, &format!("{base}/mine"), None) {
+            Ok((_, now)) => {
+                mine = now;
+                mine["session"]["id"] == id && mine["session"]["session"] == "ready"
+            }
+            Err(_) => false,
+        }
+    });
+    require(ready, || format!("session {id} never ready: {mine}"))?;
+    Ok((id, mine))
+}
+
+/// `sh -c script` in session `id`'s workspace container, as the student.
+fn in_workspace(id: i64, script: &str) -> Result<String> {
+    ok(&mut kubectl(&[
+        "-n",
+        SESSIONS_NS,
+        "exec",
+        &format!("ws-{id}"),
+        "-c",
+        "workspace",
+        "--",
+        "sh",
+        "-c",
+        script,
+    ]))
+}
+
+/// A session pod and its volume lost mid-session: the daemon had
+/// checkpointed the workspace, so the next start refills it from there;
+/// `~/history` is read-only to the student; ending the attempt stores its
+/// final copy.
+fn session_refills_from_checkpoint(e: &Env) -> Result<String> {
+    const FILE: &str = "/home/student/workspace/e2e-refill.txt";
+    let me = student("refill");
+    let (set, text) = e.prof.says(&[
+        "policy",
+        "set",
+        EXAMPLE_ID,
+        "-c",
+        &e.course,
+        "--for",
+        &me.email,
+        "--due",
+        &at(2),
+        "--time-limit",
+        "30m",
+    ])?;
+    require(set, || format!("their own policy: {text}"))?;
+    let base = format!("/courses/{}/assignments/{EXAMPLE_ID}/sessions", e.course);
+    let (id, _) = start_ready(&me, &base)?;
+    let attempt = ok(&mut kubectl(&[
+        "-n",
+        SESSIONS_NS,
+        "get",
+        "pod",
+        &format!("ws-{id}"),
+        "-o",
+        r"jsonpath={.metadata.labels.pedagog\.io/attempt}",
+    ]))?;
+    require(!attempt.trim().is_empty(), || {
+        format!("ws-{id} has no attempt label")
+    })?;
+    let volume = format!("ws-attempt-{}", attempt.trim());
+
+    let history = in_workspace(
+        id,
+        "ls -A /home/student/history; \
+         if touch /home/student/history/x 2>/dev/null; then echo writable; else echo read-only; fi",
+    )?;
+    require(history.trim_end().ends_with("read-only"), || {
+        format!("~/history for the student: {history}")
+    })?;
+    in_workspace(id, &format!("printf e2e-refill > {FILE}"))?;
+    let written = time::OffsetDateTime::now_utc() - time::Duration::seconds(1);
+    let daemon = DaemonForward::open(id)?;
+    // Every 2 minutes if anything changed.
+    let (said, saved) = daemon.until(200, |s| {
+        rfc3339(&s["files"]["checkpoint"]["at"]).is_ok_and(|at| at >= written)
+    });
+    require(saved, || {
+        format!("no checkpoint after the file was written at {written}: {said}")
+    })?;
+    drop(daemon);
+
+    // The volume goes with the pod: its delete waits until the pod's gone.
+    ok(&mut kubectl(&[
+        "-n",
+        SESSIONS_NS,
+        "delete",
+        "pvc",
+        &volume,
+        "--wait=false",
+    ]))?;
+    ok(&mut kubectl(&[
+        "-n",
+        SESSIONS_NS,
+        "delete",
+        "pod",
+        &format!("ws-{id}"),
+        "--timeout=120s",
+    ]))?;
+    let lost = wait_for(Duration::from_secs(120), || {
+        let pvc = kubectl(&["-n", SESSIONS_NS, "get", "pvc", &volume, "-o", "name"])
+            .output()
+            .is_ok_and(|o| !o.status.success());
+        let stopped = api(&me, reqwest::Method::GET, &format!("{base}/mine"), None)
+            .is_ok_and(|(_, m)| m["session"]["session"] == "stopped");
+        pvc && stopped
+    });
+    require(lost, || format!("{volume} or session {id} never went"))?;
+
+    let (again, _) = start_ready(&me, &base)?;
+    require(again != id, || format!("the same session {id} again"))?;
+    let refilled = in_workspace(again, &format!("cat {FILE}"))?;
+    require(refilled == "e2e-refill", || {
+        format!("{FILE} after the refill: {refilled:?}")
+    })?;
+
+    let (status, ended) = api(
+        &me,
+        reqwest::Method::POST,
+        &format!("/courses/{}/sessions/{again}/end", e.course),
+        Some(serde_json::json!({})),
+    )?;
+    require(status == 200, || format!("end: {status} {ended}"))?;
+    let query = format!(
+        "SELECT count(*) FROM workspace_snapshots WHERE attempt_id = {} AND kind = 'final'",
+        attempt.trim()
+    );
+    let mut finals = String::new();
+    let taken = wait_for(Duration::from_secs(120), || {
+        finals = sql(&query).unwrap_or_default();
+        finals == "1"
+    });
+    require(taken, || {
+        format!("the final copy: {finals:?} of attempt {attempt}")
+    })?;
+    Ok(format!(
+        "session {id} checkpointed {FILE}; with its pod and {volume} deleted, session {again} \
+         refilled it from the checkpoint; ~/history read-only ({}); the end stored one final copy",
+        history.lines().count().saturating_sub(1)
     ))
 }
 
@@ -3378,6 +3534,12 @@ const CHECKS: &[Spec] = &[
     spec(
         "session_runs_out",
         session_runs_out,
+        &["example_validates"],
+        SESSIONS,
+    ),
+    spec(
+        "session_refills_from_checkpoint",
+        session_refills_from_checkpoint,
         &["example_validates"],
         SESSIONS,
     ),
