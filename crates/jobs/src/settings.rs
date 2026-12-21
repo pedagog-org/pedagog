@@ -11,6 +11,7 @@ use pedagog_k8s::validate::Egress;
 use pedagog_store::db::assignments as db;
 use pedagog_store::{AssignmentBuild, BuildSettings};
 use serde::{Deserialize, Serialize};
+use sqlx::PgConnection;
 
 use crate::state::AppState;
 
@@ -77,16 +78,22 @@ impl RunSettings {
 }
 
 /// A build's settings: from its row, or (for a build from before they were
-/// saved) derived from its stored archive and backfilled.
-pub async fn settings_of(state: &AppState, build: &AssignmentBuild) -> anyhow::Result<RunSettings> {
+/// saved) derived from its stored archive and backfilled, on `conn`.
+pub async fn settings_of(
+    state: &AppState,
+    conn: &mut PgConnection,
+    build: &AssignmentBuild,
+) -> anyhow::Result<RunSettings> {
     if let Some(stored) = &build.settings {
         return RunSettings::from_stored(stored);
     }
-    let upload = db::get_upload(&state.pool, build.upload_id)
+    let upload = db::get_upload(&mut *conn, build.upload_id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("build {} has no upload {}", build.id, build.upload_id))?;
-    let settings = crate::assignments::plan_for(state, &upload).await?.settings;
-    db::set_build_settings(&state.pool, build.id, &settings.to_stored()?).await?;
+    let settings = crate::assignments::plan_for(state, &mut *conn, &upload)
+        .await?
+        .settings;
+    db::set_build_settings(&mut *conn, build.id, &settings.to_stored()?).await?;
     tracing::info!(build = build.id, "backfilled run settings");
     Ok(settings)
 }
