@@ -723,10 +723,12 @@ its `Cargo.lock`, so nothing changes in the interface's repo.
     does a stuck rollout (an image that can't be pulled, a crash loop, 5 minutes).
     A failed registry waits for an admin to enable it again.
   - **The fence,** until Cilium: Pod Security `restricted` is enforced; ingress only
-    from the api and jobs (its test call) on 8080; egress only DNS to kube-dns and the
-    public internet, without the private, shared, link-local and unique-local ranges
-    (as for test runs with `mode: allow`). jobs may manage Deployments and Services
-    there, and read pods; nothing else.
+    from the api and jobs (its test call) on 8080; egress only DNS to kube-dns (in the
+    manifests) and the public internet, without the private, shared, link-local and
+    unique-local ranges or `PEDAGOG_BLOCKED_CIDRS` (`to-internet`, which jobs applies
+    at startup, as test runs' `mode: allow`, so one setting fences both). jobs may
+    manage Deployments and Services there, read pods and apply that policy; nothing
+    else.
 - **Not yet:** calls through the api (`versions`, `lock`, `signals`), hammer going
   through the instance, and fencing to only the registry's hosts. `verify` over HTTP
   waits for builds from locks, since a Deployment can't mount the caller's folders.
