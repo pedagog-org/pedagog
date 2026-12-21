@@ -78,6 +78,16 @@ impl PackageVersion {
         semver::Version::parse(&padded).ok()
     }
 
+    /// Whether it's in a registry's semver range (`^1.90.0`); `*` takes any
+    /// version, and a range or version that doesn't read as semver takes none.
+    pub fn satisfies(&self, range: &str) -> bool {
+        match range.trim() {
+            "*" => true,
+            range => semver::VersionReq::parse(range)
+                .is_ok_and(|req| self.semver().is_some_and(|v| req.matches(&v))),
+        }
+    }
+
     /// Newest first: semver versions by semver, then the rest by text.
     pub fn newest_first(a: &PackageVersion, b: &PackageVersion) -> Ordering {
         match (a.semver(), b.semver()) {
@@ -188,6 +198,17 @@ mod tests {
 
     fn version(s: &str) -> PackageVersion {
         PackageVersion::try_from(s.to_owned()).unwrap()
+    }
+
+    #[test]
+    fn a_version_satisfies_a_semver_range() {
+        let vscode = version("1.127.0");
+        assert!(vscode.satisfies("^1.90.0"));
+        assert!(vscode.satisfies(">=1.100.0, <1.200.0"));
+        assert!(vscode.satisfies("*"));
+        assert!(!vscode.satisfies("^1.130.0"));
+        assert!(!vscode.satisfies("not a range"));
+        assert!(version("1.127").satisfies("^1.127.0"), "padded");
     }
 
     #[test]

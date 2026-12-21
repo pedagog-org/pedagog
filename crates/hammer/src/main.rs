@@ -6,6 +6,7 @@ mod download;
 mod manage;
 mod registries;
 mod registry_calls;
+mod registry_lock;
 mod submit;
 mod upload;
 mod vend;
@@ -958,29 +959,51 @@ fn run_registries(cmd: RegistriesCmd) -> Result<()> {
             targets,
             requires,
             via,
-        } => {
-            let context = pedagog_registry::v1::Context {
-                targets: registry_calls::targets(&targets),
-                requires: requires.into_iter().collect(),
-            };
-            registry_via(&id, via)?
-                .lock(&id, &packages, &context)
-                .map(|answer| {
-                    let mut lines = registry_calls::target_notes(
-                        targets.is_empty(),
-                        &context.targets,
-                        &answer.instance_targets,
-                    );
-                    lines.extend(registry_calls::lock_lines(&answer.locked));
-                    lines
-                })
-        }
+        } => run_lock(&id, &packages, &targets, requires, via),
         RegistriesCmd::Signals { id, packages, via } => registry_via(&id, via)?
             .signals(&id, &packages)
             .map(|s| registry_calls::signals_lines(&s)),
     }
     .map_err(|e| miette!("{e}"))?;
     print_lines(lines)
+}
+
+/// Each package's version picked from `versions` (the newest stable that
+/// fits, or the pinned one), then the lock, through the same way.
+fn run_lock(
+    id: &str,
+    packages: &[registry_lock::Asked],
+    targets: &[String],
+    requires: Vec<(String, String)>,
+    via: cli::ViaArgs,
+) -> Result<Vec<String>, String> {
+    let configured = std::env::var_os("HAMMER_RECIPES").is_some() || !via.recipes.is_empty();
+    let store = if configured {
+        let dirs = recipe_dirs(&via.recipes, true).map_err(|e| e.to_string())?;
+        Some(load_recipes(&dirs).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
+    let context = pedagog_registry::v1::Context {
+        targets: registry_calls::targets(targets),
+        requires: registry_lock::context_requires(store.as_ref(), id, requires)?,
+    };
+    let via = registry_via(id, via).map_err(|e| e.to_string())?;
+    let mut chosen = Vec::new();
+    for asked in packages {
+        let versions = via.versions(id, &asked.id)?;
+        chosen.push(registry_lock::choose(asked, &versions, &context)?);
+    }
+    let wanted: Vec<_> = chosen.iter().map(|c| c.wanted.clone()).collect();
+    let answer = via.lock(id, &wanted, &context)?;
+    let mut lines: Vec<String> = chosen.iter().map(registry_lock::Chosen::line).collect();
+    lines.extend(registry_calls::target_notes(
+        targets.is_empty(),
+        &context.targets,
+        &answer.instance_targets,
+    ));
+    lines.extend(registry_calls::lock_lines(&answer.locked));
+    Ok(lines)
 }
 
 /// The logged-in instance, unless `--local` or `--image`, or none is logged

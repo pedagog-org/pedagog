@@ -190,17 +190,6 @@ pub fn target_notes(defaulted: bool, locked_for: &[Target], instance: &[Target])
     notes
 }
 
-/// `ID@VERSION`.
-pub fn parse_wanted(s: &str) -> Result<Wanted, String> {
-    match s.rsplit_once('@') {
-        Some((id, version)) if !id.is_empty() && !version.is_empty() => Ok(Wanted {
-            id: id.to_owned(),
-            version: version.to_owned(),
-        }),
-        _ => Err(format!("{s:?} isn't ID@VERSION")),
-    }
-}
-
 pub fn versions_lines(versions: &[Version]) -> Vec<String> {
     if versions.is_empty() {
         return vec!["no versions".to_owned()];
@@ -286,20 +275,6 @@ mod tests {
         assert_eq!(choose(true, None::<&str>), Err(WhyLocal::Asked));
     }
 
-    #[test]
-    fn wanted_is_id_at_version() {
-        assert_eq!(
-            parse_wanted("ms-python.debugpy@2025.6.0"),
-            Ok(Wanted {
-                id: "ms-python.debugpy".into(),
-                version: "2025.6.0".into()
-            })
-        );
-        assert!(parse_wanted("ms-python.debugpy").is_err());
-        assert!(parse_wanted("@1").is_err());
-        assert!(parse_wanted("a@").is_err());
-    }
-
     /// An api answering one request with `status` and `body`; the request's
     /// first line and body come back on the channel.
     fn one_answer(status: &str, body: &str) -> (String, mpsc::Receiver<(String, String)>) {
@@ -351,7 +326,10 @@ mod tests {
             r#"{"locked": [{"id": "a.b", "version": "1", "requested": true, "files": {}}],
                 "instance_targets": ["linux-arm64"]}"#,
         );
-        let wanted = [parse_wanted("a.b@1").unwrap()];
+        let wanted = [Wanted {
+            id: "a.b".into(),
+            version: "1".into(),
+        }];
         let context = Context {
             targets: vec![Target::LinuxArm64],
             requires: [("vscode".into(), "1.127.0".into())].into(),
