@@ -410,6 +410,9 @@ pub enum RegistriesCmd {
     /// The exact files for packages, with every package they need: by
     /// default the newest stable version that fits the workspace (its VS
     /// Code, from the recipes), for linux-x64 and linux-arm64.
+    ///
+    /// What the registry says about the lock, such as a pack member it
+    /// doesn't have and left out, prints last as `note:` lines.
     Lock {
         /// The registry (open-vsx).
         id: String,

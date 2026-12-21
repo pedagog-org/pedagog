@@ -1014,6 +1014,7 @@ fn run_lock(
         &answer.instance_targets,
     ));
     lines.extend(registry_calls::lock_lines(&answer.locked));
+    lines.extend(registry_calls::note_lines(&answer.notes));
     Ok(lines)
 }
 
