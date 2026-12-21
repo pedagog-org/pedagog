@@ -131,6 +131,33 @@ Detail: [VS Code extensions as toolchain add-ons](https://github.com/pedagog-org
   - Pedagog gets its own sidebar ([ticket](https://github.com/pedagog-org/pedagog/issues/124#issuecomment-7729614094)).
 - **Delivery:** the daemon, the command and the extension ship in a `pedagog/daemon` image, not in assignment builds.
 
+### Terminal records
+Decided with the user on 2026-12-21 (step 8c).
+
+- **What's recorded:** every terminal's commands and their output, each labelled by terminal and timestamped. They're saved with each checkpoint and finalised at the end of the session, into `~/history` and with the attempt.
+- **Layer 1, the terminals:** every terminal opens through a small wrapper, `pedagog shell`, that streams to the daemon, so the student can't edit the record afterwards.
+  - The workspace's default terminal profile and its automation profile (the one tasks and the debugger use when they run in a terminal) both point at the wrapper, locked through `policy.json`.
+- **Layer 3, programs run outside a terminal:** the daemon samples the process list a few times a second.
+  - It skips anything inside a recorded terminal's process tree and records only the rest, by command line and start time, with no output. Examples: pytest from the Testing panel, notebook kernels, debugger runs in the internal console.
+  - That list sits under the terminal records, so nothing appears twice.
+  - Layer 2 (events from our extension) was dropped: it mostly repeated layer 1.
+- **Size:** output is capped at 10 MB per attempt (a course policy). Past the cap, the first and last 1 MB are kept and the gap is marked. Commands are always kept in full. The cap is separate from the 200 MB snapshot cap.
+- **Turning it on and off:** a runtime param, `record_terminals` (default on), on the workspace platform, set like the other runtime params. The controller passes it to both the start-up script (terminal profiles) and the daemon (layer 3).
+- **Who sees it:** the student (in `~/history` and on their submission page) and the course's staff (session view and submissions).
+- **Disclosure:** students are told on About this exam and in the workspace whenever it's on. The wording should be checked against UF's guidance before real students use it.
+- **It's a best-effort record, not proctoring.** The caveats are shown to instructors where they turn it on, and in the docs:
+  - output that only goes to the debug console, or notebook cell output, isn't recorded (notebooks are saved with their outputs in snapshots);
+  - very short programs started outside a terminal can fall between the daemon's samples;
+  - if the terminal settings can't be locked by policy, a student could open an unrecorded shell. The code-server fork's checks verify the lock.
+- **Tests:** they must cover each caveat, not just the happy path:
+  - several terminals at once;
+  - a task and a debug run in a terminal;
+  - pytest from the Testing panel appearing only in the outside-a-terminal list;
+  - the cap's head and tail;
+  - a pod killed mid-session keeping what was checkpointed;
+  - `record_terminals` off recording nothing;
+  - a student trying to change the locked terminal profile.
+
 ### Storage
 - **Volumes:** each attempt has its own (local-path on kind, Longhorn later), kept while stopped ([ticket](https://github.com/pedagog-org/pedagog/issues/131#issuecomment-7730033782)).
 - **Checkpoints:** to Garage every 2 minutes if anything changed, on submit and at the end, keeping the latest only. They refill a lost volume.
@@ -381,6 +408,11 @@ Each merges to main once reviewed and green, behind `PEDAGOG_SESSIONS`; each upd
    - **daemon:** `crates/daemon`, the `pedagog/daemon` image and its init copy, the token Secret, the daemon endpoint (on the api) and stream;
    - **files:** checkpoints, snapshots with dedupe (0031), restore, `~/history`, the final copy and the fallback Job;
    - **tests:** the daemon's tests for the snapshot rules and dedupe; jobs tests for the fallback Job; the kind e2e kills a pod mid-session and refills from the checkpoint.
+8c. **Terminal records** (`feat/terminal-records`), after 8b (see Terminal records):
+   - **workspace:** `pedagog shell`, the locked default and automation terminal profiles, and the `record_terminals` runtime param (a recipes PR, merged by merge commit);
+   - **daemon:** streaming, checkpointing and finalising records; the outside-a-terminal process list; the 10 MB cap as a course policy;
+   - **pages:** the records on the submission page and the session view, the caveats where instructors turn it on, and the disclosure to students;
+   - **tests:** every case listed under Terminal records, with a kind e2e for several terminals, a task, the Testing panel and a killed pod.
 9. **The `pedagog` command** (`feat/pedagog-cli`): `submit [--watch] [--end]`, `end`, `attempts`, `results`, `restore [--undo]` through the daemon; tests against a fake daemon.
 10. **The VS Code extension** (`feat/vscode-extension`), by the spike's route:
    - **pieces:** the sidebar (clock, Submit, Submit and end, results, submissions, Restore, What's submitted), the status bar, notifications, Explorer marks, the submit quick pick, "Still working?" and the opened-elsewhere close;
