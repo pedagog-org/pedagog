@@ -1,0 +1,90 @@
+# The fence around registry interfaces, until Cilium can allow only each
+# registry's hosts: in, only the api (its calls) and jobs (the test call after
+# a rollout), on the listen port; out, DNS and the public internet, never the
+# private, shared (CGNAT, Tailscale), link-local or unique-local ranges, as for
+# test runs with `mode: allow`.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: pedagog-registries
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: from-api-and-jobs
+  namespace: pedagog-registries
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: pedagog-system
+          podSelector:
+            matchLabels:
+              app: pedagog-api
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: pedagog-builds
+          podSelector:
+            matchLabels:
+              app: pedagog-jobs
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: to-dns
+  namespace: pedagog-registries
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: to-internet
+  namespace: pedagog-registries
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+        - ipBlock:
+            cidr: ::/0
+            except:
+              - fc00::/7
+              - fe80::/10

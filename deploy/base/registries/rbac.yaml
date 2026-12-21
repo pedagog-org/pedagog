@@ -1,0 +1,32 @@
+# jobs (in pedagog-builds) runs each enabled registry's interface: its
+# Deployment and Service (owned by the Deployment), and reads its pods for why
+# a rollout is stuck. Nothing else; interface pods get no service account token.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pedagog-jobs
+  namespace: pedagog-registries
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["create", "get", "list", "watch", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["create", "get", "list", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: pedagog-jobs
+  namespace: pedagog-registries
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: pedagog-jobs
+subjects:
+  - kind: ServiceAccount
+    name: pedagog-jobs
+    namespace: pedagog-builds
