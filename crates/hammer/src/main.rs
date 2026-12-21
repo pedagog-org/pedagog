@@ -201,12 +201,23 @@ fn resolve_report(err: ResolveError) -> Report {
     Report::from(diag)
 }
 
+/// `HAMMER_RECIPES`, unless unset or empty.
+fn recipes_env() -> Option<PathBuf> {
+    recipes_dir(std::env::var("HAMMER_RECIPES").ok())
+}
+
+fn recipes_dir(value: Option<String>) -> Option<PathBuf> {
+    value
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| expand_tilde(PathBuf::from(v)))
+}
+
 fn recipe_dirs(extra: &[PathBuf], quiet: bool) -> Result<Vec<PathBuf>> {
     let mut dirs: Vec<PathBuf> = Vec::new();
 
-    match std::env::var("HAMMER_RECIPES") {
-        Ok(val) => dirs.push(expand_tilde(PathBuf::from(val))),
-        Err(_) => emit_warning(
+    match recipes_env() {
+        Some(dir) => dirs.push(dir),
+        None => emit_warning(
             "HAMMER_RECIPES environment variable is not set",
             "Set it to the directory containing your os/, platforms/, and toolchains/ recipes. \
              Without it, no default recipe directory is used — pass --recipes <dir> instead.",
@@ -977,7 +988,7 @@ fn run_lock(
     requires: Vec<(String, String)>,
     via: cli::ViaArgs,
 ) -> Result<Vec<String>, String> {
-    let configured = std::env::var_os("HAMMER_RECIPES").is_some() || !via.recipes.is_empty();
+    let configured = recipes_env().is_some() || !via.recipes.is_empty();
     let store = if configured {
         let dirs = recipe_dirs(&via.recipes, true).map_err(|e| e.to_string())?;
         Some(load_recipes(&dirs).map_err(|e| e.to_string())?)
@@ -1367,7 +1378,7 @@ fn run_upload(args: UploadArgs) -> Result<()> {
     if let Some(problem) = renamed.chain(files.problems(&assignment)).next() {
         return Err(miette!("{problem}"));
     }
-    let configured = std::env::var_os("HAMMER_RECIPES").is_some() || !args.recipes.is_empty();
+    let configured = recipes_env().is_some() || !args.recipes.is_empty();
     if configured {
         let dirs = recipe_dirs(&args.recipes, args.quiet)?;
         let store = RecipeStore::load(&dirs)
@@ -1582,6 +1593,14 @@ mod tests {
             none.is_err_and(|e| matches!(*e, ResolveError::MissingTarget { .. })),
             "no target has every file"
         );
+    }
+
+    #[test]
+    fn an_empty_hammer_recipes_is_unset() {
+        assert_eq!(recipes_dir(None), None);
+        assert_eq!(recipes_dir(Some(String::new())), None);
+        assert_eq!(recipes_dir(Some("  ".into())), None);
+        assert_eq!(recipes_dir(Some("/r".into())), Some(PathBuf::from("/r")));
     }
 
     fn store_with_a_registry(name: &str) -> RecipeStore {
