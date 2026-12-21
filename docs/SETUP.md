@@ -49,21 +49,19 @@ regenerating that cache needs a live DB.
 
 ### Agent worktrees
 
-Claude Code creates agent worktrees through `scripts/worktree-hook` (`WorktreeCreate` and
-`WorktreeRemove` in `.claude/settings.json`): `.claude/worktrees/<name>` on a new branch
-`worktree-<name>` from origin's default branch, as without a hook. It then clones the warm
-build in `target/seed/` into the worktree's `target/` (`cargo xtask seed-target`), so the
-first build compiles only our crates. The seed refreshes itself in the background when
-origin/main's `Cargo.lock` or toolchain changes; the first one is by hand:
+A new worktree has no `target/`, so its first build compiles everything. Before that build,
+`cargo xtask seed-target` in the worktree clones the warm build in the main checkout's
+`target/seed/` into it (an APFS clone, macOS only) and makes our sources newer than it, so
+only our crates rebuild. It finds the seed through git, so it needs no setup in the
+worktree. The seed refreshes itself in the background when origin/main's `Cargo.lock` or
+toolchain changes; the first one is by hand:
 
 ```sh
 cargo xtask seed-target --refresh   # in the main checkout: build target/seed at origin/main (minutes)
-cargo xtask seed-target             # in a worktree without target/: clone the seed into it
+cargo xtask seed-target             # in a new worktree, before its first build
 ```
 
-Seeding failures only warn (the worktree builds cold). Removing a worktree deletes its
-`worktree-<name>` branch unless it has commits on no remote. Claude Code keeps the worktrees
-of finished subagents: remove them with `git worktree remove --force`.
+Without a seed, it warns and the worktree builds cold.
 
 ### Web UI
 
