@@ -1,7 +1,9 @@
 # Prod: startup builds the recipes baked into the image (their ingredients are
 # kept in Garage). PEDAGOG_JOBS_INIT_IMAGE is the pushed pedagog/jobs-init (built
-# with --target init; every test run's and build's initContainers); its tag
-# comes from the jobs image's (the overlay's replacements).
+# with --target init; every test run's and build's initContainers), and
+# PEDAGOG_SESSION_DAEMON_IMAGE the pushed pedagog/daemon (--target daemon; every
+# session pod, once sessions are on); their tags come from the jobs image's (the
+# overlay's replacements).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -15,3 +17,5 @@ spec:
           env:
             - name: PEDAGOG_JOBS_INIT_IMAGE
               value: REPLACE-WITH-REGISTRY-IP:5000/pedagog/jobs-init:FROM-THE-JOBS-IMAGE
+            - name: PEDAGOG_SESSION_DAEMON_IMAGE
+              value: REPLACE-WITH-REGISTRY-IP:5000/pedagog/daemon:FROM-THE-JOBS-IMAGE
