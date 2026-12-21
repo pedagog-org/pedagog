@@ -10,7 +10,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::limits::{
-    Counting, Length, Limit, NewAttempt, Resources, TimeLimitEdit, ViewFiles, Warnings,
+    Counting, Length, Limit, NewAttempt, Resources, Size, TimeLimitEdit, ViewFiles, Warnings,
 };
 use super::platform::PlatformKind;
 use super::runtime::ParamEdits;
@@ -72,6 +72,7 @@ impl AssignmentPolicy {
             "which_submission_counts" => w?.which_submission_counts.map(|v| v.to_string()),
             "warnings" => w?.warnings.as_ref().map(ToString::to_string),
             "view_files" => w?.view_files.map(|v| v.to_string()),
+            "snapshot_limit" => w?.snapshot_limit.map(|v| v.to_string()),
             _ => None,
         }
     }
@@ -101,6 +102,10 @@ pub struct WorkspacePolicy {
     pub warnings: Option<Warnings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_files: Option<ViewFiles>,
+    /// The largest workspace a checkpoint or snapshot takes, counted after
+    /// the rebuildable folders and `snapshot.exclude`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_limit: Option<Size>,
     /// The file's alone: courses and students don't edit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<Resources>,
@@ -108,7 +113,7 @@ pub struct WorkspacePolicy {
 
 /// The policy keys besides the dates and resources, as the api, the CSV and
 /// `hammer` name them. Those from `time_limit` on are the workspace group's.
-pub const KEYS: [&str; 9] = [
+pub const KEYS: [&str; 10] = [
     "attempts",
     "which_attempt_counts",
     "time_limit",
@@ -118,6 +123,7 @@ pub const KEYS: [&str; 9] = [
     "which_submission_counts",
     "warnings",
     "view_files",
+    "snapshot_limit",
 ];
 
 /// Whether `key` belongs to the workspace group.
@@ -207,6 +213,8 @@ pub struct WorkspaceEdits {
     pub warnings: Option<Warnings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_files: Option<ViewFiles>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_limit: Option<Size>,
     /// The workspace platform's runtime params, by name.
     #[serde(default, skip_serializing_if = "ParamEdits::is_empty")]
     pub params: ParamEdits,
@@ -241,6 +249,7 @@ impl PolicyEdits {
             "which_submission_counts" => w.which_submission_counts.map(|v| v.to_string()),
             "warnings" => w.warnings.as_ref().map(ToString::to_string),
             "view_files" => w.view_files.map(|v| v.to_string()),
+            "snapshot_limit" => w.snapshot_limit.map(|v| v.to_string()),
             _ => None,
         }
     }
@@ -265,6 +274,7 @@ impl PolicyEdits {
             "which_submission_counts" => w.which_submission_counts = Some(parsed(key, text)?),
             "warnings" => w.warnings = Some(parsed(key, text)?),
             "view_files" => w.view_files = Some(parsed(key, text)?),
+            "snapshot_limit" => w.snapshot_limit = Some(parsed(key, text)?),
             _ => return Err(format!("{key:?} isn't a policy setting")),
         }
         Ok(())
@@ -283,6 +293,7 @@ impl PolicyEdits {
             "which_submission_counts" => w.which_submission_counts = None,
             "warnings" => w.warnings = None,
             "view_files" => w.view_files = None,
+            "snapshot_limit" => w.snapshot_limit = None,
             _ => return false,
         }
         true
@@ -313,7 +324,11 @@ pub struct Rules {
     pub which_submission_counts: Counting,
     pub warnings: Warnings,
     pub view_files: ViewFiles,
+    pub snapshot_limit: Size,
 }
+
+/// The largest workspace copy, unless a policy says otherwise.
+pub const SNAPSHOT_LIMIT: Size = Size::bytes(200_000_000);
 
 impl Default for Rules {
     fn default() -> Self {
@@ -327,6 +342,7 @@ impl Default for Rules {
             which_submission_counts: Counting::Latest,
             warnings: Warnings::default(),
             view_files: ViewFiles::Visible,
+            snapshot_limit: SNAPSHOT_LIMIT,
         }
     }
 }
@@ -387,6 +403,11 @@ impl Rules {
                 .or(cw.view_files)
                 .or(fw.view_files)
                 .unwrap_or(d.view_files),
+            snapshot_limit: ow
+                .and_then(|w| w.snapshot_limit)
+                .or(cw.snapshot_limit)
+                .or(fw.snapshot_limit)
+                .unwrap_or(d.snapshot_limit),
         }
     }
 
@@ -428,6 +449,7 @@ impl Rules {
             "which_submission_counts" => self.which_submission_counts.to_string(),
             "warnings" => self.warnings.to_string(),
             "view_files" => self.view_files.to_string(),
+            "snapshot_limit" => self.snapshot_limit.to_string(),
             _ => String::new(),
         }
     }
@@ -1229,6 +1251,29 @@ mod tests {
             None,
             "the course took the file's limit away"
         );
+    }
+
+    #[test]
+    fn the_snapshot_limit_is_200mb_unless_a_policy_says() {
+        assert_eq!(Rules::default().key("snapshot_limit"), "200MB");
+        let file = policy("workspace:\n  snapshot_limit: 50MB\n").unwrap();
+        assert_eq!(file.key("snapshot_limit").as_deref(), Some("50MB"));
+        let mut course = PolicyEdits::default();
+        assert_eq!(
+            Rules::of(&file, &course, None).snapshot_limit,
+            Size::bytes(50_000_000),
+            "the file's"
+        );
+        course.set_key("snapshot_limit", "1GB").unwrap();
+        let mut own = PolicyEdits::default();
+        own.set_key("snapshot_limit", "2GB").unwrap();
+        assert_eq!(Rules::of(&file, &course, None).key("snapshot_limit"), "1GB");
+        assert_eq!(
+            Rules::of(&file, &course, Some(&own)).snapshot_limit.get(),
+            2_000_000_000
+        );
+        assert!(course.set_key("snapshot_limit", "lots").is_err());
+        assert!(policy("workspace:\n  snapshot_limit: 0\n").is_err());
     }
 
     #[test]
