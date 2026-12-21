@@ -706,7 +706,7 @@ mod browser {
 
     use super::*;
     use crate::staff::table::tests::row;
-    use crate::testing::{all, mount, settle, text};
+    use crate::testing::{all, mount, settle, text, until};
 
     wasm_bindgen_test_configure!(run_in_browser);
 
@@ -774,6 +774,10 @@ mod browser {
             .collect()
     }
 
+    fn has(root: &web_sys::HtmlElement, css: &str) -> bool {
+        root.query_selector(css).unwrap().is_some()
+    }
+
     fn pointer(root: &web_sys::HtmlElement, event: &str) {
         root.query_selector(".tri-list")
             .unwrap()
@@ -785,7 +789,7 @@ mod browser {
     #[wasm_bindgen_test]
     async fn rows_update_in_place_and_move_when_the_pointer_leaves() {
         let (page, _, live) = mounted();
-        settle(10).await;
+        until("the list", || has(&page, ".tri-list")).await;
         pointer(&page, "mouseenter");
         live.update(|l| {
             let wei = l
@@ -799,22 +803,32 @@ mod browser {
             wei.status = graded.status;
             wei.stages = graded.stages;
         });
-        settle(10).await;
+        let wei = || {
+            all(&page, ".titem")
+                .into_iter()
+                .find(|e| e.text_content().unwrap_or_default().contains("Chen, Wei"))
+        };
+        until("Wei's score", || {
+            wei().is_some_and(|w| w.text_content().unwrap().contains("40/60"))
+        })
+        .await;
         assert!(
             heads(&page).contains(&"Being graded1".to_owned()),
             "held in place: {:?}",
             heads(&page)
         );
-        let wei = all(&page, ".titem")
-            .into_iter()
-            .find(|e| e.text_content().unwrap_or_default().contains("Chen, Wei"))
-            .unwrap();
+        let wei = wei().unwrap();
         assert!(
             wei.text_content().unwrap().contains("40/60"),
             "but its score shows"
         );
         pointer(&page, "mouseleave");
-        settle(10).await;
+        until("the rows moved", || {
+            let now = heads(&page);
+            !now.iter().any(|h| h.starts_with("Being graded"))
+                && now.contains(&"Graded3".to_owned())
+        })
+        .await;
         let now = heads(&page);
         assert!(
             !now.iter().any(|h| h.starts_with("Being graded"))
@@ -840,9 +854,10 @@ mod browser {
             submission: 1,
             queue_position: 2,
         });
+        // Half the second: a batch sent this early is the bug.
         settle(500).await;
         assert!(got.with_untracked(Vec::is_empty), "still collecting");
-        settle(700).await;
+        until("the batch", || !got.with_untracked(Vec::is_empty)).await;
         let batches = got.get_untracked();
         assert_eq!(batches.len(), 1, "one fetch for both");
         assert_eq!(batches[0].users.iter().copied().collect::<Vec<_>>(), [1, 2]);
@@ -901,10 +916,17 @@ mod browser {
             .expect("a body")
             .append_child(&frame)
             .expect("appended");
-        settle(300).await;
-        let inner: web_sys::Document = js_sys::Reflect::get(&frame, &"contentDocument".into())
-            .expect("its document")
-            .unchecked_into();
+        let inner = || -> web_sys::Document {
+            js_sys::Reflect::get(&frame, &"contentDocument".into())
+                .expect("its document")
+                .unchecked_into()
+        };
+        until("the frame's page", || {
+            inner().ready_state() == "complete"
+                && inner().query_selector(".titem").ok().flatten().is_some()
+        })
+        .await;
+        let inner = inner();
         let find = |sel: &str| inner.query_selector(sel).ok().flatten().expect("rendered");
         let list = find(".tri-list");
         let style = inner
@@ -933,26 +955,24 @@ mod browser {
     #[wasm_bindgen_test]
     async fn rows_are_grouped_by_what_needs_a_look() {
         let (page, _) = table();
-        settle(10).await;
+        let groups = [
+            "Needs a look3",
+            "Couldn’t be graded1",
+            "Outdated1",
+            "Being graded1",
+            "Graded2",
+            "Not submitted1",
+        ];
+        until("the groups", || heads(&page) == groups).await;
         let heads: Vec<String> = all(&page, ".gtoggle")
             .iter()
             .filter_map(|e| e.text_content())
             .collect();
-        assert_eq!(
-            heads,
-            [
-                "Needs a look3",
-                "Couldn’t be graded1",
-                "Outdated1",
-                "Being graded1",
-                "Graded2",
-                "Not submitted1"
-            ]
-        );
+        assert_eq!(heads, groups);
         assert_eq!(all(&page, ".ghead .mini").len(), 1, "regrade the outdated");
         assert!(text(&page, ".tri-top").contains("5 of 6 submitted · average 35 / 60"));
         click(&page, "button[aria-label='Switch to one list']");
-        settle(10).await;
+        until("one list", || has(&page, ".flat-h")).await;
         assert_eq!(all(&page, ".titem").len(), 6);
         assert_eq!(text(&page, ".flat-h"), "6 students");
     }
@@ -961,16 +981,22 @@ mod browser {
     async fn empty_groups_are_not_shown() {
         let (page, _) = table();
         click(&page, "button[aria-label=Filter]");
-        settle(10).await;
+        until("the filter menu", || {
+            has(&page, ".pop-menu input[type=checkbox]")
+        })
+        .await;
         click(&page, ".pop-menu input[type=checkbox]");
-        settle(10).await;
+        until("the late student's group", || heads(&page) == ["Graded1"]).await;
         let heads: Vec<String> = all(&page, ".gtoggle")
             .iter()
             .filter_map(|e| e.text_content())
             .collect();
         assert_eq!(heads, ["Graded1"], "only the late student's group");
         search(&page, "nobody here");
-        settle(10).await;
+        until("no match", || {
+            text(&page, ".tri-list") == "No students match."
+        })
+        .await;
         assert!(all(&page, ".gtoggle").is_empty());
         assert_eq!(text(&page, ".tri-list"), "No students match.");
     }
@@ -979,12 +1005,18 @@ mod browser {
     async fn sort_score_and_filters_change_the_list() {
         let (page, _) = table();
         click(&page, "button[aria-label='Switch to one list']");
-        settle(10).await;
+        until("one list", || has(&page, ".flat-h")).await;
         assert_eq!(names(&page)[0], "Acosta, Farah", "by name");
         click(&page, "button[aria-label=Sort]");
-        settle(10).await;
+        until("the sort menu", || {
+            has(&page, "[aria-label=Sort] ~ .sp-menu")
+        })
+        .await;
         click(&page, ".sp-menu .menu-item:nth-of-type(3)");
-        settle(10).await;
+        until("highest first", || {
+            names(&page)[..3] == ["Acosta, Farah", "Okafor, Ade", "Kowalski, Linh"]
+        })
+        .await;
         assert_eq!(
             &names(&page)[..3],
             ["Acosta, Farah", "Okafor, Ade", "Kowalski, Linh"],
@@ -993,15 +1025,24 @@ mod browser {
         assert_eq!(text(&page, ".titem .tscore"), "50/60");
 
         click(&page, "button[aria-label='Score shown']");
-        settle(10).await;
+        until("the score menu", || {
+            has(&page, "[aria-label='Score shown'] ~ .sp-menu")
+        })
+        .await;
         click(&page, ".sp-menu .menu-item:nth-of-type(1)");
-        settle(10).await;
+        until("the visible score", || {
+            text(&page, ".titem .tscore") == "10/60"
+        })
+        .await;
         assert_eq!(text(&page, ".titem .tscore"), "10/60", "visible now");
 
         click(&page, "button[aria-label=Filter]");
-        settle(10).await;
+        until("the filter menu", || {
+            has(&page, ".pop-menu input[type=checkbox]")
+        })
+        .await;
         click(&page, ".pop-menu input[type=checkbox]");
-        settle(10).await;
+        until("only late", || names(&page) == ["Kowalski, Linh"]).await;
         assert_eq!(names(&page), ["Kowalski, Linh"], "only late");
         assert_eq!(text(&page, "button[aria-label=Filter] .dot"), "1");
     }
@@ -1012,7 +1053,7 @@ mod browser {
         click(&page, "button[aria-label='Switch to one list']");
         for typed in ["acosta farah", "acsota"] {
             search(&page, typed);
-            settle(10).await;
+            until(typed, || names(&page) == ["Acosta, Farah"]).await;
             assert_eq!(names(&page), ["Acosta, Farah"], "{typed}");
         }
     }
@@ -1030,9 +1071,12 @@ mod browser {
             "Showing active students only"
         );
         click(&page, "button[aria-label='Who’s shown']");
-        settle(10).await;
+        until("the menu", || has(&page, ".pop-menu input[type=checkbox]")).await;
         click(&page, ".pop-menu input[type=checkbox]");
-        settle(10).await;
+        until("the eye's tip", || {
+            eye().get_attribute("data-tip").as_deref() == Some("Also showing dropped students")
+        })
+        .await;
         assert!(dropped.get_untracked());
         assert_eq!(
             eye().get_attribute("data-tip").unwrap(),
@@ -1053,10 +1097,13 @@ mod browser {
         };
         let r = class().rows[1].clone();
         let page = mount(move || view! { <Router><Row r=r ctx=ctx/></Router> });
-        settle(10).await;
+        until("the peek", || {
+            text(&page, ".inpeek .card-head").contains("l.kowalski@ufl.edu")
+        })
+        .await;
         assert!(text(&page, ".inpeek .card-head").contains("l.kowalski@ufl.edu"));
         ctx.narrow.set(false);
-        settle(10).await;
+        until("the peek gone", || all(&page, ".inpeek").is_empty()).await;
         assert!(
             all(&page, ".inpeek").is_empty(),
             "wide screens peek beside the list"

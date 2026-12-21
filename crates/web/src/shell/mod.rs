@@ -85,10 +85,17 @@ mod tests {
             .expect("a body")
             .append_child(&frame)
             .expect("appended");
-        crate::testing::settle(300).await;
-        let inner: web_sys::Document = js_sys::Reflect::get(&frame, &"contentDocument".into())
-            .expect("its document")
-            .unchecked_into();
+        let inner = || -> web_sys::Document {
+            js_sys::Reflect::get(&frame, &"contentDocument".into())
+                .expect("its document")
+                .unchecked_into()
+        };
+        crate::testing::until("the frame's page", || {
+            inner().ready_state() == "complete"
+                && inner().query_selector(".main").ok().flatten().is_some()
+        })
+        .await;
+        let inner = inner();
         let top = |sel: &str| {
             inner
                 .query_selector(sel)

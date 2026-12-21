@@ -871,7 +871,7 @@ mod browser {
 
     use super::*;
     use crate::staff::student_popups::{Pop, StudentPopups};
-    use crate::testing::{all, mount, settle, text};
+    use crate::testing::{all, mount, text, until};
 
     wasm_bindgen_test_configure!(run_in_browser);
 
@@ -1040,7 +1040,7 @@ mod browser {
     #[wasm_bindgen_test]
     async fn tests_open_only_with_something_in_them() {
         let page = page();
-        settle(10).await;
+        until("the tests", || all(&page, "details.test[open]").len() == 2).await;
         assert_eq!(
             all(&page, ".test.flat").len(),
             1,
@@ -1067,9 +1067,12 @@ mod browser {
     #[wasm_bindgen_test]
     async fn one_button_closes_and_opens_every_test() {
         let page = page();
-        settle(10).await;
+        until("the button", || {
+            page.query_selector(".hbtn").unwrap().is_some()
+        })
+        .await;
         click(&page, ".hbtn");
-        settle(10).await;
+        until("closed all", || all(&page, "details.test[open]").is_empty()).await;
         assert!(all(&page, "details.test[open]").is_empty(), "closed all");
         assert_eq!(
             page.query_selector(".hbtn")
@@ -1080,20 +1083,21 @@ mod browser {
             "Open all"
         );
         click(&page, ".hbtn");
-        settle(10).await;
+        until("opened all", || all(&page, "details.test[open]").len() == 2).await;
         assert_eq!(all(&page, "details.test[open]").len(), 2, "opened all");
     }
 
     #[wasm_bindgen_test]
     async fn the_score_opens_into_stages_with_what_was_lost() {
         let page = page();
-        settle(10).await;
-        assert!(
+        let sees = || {
             text(&page, ".stg-note").contains("Linh sees 2 / 6 now")
                 || text(&page, ".stg-note").contains("Nguyen sees 2 / 6 now")
-        );
+        };
+        until("what they see", sees).await;
+        assert!(sees());
         click(&page, ".stg-h");
-        settle(10).await;
+        until("the stages", || all(&page, ".stg:not(.stg-h)").len() == 4).await;
         let rows = all(&page, ".stg:not(.stg-h)");
         assert_eq!(rows.len(), 4);
         assert_eq!(
@@ -1118,7 +1122,10 @@ mod browser {
                     due=None late_due=None close=|| () done=|| ()/>
             }
         });
-        settle(10).await;
+        until("the attempts warning", || {
+            !text(&popup, ".over-limit").is_empty()
+        })
+        .await;
         assert!(text(&popup, ".over-limit").contains("This would be attempt 4 of their 3."));
         assert!(text(&popup, ".over-limit").contains("Go over their limit"));
         let over = &all(&popup, ".over-limit input[type=checkbox]")[0];
@@ -1128,7 +1135,7 @@ mod browser {
         all(&popup, ".dialog-b input[type=checkbox]")[0]
             .unchecked_ref::<web_sys::HtmlElement>()
             .click();
-        settle(10).await;
+        until("the warning gone", || all(&popup, ".over-limit").is_empty()).await;
         assert!(all(&popup, ".over-limit").is_empty());
 
         let room = mount(|| {
@@ -1141,7 +1148,7 @@ mod browser {
                     due=None late_due=None close=|| () done=|| ()/>
             }
         });
-        settle(10).await;
+        until("the popup", || !all(&room, ".dialog-b").is_empty()).await;
         assert!(all(&room, ".over-limit").is_empty(), "attempts left");
     }
 
@@ -1153,7 +1160,7 @@ mod browser {
                     due=Some("2026-10-20T23:59:00Z".into()) late_due=Some("2099-01-01T00:00:00Z".into()) close=|| () done=|| ()/>
             }
         });
-        settle(10).await;
+        until("the popup", || !all(&popup, ".dialog-b").is_empty()).await;
         assert!(text(&popup, ".dialog-b").contains("must include linked_list.py"));
         assert!(text(&popup, ".dialog-b").contains("Count toward their attempts"));
         let ticks = all(&popup, ".dialog-b input[type=checkbox]");
@@ -1175,7 +1182,7 @@ mod browser {
             .unwrap()
             .unchecked_ref::<web_sys::HtmlElement>()
             .click();
-        settle(10).await;
+        until("the deadline chips", || all(&popup, ".chipbtn").len() == 2).await;
         let chips = all(&popup, ".chipbtn");
         assert_eq!(chips.len(), 2);
         assert!(
@@ -1187,12 +1194,19 @@ mod browser {
             "late until is still ahead"
         );
         chips[0].unchecked_ref::<web_sys::HtmlElement>().click();
-        settle(10).await;
-        let input: web_sys::HtmlInputElement = popup
-            .query_selector("input[type=datetime-local]")
-            .unwrap()
-            .unwrap()
-            .unchecked_into();
+        let input = || -> Option<web_sys::HtmlInputElement> {
+            Some(
+                popup
+                    .query_selector("input[type=datetime-local]")
+                    .unwrap()?
+                    .unchecked_into(),
+            )
+        };
+        until("the due date filled in", || {
+            input().map(|i| i.value()) == crate::time::to_input("2026-10-20T23:59:00Z")
+        })
+        .await;
+        let input = input().unwrap();
         assert_eq!(
             Some(input.value()),
             crate::time::to_input("2026-10-20T23:59:00Z")

@@ -226,7 +226,7 @@ mod browser {
     use wasm_bindgen_test::*;
 
     use super::*;
-    use crate::testing::{mount, settle, text};
+    use crate::testing::{mount, settle, text, until};
 
     wasm_bindgen_test_configure!(run_in_browser);
 
@@ -239,30 +239,44 @@ mod browser {
         let followed = RwSignal::new(Followed::default());
         let root = mount(move || view! { <LogLines followed=followed/> });
         followed.update(|f| f.add(&["INFO Unpacking rootfs".to_owned()]));
-        settle(50).await;
+        until("the line", || {
+            text(&root, "pre.code") == "INFO Unpacking rootfs\n"
+        })
+        .await;
         assert_eq!(text(&root, "pre.code"), "INFO Unpacking rootfs\n");
         assert_eq!(text(&root, ".code-foot"), "1 line so far · live");
 
         let many: Vec<String> = (0..200).map(|i| format!("Step {i}")).collect();
         followed.update(|f| f.add(&many));
-        settle(50).await;
         let p = pre(&root);
-        assert!(
+        let kept_at_end = || {
             at_end(
                 f64::from(p.scroll_top()),
                 f64::from(p.scroll_height()),
-                f64::from(p.client_height())
-            ),
-            "kept at the end"
-        );
+                f64::from(p.client_height()),
+            )
+        };
+        until("the last line, scrolled to", || {
+            text(&root, "pre.code").ends_with("Step 199\n") && kept_at_end()
+        })
+        .await;
+        assert!(kept_at_end(), "kept at the end");
         assert!(text(&root, "pre.code").ends_with("Step 199\n"));
 
         // Scrolled up: new lines don't move it, and a link goes back.
         p.set_scroll_top(0);
         p.dispatch_event(&web_sys::Event::new("scroll").unwrap())
             .unwrap();
-        settle(50).await;
+        until("the link to the end", || {
+            root.query_selector(".code-foot button").unwrap().is_some()
+        })
+        .await;
         followed.update(|f| f.add(&["Pushed".to_owned()]));
+        until("the pushed line", || {
+            text(&root, "pre.code").ends_with("Pushed\n")
+        })
+        .await;
+        // A frame for the scroll to the end that shouldn't come.
         settle(50).await;
         assert_eq!(p.scroll_top(), 0);
         let jump = root
@@ -270,11 +284,14 @@ mod browser {
             .unwrap()
             .expect("a link to the end");
         jump.unchecked_ref::<web_sys::HtmlElement>().click();
-        settle(50).await;
+        until("the scroll to the end", || p.scroll_top() > 0).await;
         assert!(p.scroll_top() > 0);
 
         followed.update(|f| f.over = true);
-        settle(50).await;
+        until("the count without live", || {
+            text(&root, ".code-foot") == "202 lines"
+        })
+        .await;
         assert_eq!(text(&root, ".code-foot"), "202 lines");
     }
 }

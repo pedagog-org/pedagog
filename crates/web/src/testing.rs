@@ -103,7 +103,8 @@ impl FakeApi {
     }
 }
 
-/// Let pending tasks and renders run.
+/// Wait `ms`, for a check that something does *not* happen (wait for what
+/// does happen with [`until`]).
 pub async fn settle(ms: u64) {
     let (done, wait) = futures::channel::oneshot::channel::<()>();
     set_timeout(
@@ -115,14 +116,12 @@ pub async fn settle(ms: u64) {
     let _ = wait.await;
 }
 
-/// Poll `ready` every 10 ms until it holds, for up to 2 s: on a busy runner a
-/// fetch and its render can take longer than a fixed `settle`.
+/// Poll `ready` until it holds, for up to 2 s: on a busy runner a fetch and
+/// its render can take longer than a fixed wait.
 pub async fn until(what: &str, mut ready: impl FnMut() -> bool) {
-    for _ in 0..200 {
-        if ready() {
-            return;
-        }
-        settle(10).await;
+    let give_up = js_sys::Date::now() + 2000.0;
+    while !ready() {
+        assert!(js_sys::Date::now() < give_up, "waited 2s for {what}");
+        settle(1).await;
     }
-    panic!("waited 2s for {what}");
 }

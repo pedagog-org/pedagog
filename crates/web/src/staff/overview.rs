@@ -362,7 +362,7 @@ mod browser {
     use wasm_bindgen_test::*;
 
     use super::*;
-    use crate::testing::{FakeApi, all, mount, settle, text, until};
+    use crate::testing::{FakeApi, all, mount, text, until};
 
     wasm_bindgen_test_configure!(run_in_browser);
 
@@ -447,20 +447,20 @@ mod browser {
             ),
         ]);
         let root = overview("one", true);
-        settle(30).await;
+        until("the Released card", || released(&root).is_some()).await;
         let released = card(&root);
         assert!(released.text_content().unwrap().contains("Not yet"));
         assert_eq!(buttons(&released), ["Release results…"]);
 
         click(&released, "Release results…");
-        settle(10).await;
+        until("the dialog", || !all(&root, "[role=dialog]").is_empty()).await;
         let asked = text(&root, "[role=dialog]");
         assert!(
             asked.contains("after_publish") && asked.contains("after_end"),
             "{asked}"
         );
         click(&root, "Cancel");
-        settle(10).await;
+        until("the dialog gone", || all(&root, "[role=dialog]").is_empty()).await;
         assert!(all(&root, "[role=dialog]").is_empty());
         assert_eq!(
             api.calls("/courses/c/assignments/one"),
@@ -469,9 +469,15 @@ mod browser {
         );
 
         click(&card(&root), "Release results…");
-        settle(10).await;
+        until("the dialog", || !all(&root, "[role=dialog]").is_empty()).await;
         click(&root, "Release results");
-        settle(30).await;
+        until("the refetched page", || {
+            api.calls("/courses/c/assignments/one").len() >= 3
+                && !text(&root, "[role=dialog] [role=status]").is_empty()
+                && self::released(&root)
+                    .is_some_and(|c| c.query_selector("time").unwrap().is_some())
+        })
+        .await;
         assert_eq!(
             api.calls("/courses/c/assignments/one"),
             [get, post, get],
@@ -497,7 +503,7 @@ mod browser {
         );
         assert_eq!(buttons(&released), ["Take back…"]);
         click(&root, "Done");
-        settle(10).await;
+        until("the dialog gone", || all(&root, "[role=dialog]").is_empty()).await;
         assert!(all(&root, "[role=dialog]").is_empty());
     }
 
@@ -556,11 +562,14 @@ mod browser {
             ),
         ]);
         let root = overview("three", true);
-        settle(30).await;
+        until("the Released card", || released(&root).is_some()).await;
         click(&card(&root), "Release results…");
-        settle(10).await;
+        until("the dialog", || !all(&root, "[role=dialog]").is_empty()).await;
         click(&root, "Release results");
-        settle(30).await;
+        until("the refusal", || {
+            !text(&root, "[role=dialog] [role=alert] .body").is_empty()
+        })
+        .await;
         assert_eq!(
             api.calls("/courses/c/assignments/three"),
             [get, post],
@@ -589,7 +598,10 @@ mod browser {
         ]);
         let released = overview("four", false);
         let not_yet = overview("five", false);
-        settle(30).await;
+        until("both Released cards", || {
+            self::released(&released).is_some() && self::released(&not_yet).is_some()
+        })
+        .await;
         let four = card(&released);
         assert!(four.query_selector("time").unwrap().is_some(), "the date");
         assert!(buttons(&four).is_empty());
