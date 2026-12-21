@@ -185,8 +185,9 @@ pub(crate) fn review(pr: u32, fresh: bool, assignment: Option<&str>) -> Result<(
         routes.api,
     );
     let jobs_key = key(&dir, &inputs(&listing, &JOBS_INPUTS))?;
-    // jobs-init comes from the same build: what one needs, both get.
-    let jobs = [&JOBS, &JOBS_INIT]
+    // jobs-init and the daemon come from the same build: what one needs,
+    // all get.
+    let jobs = [&JOBS, &JOBS_INIT, &DAEMON]
         .map(|i| {
             act(
                 &dev(&node, i.repo),
@@ -205,7 +206,7 @@ pub(crate) fn review(pr: u32, fresh: bool, assignment: Option<&str>) -> Result<(
         images(&dir, api == Act::Build, jobs == Act::Build)?;
         for (images, act, key) in [
             (&[&API][..], api, &api_key),
-            (&[&JOBS, &JOBS_INIT][..], jobs, &jobs_key),
+            (&[&JOBS, &JOBS_INIT, &DAEMON][..], jobs, &jobs_key),
         ] {
             for i in images {
                 match act {
@@ -282,7 +283,7 @@ const WEB_INPUTS: Inputs = Inputs {
     paths: &[],
 };
 const JOBS_INPUTS: Inputs = Inputs {
-    crates: &["jobs", "core", "store", "k8s", "telemetry"],
+    crates: &["jobs", "core", "store", "k8s", "telemetry", "daemon", "cli"],
     paths: &["recipes"],
 };
 
@@ -573,6 +574,12 @@ const JOBS_INIT: Image = Image {
     repo: "localhost/pedagog/jobs-init",
     archive: "jobs-init-image.tar",
 };
+const DAEMON: Image = Image {
+    containerfile: "crates/jobs/Containerfile",
+    target: Some("daemon"),
+    repo: "localhost/pedagog/daemon",
+    archive: "daemon-image.tar",
+};
 
 /// Build the api and jobs images, then load them into the node.
 fn images(dir: &Path, api: bool, jobs: bool) -> Result<()> {
@@ -580,8 +587,8 @@ fn images(dir: &Path, api: bool, jobs: bool) -> Result<()> {
     load_images(api, jobs)
 }
 
-/// Build the api and jobs images side by side (jobs-init after jobs: it
-/// reuses jobs' build stage) as `<repo>:dev`.
+/// Build the api and jobs images side by side (jobs-init and the daemon
+/// after jobs: they reuse jobs' build stage) as `<repo>:dev`.
 pub(crate) fn build_images(dir: &Path, api: bool, jobs: bool) -> Result<()> {
     if !api && !jobs {
         return Ok(());
@@ -600,7 +607,8 @@ pub(crate) fn build_images(dir: &Path, api: bool, jobs: bool) -> Result<()> {
         let jobs = jobs.then(|| {
             s.spawn(|| {
                 build_logged(dir, &JOBS, &logs.join("jobs.log"))?;
-                build_logged(dir, &JOBS_INIT, &logs.join("jobs-init.log"))
+                build_logged(dir, &JOBS_INIT, &logs.join("jobs-init.log"))?;
+                build_logged(dir, &DAEMON, &logs.join("daemon.log"))
             })
         });
         [api, jobs]
@@ -617,7 +625,7 @@ pub(crate) fn build_images(dir: &Path, api: bool, jobs: bool) -> Result<()> {
 pub(crate) fn load_images(api: bool, jobs: bool) -> Result<()> {
     let mut load = Vec::new();
     if jobs {
-        load.extend([&JOBS, &JOBS_INIT]);
+        load.extend([&JOBS, &JOBS_INIT, &DAEMON]);
     }
     if api {
         load.push(&API);
@@ -965,6 +973,7 @@ mod tests {
             "100644 blob a8\t.sqlx/query-1.json",
             "100644 blob a9\tcrates/web/src/lib.rs",
             "100644 blob b1\tcrates/jobs/tests/fixtures/Cargo.toml",
+            "100644 blob b2\tcrates/daemon/src/main.rs",
         ]
         .join("\n");
         let objects = |i: &Inputs| -> Vec<String> {
@@ -975,7 +984,11 @@ mod tests {
         };
         assert_eq!(objects(&API_INPUTS), ["a1", "a2", "a4", "a8"]);
         assert_eq!(objects(&WEB_INPUTS), ["a1", "a4", "a8", "a9"]);
-        assert_eq!(objects(&JOBS_INPUTS), ["a1", "a3", "a4", "a7", "a8", "b1"]);
+        assert_eq!(
+            objects(&JOBS_INPUTS),
+            ["a1", "a3", "a4", "a7", "a8", "b1", "b2"],
+            "the daemon's image comes from jobs' build"
+        );
     }
 
     #[test]
