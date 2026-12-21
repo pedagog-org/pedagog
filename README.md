@@ -40,8 +40,9 @@ git submodule update --init recipes
 
 ## Development tasks (`cargo xtask`)
 
-Every development task is a `cargo xtask` subcommand (Rust, in `crates/xtask`; no shell
-scripts): `cargo xtask --help` lists them. The main ones:
+Every development task is a `cargo xtask` subcommand (Rust, in `crates/xtask`; the one
+shell script is Claude Code's worktree hook, `scripts/worktree-hook`): `cargo xtask --help`
+lists them. The main ones:
 
 | Task | What it does |
 | --- | --- |
@@ -55,6 +56,7 @@ scripts): `cargo xtask --help` lists them. The main ones:
 | `e2e [--reuse] [--web-dev] [FILTER…]` | The end-to-end tests on kind. `--reuse` keeps the last run's course and counts the checks it passed as done (unless a filter names them), so only what changed runs again; `--web-dev` opens the browser checks on `web-dev` (http://localhost:3000), so a web change needs no `kind-load` |
 | `plan`, `describe`, `vend`, `build-base`, `build`, `squash`, `run`, `dev` | Build and run assignment images locally |
 | `registry-dev ID` | Build and test `registries/ID` (a registry interface submodule) against this checkout's contract crate, then restore its `Cargo.lock` |
+| `seed-target [--refresh]` | Start a worktree's `target/` as a clone of a warm build of origin/main (`target/seed/` in the main checkout), so only our crates rebuild; `--refresh` rebuilds the seed. Claude Code's agent worktrees get it from the hook |
 
 ### Building & running assignments locally
 
