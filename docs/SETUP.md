@@ -47,6 +47,22 @@ cargo xtask db-down     # stop it (keeps the named volume)
 CI compiles offline via the committed `.sqlx/` cache (`SQLX_OFFLINE=true`); only
 regenerating that cache needs a live DB.
 
+### Agent worktrees
+
+A new worktree has no `target/`, so its first build compiles everything. Before that build,
+`cargo xtask seed-target` in the worktree clones the warm build in the main checkout's
+`target/seed/` into it (an APFS clone, macOS only) and makes our sources newer than it, so
+only our crates rebuild. It finds the seed through git, so it needs no setup in the
+worktree. The seed refreshes itself in the background when origin/main's `Cargo.lock` or
+toolchain changes; the first one is by hand:
+
+```sh
+cargo xtask seed-target --refresh   # in the main checkout: build target/seed at origin/main (minutes)
+cargo xtask seed-target             # in a new worktree, before its first build
+```
+
+Without a seed, it warns and the worktree builds cold.
+
 ### Web UI
 
 The web UI (`crates/web`) is a Leptos app compiled to WebAssembly and built with

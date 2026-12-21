@@ -5,9 +5,10 @@
 mod flakes;
 mod registry_dev;
 mod review;
+mod seed;
 mod upgrade;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use clap::{Parser, Subcommand};
@@ -143,6 +144,19 @@ enum Task {
         #[arg(long)]
         assignment: Option<String>,
     },
+    /// Start this worktree's target/ as a clone of the warm build of
+    /// origin/main (target/seed in the main checkout): only our crates rebuild.
+    SeedTarget {
+        /// The worktree to seed (default: the one you're in).
+        #[arg(long)]
+        into: Option<PathBuf>,
+        /// Replace an existing target/.
+        #[arg(long)]
+        force: bool,
+        /// Instead, bring the seed to origin/main now (minutes when cold).
+        #[arg(long)]
+        refresh: bool,
+    },
     /// Build and test `registries/<ID>` against this checkout's contract crate
     /// (crates/registry) instead of its git pin, then restore its Cargo.lock.
     RegistryDev { id: String },
@@ -181,8 +195,38 @@ fn engine() -> String {
 /// A command run in the repository's root, its output shown as it goes.
 fn here(program: &str, args: &[&str]) -> Command {
     let mut cmd = Command::new(program);
-    cmd.args(args).current_dir(root());
+    without_cargo_run_env(&mut cmd)
+        .args(args)
+        .current_dir(root());
     cmd
+}
+
+/// `cmd` without what `cargo run` (so `cargo xtask`) adds to xtask's
+/// environment. Build scripts watch some of it (ring: CARGO_MANIFEST_DIR), so
+/// a build run through xtask would otherwise rebuild ring and the crates above
+/// it, and the same build run directly would rebuild them back.
+fn without_cargo_run_env(cmd: &mut Command) -> &mut Command {
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(set_by_cargo_run) {
+            cmd.env_remove(name);
+        }
+    }
+    cmd
+}
+
+fn set_by_cargo_run(name: &str) -> bool {
+    name.starts_with("CARGO_PKG_")
+        || matches!(
+            name,
+            "CARGO"
+                | "CARGO_MANIFEST_DIR"
+                | "CARGO_MANIFEST_PATH"
+                | "CARGO_CRATE_NAME"
+                | "CARGO_BIN_NAME"
+                | "CARGO_PRIMARY_PACKAGE"
+                | "DYLD_FALLBACK_LIBRARY_PATH"
+                | "RUSTUP_TOOLCHAIN"
+        )
 }
 
 fn shown(cmd: &mut Command) -> Result<()> {
@@ -509,6 +553,11 @@ fn run(task: Task) -> Result<()> {
         } => review::review(pr, fresh, assignment.as_deref()),
         Task::RegistryDev { id } => registry_dev::registry_dev(&id),
         Task::Flakes { runs } => flakes::flakes(runs),
+        Task::SeedTarget {
+            into,
+            force,
+            refresh,
+        } => seed::seed_target(into.as_deref(), force, refresh),
         Task::E2e {
             reuse,
             web_dev,
@@ -1155,6 +1204,28 @@ fn chromedriver_url(index: &str, build: &str, platform: &str) -> Option<String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builds_run_without_what_cargo_run_adds() {
+        for name in [
+            "CARGO_MANIFEST_DIR",
+            "CARGO_PKG_NAME",
+            "CARGO",
+            "DYLD_FALLBACK_LIBRARY_PATH",
+            "RUSTUP_TOOLCHAIN",
+        ] {
+            assert!(set_by_cargo_run(name), "{name}");
+        }
+        for name in [
+            "CARGO_HOME",
+            "CARGO_TARGET_DIR",
+            "RUSTUP_HOME",
+            "PATH",
+            "CC",
+        ] {
+            assert!(!set_by_cargo_run(name), "{name}");
+        }
+    }
 
     #[test]
     fn only_podman_is_told_the_archive_format() {
