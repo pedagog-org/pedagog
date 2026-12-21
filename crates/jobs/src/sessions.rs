@@ -729,6 +729,17 @@ mod tests {
             ended.session.expect("its last").stop_reason,
             Some(StopReason::Ended)
         );
+        assert_eq!(
+            cluster.names(),
+            [pod_name(session)],
+            "held for its final copy"
+        );
+
+        sqlx::query("UPDATE attempts SET final_manifest = 'm' WHERE id = $1")
+            .bind(attempt)
+            .execute(&real)
+            .await?;
+        tick(&real, &cluster, &config).await?;
         assert!(cluster.names().is_empty(), "its pod is deleted");
         drop(busy);
         Ok(())
