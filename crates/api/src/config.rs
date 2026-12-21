@@ -4,6 +4,7 @@ use std::time::Duration;
 
 pub const DATABASE_URL: &str = "DATABASE_URL";
 pub const LISTEN_ADDR: &str = "PEDAGOG_LISTEN_ADDR";
+pub const INTERNAL_LISTEN_ADDR: &str = "PEDAGOG_INTERNAL_LISTEN_ADDR";
 pub const PUBLIC_URL: &str = "PEDAGOG_PUBLIC_URL";
 pub const COOKIE_SECURE: &str = "PEDAGOG_COOKIE_SECURE";
 pub const SMTP_HOST: &str = "PEDAGOG_SMTP_HOST";
@@ -20,8 +21,10 @@ pub const MAX_UPLOAD_BYTES: &str = "PEDAGOG_MAX_UPLOAD_BYTES";
 pub const MAIL_PER_SECOND: &str = "PEDAGOG_MAIL_PER_SECOND";
 pub const WEB_DIR: &str = "PEDAGOG_WEB_DIR";
 pub const DEV_SIGN_IN: &str = "PEDAGOG_DEV_SIGN_IN";
+pub const SESSION_DOMAIN: &str = "PEDAGOG_SESSION_DOMAIN";
 
 const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
+const DEFAULT_INTERNAL_LISTEN: &str = "0.0.0.0:8081";
 const DEFAULT_JOBS_URL: &str = "http://pedagog-jobs.pedagog-builds.svc:8080";
 /// jobs' own default limit on an assignment archive.
 const DEFAULT_MAX_UPLOAD: usize = 50 << 20;
@@ -30,6 +33,8 @@ const DEFAULT_MAX_UPLOAD: usize = 50 << 20;
 pub struct Config {
     pub database_url: String,
     pub listen_addr: String,
+    /// In-cluster only (Traefik's ForwardAuth): never behind the public route.
+    pub internal_listen_addr: String,
     /// Where people reach the platform; used in emails.
     pub public_url: String,
     /// Mark the session cookie `Secure` (off only for plain-HTTP local dev).
@@ -49,6 +54,61 @@ pub struct Config {
     /// Testing mode: anyone can sign in as anyone, with no code. For local
     /// development and demos only.
     pub dev_sign_in: bool,
+    /// Workspace sessions, when `PEDAGOG_SESSIONS` turns them on.
+    pub sessions: Option<SessionHosts>,
+}
+
+/// Where session hosts are: `<assignment>-<code>.<domain>`, at `port` if not 443.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionHosts {
+    pub domain: String,
+    pub port: Option<u16>,
+}
+
+impl SessionHosts {
+    fn parse(text: &str) -> anyhow::Result<Self> {
+        let text = text.trim().trim_start_matches('.');
+        let (domain, port) = match text.rsplit_once(':') {
+            Some((d, p)) => (
+                d,
+                Some(
+                    p.parse()
+                        .map_err(|_| anyhow::anyhow!("{SESSION_DOMAIN}: {p:?} isn't a port"))?,
+                ),
+            ),
+            None => (text, None),
+        };
+        anyhow::ensure!(!domain.is_empty(), "{SESSION_DOMAIN} names no domain");
+        Ok(SessionHosts {
+            domain: domain.to_ascii_lowercase(),
+            port: port.filter(|&p| p != 443),
+        })
+    }
+
+    /// A session's host name, `<assignment>-<code>.<domain>`.
+    pub fn host(&self, slug: &str, code: &str) -> String {
+        format!("{slug}-{code}.{}", self.domain)
+    }
+
+    /// The https origin of a session's host.
+    pub fn origin(&self, slug: &str, code: &str) -> String {
+        match self.port {
+            Some(p) => format!("https://{}:{p}", self.host(slug, code)),
+            None => format!("https://{}", self.host(slug, code)),
+        }
+    }
+
+    /// A host name's assignment and code, if it's a session host.
+    pub fn parse_host(&self, host: &str) -> Option<(String, String)> {
+        let name = host
+            .rsplit_once(':')
+            .map_or(host, |(h, _)| h)
+            .to_ascii_lowercase();
+        let label = name.strip_suffix(&format!(".{}", self.domain))?;
+        let (slug, code) = label.rsplit_once('-')?;
+        (!slug.is_empty() && code.len() == 4 && !label.contains('.'))
+            .then(|| (slug.to_owned(), code.to_owned()))
+    }
 }
 
 /// How mail leaves: a relay that may or may not want a login, with or
@@ -140,6 +200,8 @@ impl Config {
         Ok(Self {
             database_url: required(DATABASE_URL)?,
             listen_addr: var(LISTEN_ADDR).unwrap_or_else(|| DEFAULT_LISTEN.to_owned()),
+            internal_listen_addr: var(INTERNAL_LISTEN_ADDR)
+                .unwrap_or_else(|| DEFAULT_INTERNAL_LISTEN.to_owned()),
             public_url: required(PUBLIC_URL)?.trim_end_matches('/').to_owned(),
             cookie_secure: var(COOKIE_SECURE).as_deref() != Some("false"),
             smtp: Smtp {
@@ -171,6 +233,16 @@ impl Config {
             },
             web_dir: var(WEB_DIR).filter(|d| !d.is_empty()).map(Into::into),
             dev_sign_in: matches!(var(DEV_SIGN_IN).as_deref(), Some("1" | "true")),
+            sessions: if pedagog_core::env::sessions_on(
+                var(pedagog_core::env::PEDAGOG_SESSIONS).as_deref(),
+            ) {
+                let domain = var(SESSION_DOMAIN).ok_or_else(|| {
+                    anyhow::anyhow!("sessions are on, so {SESSION_DOMAIN} must be set")
+                })?;
+                Some(SessionHosts::parse(&domain)?)
+            } else {
+                None
+            },
         })
     }
 }
@@ -245,6 +317,44 @@ mod tests {
         let c = config(&[(SMTP_USER, "pedagog"), (SMTP_PASSWORD, "secret")]).unwrap();
         assert_eq!(c.smtp.login, Some(("pedagog".into(), "secret".into())));
         assert!(config(&[(SMTP_USER, "pedagog")]).is_err());
+    }
+
+    #[test]
+    fn sessions_are_off_unless_turned_on_with_their_domain() {
+        assert_eq!(config(&[]).unwrap().sessions, None);
+        assert!(config(&[("PEDAGOG_SESSIONS", "on")]).is_err());
+        let on = config(&[
+            ("PEDAGOG_SESSIONS", "on"),
+            (SESSION_DOMAIN, "ws.localhost:18443"),
+        ])
+        .unwrap()
+        .sessions
+        .unwrap();
+        assert_eq!(
+            on.origin("ll", "a1b2"),
+            "https://ll-a1b2.ws.localhost:18443"
+        );
+        assert_eq!(
+            on.parse_host("LL-a1b2.ws.localhost:18443"),
+            Some(("ll".into(), "a1b2".into()))
+        );
+        assert_eq!(
+            on.parse_host("linked-list-a1b2.ws.localhost"),
+            Some(("linked-list".into(), "a1b2".into()))
+        );
+        for other in [
+            "ws.localhost",
+            "a1b2.ws.localhost",
+            "x.ll-a1b2.ws.localhost",
+            "ll-a1b2.example.edu",
+        ] {
+            assert_eq!(on.parse_host(other), None, "{other}");
+        }
+        let prod = SessionHosts::parse("ws.pedagog.example:443").unwrap();
+        assert_eq!(
+            prod.origin("ll", "a1b2"),
+            "https://ll-a1b2.ws.pedagog.example"
+        );
     }
 
     #[test]

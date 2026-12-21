@@ -4,7 +4,7 @@
 //! roles; policies; regrades and their notices; visibility before and after
 //! release; activation; the highest of three uploads counting, and the
 //! attempts limit; sessions' routes through ForwardAuth and their closed
-//! namespace.
+//! namespace; a workspace session from start to its end.
 //!
 //! `cargo xtask e2e [FILTER…]` runs it (it needs `kind-up`, both images loaded
 //! and `kind-deploy`); without `PEDAGOG_E2E` set it skips itself, so
@@ -31,8 +31,8 @@ const UPLOAD_EXAMPLE: &str = "recipes/examples/linked-list-python-upload";
 const UPLOAD_ID: &str = "linked-list-python-upload";
 const NESTED_EXAMPLE: &str = "recipes/examples/subspaces-python";
 const NESTED_ID: &str = "subspaces-python";
-const STUDENTS: [&str; 8] = [
-    "good", "buggy", "zipped", "broken", "late", "browser", "nested", "highest",
+const STUDENTS: [&str; 9] = [
+    "good", "buggy", "zipped", "broken", "late", "browser", "nested", "highest", "session",
 ];
 
 struct Env {
@@ -679,6 +679,11 @@ spec:
 /// A client for session hosts on kind: they resolve to the port mapping, and
 /// only the cluster's sessions CA is trusted.
 fn ws_client() -> Result<reqwest::blocking::Client> {
+    ws_client_for(&[WS_HOST, WS_OTHER])
+}
+
+/// [`ws_client`] for `hosts`; it doesn't follow redirects.
+fn ws_client_for(hosts: &[&str]) -> Result<reqwest::blocking::Client> {
     ok(&mut kubectl(&[
         "-n",
         SESSIONS_NS,
@@ -698,10 +703,13 @@ fn ws_client() -> Result<reqwest::blocking::Client> {
     ]))?;
     let ca = reqwest::Certificate::from_pem(ca.as_bytes()).map_err(|e| format!("ca.crt: {e}"))?;
     let local = std::net::SocketAddr::from(([127, 0, 0, 1], WS_PORT));
-    reqwest::blocking::Client::builder()
+    hosts
+        .iter()
+        .fold(reqwest::blocking::Client::builder(), |b, host| {
+            b.resolve(host, local)
+        })
         .tls_certs_only([ca])
-        .resolve(WS_HOST, local)
-        .resolve(WS_OTHER, local)
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))
         .build()
         .map_err(|e| e.to_string())
@@ -768,6 +776,183 @@ fn session_route(_: &Env) -> Result<String> {
     Ok(format!(
         "{WS_HOST}:{WS_PORT} over TLS from the cluster's CA: the pod with the cookie, \
          401 without it or with a wrong one (ForwardAuth); 404 for {WS_OTHER}"
+    ))
+}
+
+/// `method` `/api{path}` as `who`, with `body`: the status and the reply.
+fn api(
+    who: &Persona,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> Result<(u16, serde_json::Value)> {
+    let session = std::fs::read_to_string(who.dir().join("pedagog/session.json"))
+        .map_err(|x| x.to_string())?;
+    let token: serde_json::Value = serde_json::from_str(&session).map_err(|x| x.to_string())?;
+    let mut request = reqwest::blocking::Client::new()
+        .request(
+            method,
+            format!("http://localhost:{}/api{path}", pedagog_e2e::API_PORT),
+        )
+        .bearer_auth(token["token"].as_str().unwrap_or_default());
+    if let Some(body) = body {
+        request = request
+            .header("Content-Type", "application/json")
+            .body(body.to_string());
+    }
+    let response = request.send().map_err(|x| x.to_string())?;
+    let status = response.status().as_u16();
+    let text = response.text().unwrap_or_default();
+    Ok((
+        status,
+        serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text)),
+    ))
+}
+
+fn rfc3339(v: &serde_json::Value) -> Result<time::OffsetDateTime> {
+    let text = v.as_str().ok_or_else(|| format!("not a time: {v}"))?;
+    time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
+        .map_err(|x| format!("{text}: {x}"))
+}
+
+/// A student's workspace session: started → ready, its clock running from
+/// then; a one-time link opens it (ForwardAuth's cookie); a grader adds a
+/// minute; at its end the controller stops its pod.
+fn session_runs_out(e: &Env) -> Result<String> {
+    let me = student("session");
+    let (set, text) = e.prof.says(&[
+        "policy",
+        "set",
+        EXAMPLE_ID,
+        "-c",
+        &e.course,
+        "--for",
+        &me.email,
+        "--due",
+        &at(2),
+        "--time-limit",
+        "1m",
+    ])?;
+    require(set, || format!("their own policy: {text}"))?;
+    let base = format!("/courses/{}/assignments/{EXAMPLE_ID}/sessions", e.course);
+    let (status, started) = api(
+        &me,
+        reqwest::Method::POST,
+        &base,
+        Some(serde_json::json!({})),
+    )?;
+    require(status == 201, || format!("start: {status} {started}"))?;
+    let id = started["id"].as_i64().ok_or(format!("start: {started}"))?;
+    let host = started["host"].as_str().unwrap_or_default().to_owned();
+    let mut mine = serde_json::Value::Null;
+    let ready = wait_for(Duration::from_secs(300), || {
+        match api(&me, reqwest::Method::GET, &format!("{base}/mine"), None) {
+            Ok((_, now)) => {
+                mine = now;
+                mine["session"]["session"] == "ready"
+            }
+            Err(_) => false,
+        }
+    });
+    require(ready, || format!("never ready: {mine}"))?;
+    let ends = rfc3339(&mine["session"]["ends_at"])?;
+    let left = ends - time::OffsetDateTime::now_utc();
+    require(
+        left > time::Duration::ZERO && left <= time::Duration::minutes(1),
+        || format!("a 1m limit from ready ends in {left}: {mine}"),
+    )?;
+
+    let client = ws_client_for(&[&host])?;
+    let (status, link) = api(
+        &me,
+        reqwest::Method::POST,
+        &format!("/courses/{}/sessions/{id}/open", e.course),
+        Some(serde_json::json!({})),
+    )?;
+    require(status == 200, || format!("open: {status} {link}"))?;
+    let url = link["url"].as_str().unwrap_or_default();
+    let opened = client.get(url).send().map_err(|x| x.to_string())?;
+    let cookie = opened
+        .headers()
+        .get("set-cookie")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .unwrap_or_default()
+        .to_owned();
+    require(
+        opened.status().as_u16() == 302 && cookie.starts_with("pedagog_ws="),
+        || format!("the link {url}: {} {cookie:?}", opened.status()),
+    )?;
+    let healthz = |cookie: Option<&str>| -> Result<u16> {
+        let mut request = client.get(format!("https://{host}:{WS_PORT}/healthz"));
+        if let Some(cookie) = cookie {
+            request = request.header("Cookie", cookie);
+        }
+        Ok(request.send().map_err(|x| x.to_string())?.status().as_u16())
+    };
+    let (with, without) = (healthz(Some(&cookie))?, healthz(None)?);
+    require(with == 200 && without == 401, || {
+        format!("code-server's /healthz: {with} with the cookie, {without} without")
+    })?;
+    // ForwardAuth answers on the api's internal port only: the api's public
+    // port (where its Ingress routes; here, the port-forward) refuses it, even
+    // with the live cookie and forged forwarded headers.
+    let public = reqwest::blocking::Client::new()
+        .get(format!(
+            "http://localhost:{}/internal/forward-auth",
+            pedagog_e2e::API_PORT
+        ))
+        .header("X-Forwarded-Host", format!("{host}:{WS_PORT}"))
+        .header("X-Forwarded-Uri", "/healthz")
+        .header("Cookie", &cookie)
+        .send()
+        .map_err(|x| x.to_string())?
+        .status()
+        .as_u16();
+    require(public == 404, || {
+        format!("/internal/forward-auth through the api's public port: {public}, not 404")
+    })?;
+
+    let (status, changed) = api(
+        &e.ta,
+        reqwest::Method::POST,
+        &format!("/courses/{}/sessions/{id}/time", e.course),
+        Some(serde_json::json!({"add_minutes": 1, "note": "e2e"})),
+    )?;
+    require(status == 200, || format!("+1 minute: {status} {changed}"))?;
+    let later = rfc3339(&changed["session"]["ends_at"])?;
+    require(later - ends == time::Duration::minutes(1), || {
+        format!("+1 minute moved the end from {ends} to {later}")
+    })?;
+
+    let label = format!("pedagog.io/session={id}");
+    let gone = wait_for(Duration::from_secs(240), || {
+        ok(&mut kubectl(&[
+            "-n",
+            SESSIONS_NS,
+            "get",
+            "pods",
+            "-l",
+            &label,
+            "-o",
+            "name",
+        ]))
+        .is_ok_and(|pods| pods.trim().is_empty())
+    });
+    let (_, after) = api(&me, reqwest::Method::GET, &format!("{base}/mine"), None)?;
+    require(
+        gone && after["session"]["state"] == "ended" && after["session"]["ended_how"] == "time",
+        || format!("after its end: pod gone {gone}, {after}"),
+    )?;
+    // Unreachable counts as stopped, too.
+    let status = healthz(Some(&cookie)).unwrap_or(0);
+    require(status != 200, || {
+        "the ended session's host still answers".into()
+    })?;
+    Ok(format!(
+        "{host}: ready with a 1m clock, opened by its link (302 + cookie, then 200), \
+         ForwardAuth refused on the api's public port, +1 minute from the grader, \
+         its pod stopped at the end"
     ))
 }
 
@@ -2911,6 +3096,12 @@ const CHECKS: &[Spec] = &[
         "session_namespace_closed",
         session_namespace_closed,
         &[],
+        SESSIONS,
+    ),
+    spec(
+        "session_runs_out",
+        session_runs_out,
+        &["example_validates"],
         SESSIONS,
     ),
     spec(
