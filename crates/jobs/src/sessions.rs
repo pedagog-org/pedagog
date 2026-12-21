@@ -1,0 +1,515 @@
+//! The sessions controller: makes workspace sessions' pods and keeps them in
+//! step with the store. Off unless `PEDAGOG_SESSIONS` turns sessions on.
+//!
+//! Every tick (or sooner, when a start is queued or a session stops), under
+//! an advisory lock (one replica at a time), it:
+//! - ends attempts whose end has come (the clock is the server's alone);
+//! - stops sessions with no tab for [`IDLE_MS`] (the daemon's heartbeat);
+//!   a session that never had one isn't stopped as idle;
+//! - marks sessions ready when their pod is (the clock's start on an
+//!   attempt's first), and stops those whose pod went away, ended, or didn't
+//!   get ready within [`START_MS`];
+//! - deletes every session pod that isn't its live session's (its Service and
+//!   route go with it; the attempt's volume stays);
+//! - admits queued starts, oldest first, while the namespace's quota has room.
+//!
+//! Each pod gets the api's address in its environment: session pods have no DNS.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use pedagog_core::clock::{EndedBy, millis};
+use pedagog_core::recipe::policy::{AssignmentPolicy, PolicyEdits};
+use pedagog_core::recipe::runtime::{self, RuntimeParam};
+use pedagog_k8s::sessions::{PodState, SessionPod, SessionSize, Sessions, pod_name, volume_name};
+use pedagog_k8s::{KubeError, is_refusal};
+use pedagog_store::db::sessions::{self as db, Admitted, Change, Context, EndedHow, StopReason};
+use sqlx::postgres::PgListener;
+use time::OffsetDateTime;
+
+use crate::config::SessionsConfig;
+use crate::state::AppState;
+
+const TICK: Duration = Duration::from_secs(2);
+/// No tab this long, and the workspace stops (its files are kept).
+pub const IDLE_MS: i64 = 10 * 60_000;
+/// A pod not ready this long after it was made won't be.
+pub const START_MS: i64 = 10 * 60_000;
+/// At most this many starts are admitted per tick.
+const ADMIT_PER_TICK: usize = 8;
+
+/// The controller's loop; runs for the life of the service (idle when
+/// sessions are off).
+pub async fn run(state: AppState) {
+    let (Some(config), Some(sessions)) = (state.config.sessions.clone(), state.sessions.clone())
+    else {
+        return std::future::pending().await;
+    };
+    let mut wakes = None;
+    loop {
+        if wakes.is_none() {
+            wakes = listen(&state).await;
+        }
+        if let Err(e) = tick(&state, &sessions, &config).await {
+            tracing::warn!(error = %e, "sessions tick failed");
+        }
+        match wakes.as_mut() {
+            Some(listener) => {
+                tokio::select! {
+                    () = tokio::time::sleep(TICK) => {}
+                    woke = listener.recv() => {
+                        if let Err(e) = woke {
+                            tracing::warn!(error = %e, "the sessions controller's wake-ups failed; reconnecting");
+                            wakes = None;
+                        }
+                    }
+                }
+            }
+            None => tokio::time::sleep(TICK).await,
+        }
+    }
+}
+
+async fn listen(state: &AppState) -> Option<PgListener> {
+    let connected = async {
+        let mut listener = PgListener::connect_with(&state.pool).await?;
+        listener.listen(db::WAKE_CHANNEL).await?;
+        Ok::<_, sqlx::Error>(listener)
+    };
+    match connected.await {
+        Ok(listener) => Some(listener),
+        Err(e) => {
+            tracing::warn!(error = %e, "can't listen for session wake-ups; ticking only");
+            None
+        }
+    }
+}
+
+fn now_ms() -> i64 {
+    millis(OffsetDateTime::now_utc())
+}
+
+async fn tick(
+    state: &AppState,
+    sessions: &Sessions,
+    config: &SessionsConfig,
+) -> anyhow::Result<()> {
+    let mut tx = state.pool.begin().await?;
+    if !db::try_controller_lock(&mut tx).await? {
+        return Ok(());
+    }
+    end_due(state).await?;
+    let pods = sessions.pods().await?;
+    let open = db::open(&state.pool).await?;
+    for step in reconcile(&open, &pods, now_ms()) {
+        let done = match &step {
+            Step::Ready(session) => db::mark_ready(&state.pool, *session).await.map(drop),
+            Step::Stop(session, reason) => db::stop(&state.pool, *session, *reason).await.map(drop),
+            Step::Delete(pod) => {
+                sessions.delete(pod).await?;
+                Ok(())
+            }
+        };
+        match done {
+            Ok(()) => tracing::info!(?step, "session"),
+            Err(e) => tracing::warn!(?step, error = %e, "a session step failed"),
+        }
+    }
+    admit(state, sessions, config, &mut tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// End every attempt whose end has come.
+async fn end_due(state: &AppState) -> anyhow::Result<()> {
+    let now = now_ms();
+    for c in db::open(&state.pool).await? {
+        match c.ending(now) {
+            Ok(Some((end, by))) if end <= now => {
+                let how = match by {
+                    EndedBy::Close => EndedHow::Close,
+                    EndedBy::Limit | EndedBy::Set => EndedHow::Time,
+                };
+                let details = serde_json::json!({ "how": how.to_string() }).to_string();
+                let change = Change {
+                    actor: None,
+                    details: &details,
+                };
+                if db::end(&state.pool, c.attempt.id, how, None, change).await? {
+                    tracing::info!(attempt = c.attempt.id, %how, "attempt ended");
+                }
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(attempt = c.attempt.id, error = %e, "can't read its clock"),
+        }
+    }
+    Ok(())
+}
+
+/// One thing to do to bring the cluster and the store in step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Step {
+    Ready(i64),
+    Stop(i64, StopReason),
+    Delete(String),
+}
+
+/// What `open`'s live sessions and the namespace's `pods` call for at `now`.
+fn reconcile(open: &[Context], pods: &[PodState], now: i64) -> Vec<Step> {
+    let live: HashMap<i64, _> = open
+        .iter()
+        .filter_map(|c| c.session.as_ref())
+        .map(|s| (s.id, s))
+        .collect();
+    let mut steps: Vec<Step> = pods
+        .iter()
+        .filter(|p| {
+            live.get(&p.session)
+                .is_none_or(|s| s.pod.as_deref() != Some(p.name.as_str()))
+        })
+        .map(|p| Step::Delete(p.name.clone()))
+        .collect();
+    for s in live.values() {
+        let Some(name) = &s.pod else {
+            continue; // still queued
+        };
+        let pod = pods.iter().find(|p| &p.name == name);
+        let step = match pod {
+            None => Some(Step::Stop(s.id, StopReason::Lost)),
+            Some(p) if p.over => Some(Step::Stop(s.id, StopReason::Lost)),
+            Some(p) if p.ready && s.ready_ms.is_none() => Some(Step::Ready(s.id)),
+            Some(p) if !p.ready && s.ready_ms.is_none() => p
+                .made_ms
+                .is_some_and(|made| now - made > START_MS)
+                .then_some(Step::Stop(s.id, StopReason::Failed)),
+            Some(_) => s
+                .heartbeat_ms
+                .is_some_and(|beat| now - beat > IDLE_MS)
+                .then_some(Step::Stop(s.id, StopReason::Idle)),
+        };
+        steps.extend(step);
+    }
+    steps.sort_by_key(|s| format!("{s:?}"));
+    steps
+}
+
+/// Admit queued starts while the quota has room.
+async fn admit(
+    state: &AppState,
+    sessions: &Sessions,
+    config: &SessionsConfig,
+    tx: &mut sqlx::PgConnection,
+) -> anyhow::Result<()> {
+    let mut api = None;
+    for _ in 0..ADMIT_PER_TICK {
+        if !sessions.fits(&SessionSize::default()).await? {
+            return Ok(());
+        }
+        let mut claim = sqlx::Connection::begin(&mut *tx).await?;
+        let Some(next) = db::claim_next(&mut claim).await? else {
+            return Ok(());
+        };
+        let Some(session) = next.context.session.clone() else {
+            claim.commit().await?;
+            continue;
+        };
+        if api.is_none() {
+            api = Some(api_address(&config.api).await?);
+        }
+        let pod = match session_pod(&next, config, api.as_deref().unwrap_or_default()) {
+            Ok(pod) => pod,
+            Err(why) => {
+                claim.commit().await?;
+                fail(state, session.id, &why).await;
+                continue;
+            }
+        };
+        if !sessions.fits(&pod.size).await? {
+            drop(claim);
+            return Ok(());
+        }
+        match sessions.create(&pod, &config.volume_size).await {
+            Ok(()) => {
+                db::admitted(&mut claim, session.id, &pod_name(session.id), &pod.volume).await?;
+                claim.commit().await?;
+                tracing::info!(session = session.id, host = %pod.host, "session admitted");
+            }
+            Err(e) if is_refusal(&e) && !exceeds_quota(&e) => {
+                claim.commit().await?;
+                fail(state, session.id, &e.to_string()).await;
+            }
+            Err(e) => {
+                drop(claim);
+                tracing::warn!(session = session.id, error = %e, "couldn't make its pod; retrying");
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The API refused a pod for the namespace's quota: it waits for room.
+fn exceeds_quota(e: &KubeError) -> bool {
+    matches!(e, KubeError::Api(s) if s.code == 403 && s.message.contains("exceeded quota"))
+}
+
+async fn fail(state: &AppState, session: i64, why: &str) {
+    tracing::warn!(session, why, "a session can't start");
+    if let Err(e) = db::stop(&state.pool, session, StopReason::Failed).await {
+        tracing::warn!(session, error = %e, "stopping it failed");
+    }
+}
+
+/// The api's address for pods without DNS: `http://<ip>:<port>`.
+async fn api_address(service: &str) -> anyhow::Result<String> {
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host(service).await?.collect();
+    let addr = addrs
+        .iter()
+        .find(|a| a.is_ipv4())
+        .or(addrs.first())
+        .ok_or_else(|| anyhow::anyhow!("{service} resolves to nothing"))?;
+    Ok(format!("http://{addr}"))
+}
+
+/// A session's pod, from what its start was admitted with.
+fn session_pod(next: &Admitted, config: &SessionsConfig, api: &str) -> Result<SessionPod, String> {
+    let c = &next.context;
+    let session = c.session.as_ref().ok_or("no live session")?;
+    let image = next
+        .image
+        .clone()
+        .ok_or("its build has no session image (upload the assignment again)")?;
+    let params: Vec<RuntimeParam> = next
+        .runtime_params
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|e| format!("its build's runtime params: {e}"))?
+        .unwrap_or_default();
+    let course: PolicyEdits = serde_json::from_str(&c.policies.course)
+        .map_err(|e| format!("the course's policy: {e}"))?;
+    let own: Option<PolicyEdits> = c
+        .policies
+        .own
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|e| format!("the student's own policy: {e}"))?;
+    let mut env = runtime::session_env(
+        &params,
+        &course.workspace.params,
+        own.as_ref().map(|o| &o.workspace.params),
+    );
+    env.push(("PEDAGOG_API".into(), api.to_owned()));
+    env.push(("PEDAGOG_SESSION".into(), session.id.to_string()));
+    Ok(SessionPod {
+        session: session.id,
+        attempt: c.attempt.id,
+        image,
+        volume: next
+            .volume
+            .clone()
+            .unwrap_or_else(|| volume_name(c.attempt.id)),
+        host: format!("{}-{}.{}", c.slug, session.host, config.domain),
+        env,
+        size: size_of(c.policies.file.as_deref()),
+    })
+}
+
+/// The file's `policy.workspace.resources` (its requests and limits both),
+/// else the namespace's defaults.
+fn size_of(file: Option<&str>) -> SessionSize {
+    let resources = file
+        .and_then(|f| serde_json::from_str::<AssignmentPolicy>(f).ok())
+        .and_then(|p| p.workspace)
+        .and_then(|w| w.resources);
+    let mut size = SessionSize::default();
+    if let Some(r) = resources {
+        if let Some(cpu) = r.cpu {
+            size.cpu_request = cpu.to_string();
+            size.cpu_limit = cpu.to_string();
+        }
+        if let Some(memory) = r.memory {
+            size.memory_request = memory.to_string();
+            size.memory_limit = memory.to_string();
+        }
+    }
+    size
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use pedagog_store::db::sessions::{AttemptRow, AttemptState, Policies, SessionRow};
+
+    fn context(session: Option<SessionRow>) -> Context {
+        Context {
+            attempt: AttemptRow {
+                id: 3,
+                assignment_id: 1,
+                user_id: 2,
+                number: 1,
+                build_id: Some(5),
+                state: AttemptState::Running,
+                ready_ms: None,
+                added_minutes: 0,
+                end_override_ms: None,
+                paused_remaining_ms: None,
+                pending_ms: None,
+                ended_ms: None,
+                ended_how: None,
+                message: None,
+            },
+            session,
+            course_id: "c".into(),
+            slug: "ll".into(),
+            policies: Policies {
+                file: None,
+                course: "{}".into(),
+                own: None,
+            },
+        }
+    }
+
+    fn live(id: i64, pod: Option<&str>) -> SessionRow {
+        SessionRow {
+            id,
+            attempt_id: 3,
+            host: "a1b2".into(),
+            pod: pod.map(str::to_owned),
+            created_ms: 0,
+            ready_ms: None,
+            stopped_ms: None,
+            stop_reason: None,
+            heartbeat_ms: None,
+            tab_nonce: None,
+        }
+    }
+
+    fn pod(session: i64, ready: bool, over: bool) -> PodState {
+        PodState {
+            session,
+            name: pod_name(session),
+            ready,
+            over,
+            made_ms: Some(0),
+        }
+    }
+
+    #[test]
+    fn pods_follow_their_sessions() {
+        let queued = context(Some(live(1, None)));
+        let starting = context(Some(live(2, Some("ws-2"))));
+        let mut ready = live(3, Some("ws-3"));
+        ready.ready_ms = Some(10);
+        let ready = context(Some(ready));
+        let gone = context(Some(live(4, Some("ws-4"))));
+        let steps = reconcile(
+            &[queued, starting, ready, gone],
+            &[
+                pod(1, false, false), // a leftover of a rolled-back admission
+                pod(2, true, false),
+                pod(3, true, false),
+                pod(9, true, false), // its session stopped
+            ],
+            1_000,
+        );
+        assert_eq!(
+            steps,
+            [
+                Step::Delete("ws-1".into()),
+                Step::Delete("ws-9".into()),
+                Step::Ready(2),
+                Step::Stop(4, StopReason::Lost),
+            ]
+        );
+    }
+
+    #[test]
+    fn idle_and_stuck_workspaces_stop() {
+        let mut beat = live(1, Some("ws-1"));
+        beat.ready_ms = Some(0);
+        beat.heartbeat_ms = Some(0);
+        let mut silent = live(2, Some("ws-2"));
+        silent.ready_ms = Some(0);
+        let stuck = live(3, Some("ws-3"));
+        let crashed = live(4, Some("ws-4"));
+        let open = [beat, silent, stuck, crashed].map(|s| context(Some(s)));
+        let pods = [
+            pod(1, true, false),
+            pod(2, true, false),
+            pod(3, false, false),
+            pod(4, false, true),
+        ];
+        assert_eq!(
+            reconcile(&open, &pods, IDLE_MS),
+            [Step::Stop(4, StopReason::Lost)],
+            "not yet"
+        );
+        assert_eq!(
+            reconcile(&open, &pods, IDLE_MS + 1),
+            [
+                Step::Stop(1, StopReason::Idle),
+                Step::Stop(3, StopReason::Failed),
+                Step::Stop(4, StopReason::Lost),
+            ],
+            "a session that never heard a heartbeat isn't idle"
+        );
+    }
+
+    #[test]
+    fn a_pod_is_told_its_params_and_the_api() {
+        let mut c = context(Some(live(7, None)));
+        c.policies.own = Some(r#"{"workspace": {"params": {"terminal": false}}}"#.into());
+        c.policies.file = Some(r#"{"workspace": {"resources": {"memory": "2Gi"}}}"#.into());
+        let next = Admitted {
+            context: c,
+            image: Some("reg/ll:1-session".into()),
+            runtime_params: Some(
+                r#"[{"name": "terminal", "type": "bool", "label": "Terminal", "default": true}]"#
+                    .into(),
+            ),
+            volume: None,
+        };
+        let config = SessionsConfig {
+            namespace: "pedagog-sessions".into(),
+            domain: "ws.localhost".into(),
+            api: "pedagog-api.pedagog-system.svc:8080".into(),
+            volume_size: "1Gi".into(),
+        };
+        let pod = session_pod(&next, &config, "http://10.96.0.9:8080").unwrap();
+        assert_eq!(pod.host, "ll-a1b2.ws.localhost");
+        assert_eq!(pod.volume, "ws-attempt-3");
+        assert_eq!(pod.image, "reg/ll:1-session");
+        assert!(
+            pod.env
+                .contains(&("PEDAGOG_PARAM_TERMINAL".into(), "false".into()))
+        );
+        assert!(
+            pod.env
+                .contains(&("PEDAGOG_API".into(), "http://10.96.0.9:8080".into()))
+        );
+        assert_eq!(
+            (
+                pod.size.memory_request.as_str(),
+                pod.size.cpu_request.as_str()
+            ),
+            ("2Gi", "250m")
+        );
+        let no_image = Admitted {
+            image: None,
+            ..next
+        };
+        assert!(session_pod(&no_image, &config, "x").is_err());
+    }
+
+    #[tokio::test]
+    async fn the_api_is_resolved_to_an_address() {
+        assert_eq!(
+            api_address("127.0.0.1:8080").await.unwrap(),
+            "http://127.0.0.1:8080"
+        );
+    }
+}

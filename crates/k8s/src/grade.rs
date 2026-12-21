@@ -170,7 +170,7 @@ fn fits(quota: &ResourceQuota, size: &RunSize) -> bool {
 
 /// A Kubernetes quantity in base units (cores, bytes, counts): `3500m`,
 /// `0.5`, `4Gi`, `128M`, `2`.
-fn quantity(text: &str) -> Option<f64> {
+pub(crate) fn quantity(text: &str) -> Option<f64> {
     let text = text.trim();
     let split = text
         .find(|c: char| !(c.is_ascii_digit() || c == '.'))

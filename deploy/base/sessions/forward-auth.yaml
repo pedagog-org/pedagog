@@ -1,0 +1,12 @@
+# Every session route asks the api whether a request may reach its pod
+# (ForwardAuth): the session host's own cookie, from a one-time link, for the
+# newest tab of a running session before its end. A request with the link is
+# answered with the cookie and a redirect.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: session-auth
+  namespace: pedagog-sessions
+spec:
+  forwardAuth:
+    address: http://pedagog-api.pedagog-system.svc:8080/internal/forward-auth

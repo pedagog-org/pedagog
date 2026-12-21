@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE attempts\n            SET added_minutes = added_minutes + $2,\n                end_override = end_override + $2 * interval '1 minute',\n                paused_remaining = paused_remaining + $2 * interval '1 minute'\n          WHERE id = $1 AND state <> 'ended'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "18f2303c47b21ae9b029e9505656739c72ee2723ffe1b43fe1b4396a0b4b7b2a"
+}

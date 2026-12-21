@@ -3,6 +3,15 @@
 /// Environment variable naming the deployment environment.
 pub const PEDAGOG_ENV: &str = "PEDAGOG_ENV";
 
+/// Environment variable turning workspace sessions on.
+pub const PEDAGOG_SESSIONS: &str = "PEDAGOG_SESSIONS";
+
+/// Whether workspace sessions are on: [`PEDAGOG_SESSIONS`] is `on`, `true`
+/// or `1`. Off by default.
+pub fn sessions_on(value: Option<&str>) -> bool {
+    matches!(value.map(str::trim), Some("on" | "true" | "1"))
+}
+
 /// Deployment environment. Callers `match` on this rather than `is_dev`/`is_prod`
 /// booleans, so adding a variant forces every branch to be revisited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +57,16 @@ mod tests {
     #[test]
     fn defaults_to_prod_when_unset() {
         assert_eq!(Env::parse(None), Env::Prod);
+    }
+
+    #[test]
+    fn sessions_are_off_unless_turned_on() {
+        for on in ["on", "true", "1"] {
+            assert!(sessions_on(Some(on)), "{on}");
+        }
+        for off in [None, Some(""), Some("off"), Some("yes"), Some("0")] {
+            assert!(!sessions_on(off), "{off:?}");
+        }
     }
 
     #[test]

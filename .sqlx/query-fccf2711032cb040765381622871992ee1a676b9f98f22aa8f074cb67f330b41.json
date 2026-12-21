@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM session_queue\n          WHERE id = (SELECT id FROM session_queue ORDER BY queued_at, id\n                       LIMIT 1 FOR UPDATE SKIP LOCKED)\n          RETURNING attempt_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "attempt_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "session_queue",
+            "name": "attempt_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fccf2711032cb040765381622871992ee1a676b9f98f22aa8f074cb67f330b41"
+}

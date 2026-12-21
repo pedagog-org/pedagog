@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE assignments SET policy_overrides = '{\"attempts\": 3}' WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6551a9072be88660e5cfa59335ee37416fc7537ea1ed0f980de6787fa652a436"
+}

@@ -47,3 +47,4 @@ resources:
   - sessions/network-policy.yaml
   - sessions/rbac.yaml
   - sessions/certificate.yaml
+  - sessions/forward-auth.yaml

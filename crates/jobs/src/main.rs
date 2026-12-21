@@ -19,6 +19,7 @@ mod ingredients;
 mod intake;
 mod registry;
 mod runs;
+mod sessions;
 mod settings;
 mod state;
 mod submissions;
@@ -89,7 +90,7 @@ async fn serve() -> anyhow::Result<()> {
     let config = Config::from_env()?;
     tracing::info!(
         env = ?config.env, namespace = %config.namespace, runs = %config.run_namespace,
-        "starting pedagog-jobs"
+        sessions = config.sessions.is_some(), "starting pedagog-jobs"
     );
 
     let pool = db::connect(&config.database_url).await?;
@@ -98,6 +99,10 @@ async fn serve() -> anyhow::Result<()> {
     let kube = KubeClient::connect(&config.namespace).await?;
     let runs = kube.in_namespace(&config.run_namespace);
     let maintenance = Arc::new(Maintenance::new(kube.in_namespace(&config.data_namespace)));
+    let sessions = config
+        .sessions
+        .as_ref()
+        .map(|s| pedagog_k8s::sessions::Sessions::new(kube.in_namespace(&s.namespace)));
     let builder = Arc::new(Builder::new(kube, runs, config.build_env()?));
     let objects = Objects::connect(&config.objects)?;
 
@@ -107,6 +112,7 @@ async fn serve() -> anyhow::Result<()> {
         objects,
         config: Arc::new(config),
         maintenance,
+        sessions,
     };
 
     // prod builds the pinned recipes at startup; dev waits for the endpoint
@@ -141,6 +147,7 @@ async fn serve() -> anyhow::Result<()> {
     background.spawn(runs::sweep(state.clone()));
     background.spawn(registry::run(state.clone()));
     background.spawn(ingredients::run(state.clone()));
+    background.spawn(sessions::run(state.clone()));
 
     let addr = state.config.listen_addr.clone();
     let listener = TcpListener::bind(&addr).await?;

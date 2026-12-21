@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE attempts SET state = 'ended', ended_at = now(), ended_how = $2,\n                message = COALESCE($3, message)\n          WHERE id = $1 AND state <> 'ended'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "195ba6828458c7be5d953649381e18d92f10083fbcab32758b075d85357dfe14"
+}

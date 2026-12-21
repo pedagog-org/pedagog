@@ -55,6 +55,10 @@ pub const BUILD_DISK_REQUEST: &str = "PEDAGOG_BUILD_EPHEMERAL_REQUEST";
 pub const BUILD_DISK_LIMIT: &str = "PEDAGOG_BUILD_EPHEMERAL_LIMIT";
 pub const TEST_DISK_REQUEST: &str = "PEDAGOG_TEST_EPHEMERAL_REQUEST";
 pub const TEST_DISK_LIMIT: &str = "PEDAGOG_TEST_EPHEMERAL_LIMIT";
+pub const SESSION_NAMESPACE: &str = "PEDAGOG_SESSION_NAMESPACE";
+pub const SESSION_DOMAIN: &str = "PEDAGOG_SESSION_DOMAIN";
+pub const SESSION_API: &str = "PEDAGOG_SESSION_API";
+pub const SESSION_VOLUME: &str = "PEDAGOG_SESSION_VOLUME";
 
 const DEFAULT_RECIPES_DIR: &str = "/opt/pedagog/recipes";
 const DEFAULT_NAMESPACE: &str = "pedagog-builds";
@@ -121,6 +125,43 @@ pub struct Config {
     pub cleanup_at: Option<(u8, u8)>,
     /// Percent used at which a disk is a warning, then an error.
     pub disk: crate::disk::Thresholds,
+    /// Workspace sessions, when `PEDAGOG_SESSIONS` turns them on.
+    pub sessions: Option<SessionsConfig>,
+}
+
+/// Where the sessions controller makes sessions, and what they're given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionsConfig {
+    pub namespace: String,
+    /// What session hosts end in (`ws.example.edu`): each is
+    /// `<assignment>-<code>.<domain>`. A port after it is the api's to use.
+    pub domain: String,
+    /// The api's Service (`host:port`), resolved here: session pods have no DNS.
+    pub api: String,
+    /// Each attempt's volume.
+    pub volume_size: String,
+}
+
+impl SessionsConfig {
+    fn from_vars(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<Self>> {
+        if !pedagog_core::env::sessions_on(var(pedagog_core::env::PEDAGOG_SESSIONS).as_deref()) {
+            return Ok(None);
+        }
+        let domain = var(SESSION_DOMAIN)
+            .filter(|d| !d.trim().is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "sessions are on, so {SESSION_DOMAIN} must name the session hosts' domain"
+                )
+            })?;
+        let domain = domain.trim().trim_start_matches('.');
+        Ok(Some(SessionsConfig {
+            namespace: var(SESSION_NAMESPACE).unwrap_or_else(|| "pedagog-sessions".into()),
+            domain: domain.split(':').next().unwrap_or(domain).to_owned(),
+            api: var(SESSION_API).unwrap_or_else(|| "pedagog-api.pedagog-system.svc:8080".into()),
+            volume_size: var(SESSION_VOLUME).unwrap_or_else(|| "1Gi".into()),
+        }))
+    }
 }
 
 /// A kind of test run's limits.
@@ -198,6 +239,7 @@ impl Config {
                 max_bytes: num_or(MAX_SUBMISSION_BYTES, DEFAULT_SUBMISSION_LIMITS.max_bytes)?,
                 max_files: num_or(MAX_SUBMISSION_FILES, DEFAULT_SUBMISSION_LIMITS.max_files)?,
             },
+            sessions: SessionsConfig::from_vars(|k| std::env::var(k).ok())?,
             blocked_cidrs: var_or(BLOCKED_CIDRS, "")
                 .split(',')
                 .map(|c| c.trim().to_owned())
@@ -259,4 +301,35 @@ fn disk(request: &str, limit: &str, (default_request, default_limit): (&str, &st
 
 fn var_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::collections::HashMap;
+
+    fn sessions(pairs: &[(&str, &str)]) -> anyhow::Result<Option<SessionsConfig>> {
+        let vars: HashMap<&str, &str> = pairs.iter().copied().collect();
+        SessionsConfig::from_vars(|k| vars.get(k).map(|v| (*v).to_owned()))
+    }
+
+    #[test]
+    fn sessions_are_off_unless_turned_on_with_a_domain() {
+        assert_eq!(sessions(&[]).unwrap(), None);
+        assert_eq!(sessions(&[(SESSION_DOMAIN, "ws.localhost")]).unwrap(), None);
+        assert!(
+            sessions(&[("PEDAGOG_SESSIONS", "on")]).is_err(),
+            "no domain"
+        );
+        let on = sessions(&[
+            ("PEDAGOG_SESSIONS", "on"),
+            (SESSION_DOMAIN, "ws.localhost:18443"),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(on.domain, "ws.localhost", "the port is the api's");
+        assert_eq!(on.namespace, "pedagog-sessions");
+        assert_eq!(on.api, "pedagog-api.pedagog-system.svc:8080");
+    }
 }

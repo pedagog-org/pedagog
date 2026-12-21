@@ -20,6 +20,11 @@ spec:
             # test-run and build pods' initContainers (await-egress, fetch-context)
             - name: PEDAGOG_JOBS_INIT_IMAGE
               value: localhost/pedagog/jobs-init:dev
+            # Workspace sessions, at https://<host>.ws.localhost:18443.
+            - name: PEDAGOG_SESSIONS
+              value: "on"
+            - name: PEDAGOG_SESSION_DOMAIN
+              value: ws.localhost:18443
           volumeMounts:
             - name: recipes-src
               mountPath: /host/recipes
