@@ -24,6 +24,7 @@ mod sessions;
 mod settings;
 mod state;
 mod submissions;
+mod wakes;
 mod zipped;
 
 use std::sync::Arc;
@@ -109,6 +110,14 @@ async fn serve() -> anyhow::Result<()> {
     let builder = Arc::new(Builder::new(kube, runs, config.build_env()?));
     let objects = Objects::connect(&config.objects)?;
 
+    let wakes = wakes::Wakes::start(
+        (*pool.connect_options()).clone(),
+        &[
+            db::queue::WAKE_CHANNEL,
+            db::sessions::WAKE_CHANNEL,
+            db::registries::WAKE_CHANNEL,
+        ],
+    );
     let state = AppState {
         pool,
         builder,
@@ -117,6 +126,7 @@ async fn serve() -> anyhow::Result<()> {
         maintenance,
         sessions,
         registries,
+        wakes,
     };
 
     // prod builds the pinned recipes at startup; dev waits for the endpoint

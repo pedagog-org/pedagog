@@ -22,7 +22,7 @@ pub mod sessions;
 pub mod submissions;
 
 /// Max pooled connections for a single service replica.
-const MAX_CONNECTIONS: u32 = 5;
+pub const MAX_CONNECTIONS: u32 = 5;
 
 /// The services' `application_name`s, by which [`migrate_down`] sees them connected.
 pub const API: &str = "pedagog-api";
