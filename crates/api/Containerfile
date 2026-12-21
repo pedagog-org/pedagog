@@ -25,11 +25,15 @@ ENV SQLX_OFFLINE=true
 # trunk keeps the wasm-bindgen and wasm-opt it downloads in its cache, mounted
 # so they're fetched once. The web UI is served gzipped where browsers take it
 # (ServeDir's precompressed files).
+# The target cache is shared by every checkout that builds here, and cargo
+# trusts it when the sources look older: touching our crates rebuilds them
+# from these sources, while dependencies stay cached.
 RUN --mount=type=cache,id=pedagog-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=pedagog-api-target,target=/src/target \
     --mount=type=cache,id=pedagog-trunk,target=/root/.cache/trunk \
     { grep -qx "channel = \"${RUST_VERSION}\"" rust-toolchain.toml \
       || { echo "rust-toolchain.toml doesn't pin Rust ${RUST_VERSION}: update RUST_VERSION" >&2; exit 1; }; } \
+    && find crates -type f -exec touch {} + \
     && cargo build --release --locked -p pedagog-api \
     && (cd crates/web && trunk build --release) \
     && mkdir -p /out && cp target/release/pedagog-api /out/ && cp -r target/web /out/web \

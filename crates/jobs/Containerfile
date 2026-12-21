@@ -24,10 +24,14 @@ WORKDIR /src
 COPY . .
 ENV SQLX_OFFLINE=true
 # A cache mount isn't part of the image, so the binary is copied out of it.
+# The target cache is shared by every checkout that builds here, and cargo
+# trusts it when the sources look older: touching our crates rebuilds them
+# from these sources, while dependencies stay cached.
 RUN --mount=type=cache,id=pedagog-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=pedagog-jobs-target,target=/src/target \
     { grep -qx "channel = \"${RUST_VERSION}\"" rust-toolchain.toml \
       || { echo "rust-toolchain.toml doesn't pin Rust ${RUST_VERSION}: update RUST_VERSION" >&2; exit 1; }; } \
+    && find crates -type f -exec touch {} + \
     && cargo build --release --locked -p pedagog-jobs \
     && mkdir -p /out && cp target/release/pedagog-jobs /out/
 
