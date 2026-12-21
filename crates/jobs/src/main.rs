@@ -92,7 +92,7 @@ async fn serve() -> anyhow::Result<()> {
         "starting pedagog-jobs"
     );
 
-    let pool = db::connect(&config.database_url).await?;
+    let pool = db::connect(&config.database_url, db::JOBS).await?;
     db::run_migrations(&pool).await?;
 
     let kube = KubeClient::connect(&config.namespace).await?;

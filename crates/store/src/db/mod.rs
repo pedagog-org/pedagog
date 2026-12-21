@@ -2,9 +2,11 @@
 //! per-domain queries in submodules (`accounts`, `builds`, `assignments`,
 //! `submissions`, `queue`).
 
+use std::str::FromStr;
+
 use sqlx::PgPool;
 use sqlx::migrate::{Migrate, MigrateError, Migrator};
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 pub mod accounts;
 pub mod assignments;
@@ -20,11 +22,17 @@ pub mod submissions;
 /// Max pooled connections for a single service replica.
 const MAX_CONNECTIONS: u32 = 5;
 
-/// Connect to Postgres and build a bounded pool.
-pub async fn connect(url: &str) -> sqlx::Result<PgPool> {
+/// The services' `application_name`s, by which [`migrate_down`] sees them connected.
+pub const API: &str = "pedagog-api";
+pub const JOBS: &str = "pedagog-jobs";
+
+/// Connect to Postgres as `application` (its `application_name`) and build a
+/// bounded pool.
+pub async fn connect(url: &str, application: &str) -> sqlx::Result<PgPool> {
+    let options = PgConnectOptions::from_str(url)?.application_name(application);
     PgPoolOptions::new()
         .max_connections(MAX_CONNECTIONS)
-        .connect(url)
+        .connect_with(options)
         .await
 }
 
@@ -52,12 +60,54 @@ pub async fn run_migrations(pool: &PgPool) -> Result<(), MigrateError> {
     MIGRATOR.run(pool).await
 }
 
+/// Why [`migrate_down`] reverted nothing.
+#[derive(Debug)]
+pub enum DownError {
+    /// These services are still connected to the database.
+    InUse(Vec<String>),
+    Migrate(MigrateError),
+}
+
+impl std::fmt::Display for DownError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DownError::InUse(services) => write!(
+                f,
+                "{} still connected to the database: stop them first",
+                services.join(" and ")
+            ),
+            DownError::Migrate(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for DownError {}
+
+impl From<MigrateError> for DownError {
+    fn from(e: MigrateError) -> Self {
+        DownError::Migrate(e)
+    }
+}
+
+impl From<sqlx::Error> for DownError {
+    fn from(e: sqlx::Error) -> Self {
+        DownError::Migrate(e.into())
+    }
+}
+
 /// Revert every applied migration above `to` with its down, newest first;
 /// the versions reverted. `to` is 0 (revert them all) or a migration this
-/// build knows, so a typo can't revert everything.
-pub async fn migrate_down(pool: &PgPool, to: i64) -> Result<Vec<i64>, MigrateError> {
+/// build knows, so a typo can't revert everything. Refused while api or jobs
+/// is connected, unless `force`.
+pub async fn migrate_down(pool: &PgPool, to: i64, force: bool) -> Result<Vec<i64>, DownError> {
     if to != 0 && !MIGRATOR.version_exists(to) {
-        return Err(MigrateError::VersionNotPresent(to));
+        return Err(MigrateError::VersionNotPresent(to).into());
+    }
+    if !force {
+        let connected = connected_services(pool).await?;
+        if !connected.is_empty() {
+            return Err(DownError::InUse(connected));
+        }
     }
     let before = applied(pool).await?;
     MIGRATOR.undo(pool, to).await?;
@@ -67,6 +117,19 @@ pub async fn migrate_down(pool: &PgPool, to: i64) -> Result<Vec<i64>, MigrateErr
         .rev()
         .filter(|v| !after.contains(v))
         .collect())
+}
+
+/// The services ([`API`], [`JOBS`]) with a connection to this database.
+async fn connected_services(pool: &PgPool) -> sqlx::Result<Vec<String>> {
+    let services = [API.to_owned(), JOBS.to_owned()];
+    sqlx::query_scalar!(
+        r#"SELECT DISTINCT application_name AS "name!" FROM pg_stat_activity
+            WHERE datname = current_database() AND application_name = ANY($1)
+            ORDER BY 1"#,
+        &services[..]
+    )
+    .fetch_all(pool)
+    .await
 }
 
 /// The latest migration this build knows.
@@ -189,7 +252,7 @@ mod tests {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn every_migration_s_down_undoes_its_up(pool: PgPool) -> Result<(), MigrateError> {
+    async fn every_migration_s_down_undoes_its_up(pool: PgPool) -> Result<(), DownError> {
         let empty = schema(&pool).await;
         let mut previous = 0;
         for version in MIGRATOR
@@ -200,7 +263,7 @@ mod tests {
             let before = schema(&pool).await;
             MIGRATOR.run_to(version, &pool).await?;
             let after = schema(&pool).await;
-            assert_eq!(migrate_down(&pool, previous).await?, [version]);
+            assert_eq!(migrate_down(&pool, previous, false).await?, [version]);
             assert_eq!(
                 schema(&pool).await,
                 before,
@@ -218,7 +281,11 @@ mod tests {
 
         let full = schema(&pool).await;
         let all: Vec<i64> = (1..=latest_migration()).rev().collect();
-        assert_eq!(migrate_down(&pool, 0).await?, all, "down to 0 reverts all");
+        assert_eq!(
+            migrate_down(&pool, 0, false).await?,
+            all,
+            "down to 0 reverts all"
+        );
         assert_eq!(schema(&pool).await, empty);
         run_migrations(&pool).await?;
         assert_eq!(schema(&pool).await, full, "up again after all the downs");
@@ -228,21 +295,71 @@ mod tests {
     #[sqlx::test]
     async fn migrating_down_reverts_only_above_a_known_version(
         pool: PgPool,
-    ) -> Result<(), MigrateError> {
+    ) -> Result<(), DownError> {
         let latest = latest_migration();
         assert!(matches!(
-            migrate_down(&pool, latest + 1).await,
-            Err(MigrateError::VersionNotPresent(v)) if v == latest + 1
+            migrate_down(&pool, latest + 1, false).await,
+            Err(DownError::Migrate(MigrateError::VersionNotPresent(v))) if v == latest + 1
         ));
         assert!(matches!(
-            migrate_down(&pool, -1).await,
-            Err(MigrateError::VersionNotPresent(-1))
+            migrate_down(&pool, -1, false).await,
+            Err(DownError::Migrate(MigrateError::VersionNotPresent(-1)))
         ));
-        assert_eq!(migrate_down(&pool, latest).await?, [] as [i64; 0]);
-        assert_eq!(migrate_down(&pool, latest - 2).await?, [latest, latest - 1]);
+        assert_eq!(migrate_down(&pool, latest, false).await?, [] as [i64; 0]);
+        assert_eq!(
+            migrate_down(&pool, latest - 2, false).await?,
+            [latest, latest - 1]
+        );
         assert_eq!(applied(&pool).await?.last(), Some(&(latest - 2)));
         run_migrations(&pool).await?;
         assert_eq!(applied(&pool).await?.last(), Some(&latest));
+        Ok(())
+    }
+
+    /// A connection to the test's database as `application`.
+    async fn connected_as(pool: &PgPool, application: &str) -> sqlx::PgConnection {
+        use sqlx::Connection;
+        let options = (*pool.connect_options())
+            .clone()
+            .application_name(application);
+        sqlx::PgConnection::connect_with(&options)
+            .await
+            .expect("connecting")
+    }
+
+    #[sqlx::test]
+    async fn migrating_down_waits_for_api_and_jobs_to_stop(pool: PgPool) -> Result<(), DownError> {
+        let latest = latest_migration();
+        let psql = connected_as(&pool, "psql").await;
+        assert_eq!(
+            migrate_down(&pool, latest, false).await?,
+            [] as [i64; 0],
+            "others don't count"
+        );
+
+        let jobs = connected_as(&pool, JOBS).await;
+        let api = connected_as(&pool, API).await;
+        let refused = migrate_down(&pool, latest - 1, false).await;
+        assert!(
+            matches!(&refused, Err(DownError::InUse(s)) if s == &[API, JOBS]),
+            "{refused:?}"
+        );
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "pedagog-api and pedagog-jobs still connected to the database: stop them first"
+        );
+        assert_eq!(
+            applied(&pool).await?.last(),
+            Some(&latest),
+            "nothing reverted"
+        );
+
+        assert_eq!(
+            migrate_down(&pool, latest - 1, true).await?,
+            [latest],
+            "forced"
+        );
+        drop((psql, jobs, api));
         Ok(())
     }
 

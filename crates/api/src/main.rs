@@ -2,8 +2,9 @@
 //! submissions and results, filtered by who's asking.
 //!
 //! `pedagog-api` serves; `pedagog-api add-admin <email>` makes someone an
-//! admin (how the first admin gets in); `pedagog-api migrate-down <version>`
-//! reverts the migrations above `<version>` (rolling an upgrade back).
+//! admin (how the first admin gets in); `pedagog-api migrate-down [--force]
+//! <version>` reverts the migrations above `<version>` (rolling an upgrade
+//! back), once api and jobs are stopped.
 
 mod assignments;
 mod auth;
@@ -60,8 +61,8 @@ fn main() -> anyhow::Result<()> {
             runtime.block_on(add_admin(email))
         }
         Some("migrate-down") => {
-            let to = down_to(&args[2..])?;
-            runtime.block_on(migrate_down(to))
+            let (to, force) = down_to(&args[2..])?;
+            runtime.block_on(migrate_down(to, force))
         }
         Some(other) => {
             anyhow::bail!("unknown command {other:?} (expected none, add-admin or migrate-down)")
@@ -75,26 +76,33 @@ fn database_url() -> anyhow::Result<String> {
         .map_err(|_| anyhow::anyhow!("{} must be set", config::DATABASE_URL))
 }
 
-/// `migrate-down`'s version: one whole number, 0 or more.
-fn down_to(args: &[String]) -> anyhow::Result<i64> {
+/// `migrate-down`'s version (one whole number, 0 or more) and whether it's
+/// `--force`d.
+fn down_to(args: &[String]) -> anyhow::Result<(i64, bool)> {
     let usage = format!(
-        "usage: pedagog-api migrate-down <version> (reverts every migration above it; \
-         0 reverts all; this build's latest is {})",
+        "usage: pedagog-api migrate-down [--force] <version> (reverts every migration \
+         above it; 0 reverts all; this build's latest is {}; refused while api or jobs \
+         is connected, unless --force)",
         db::latest_migration()
     );
-    let [version] = args else {
+    let force = args.iter().any(|a| a == "--force");
+    let rest: Vec<&String> = args.iter().filter(|a| *a != "--force").collect();
+    let [version] = rest.as_slice() else {
         anyhow::bail!("{usage}");
     };
     match version.parse::<i64>() {
-        Ok(v) if v >= 0 => Ok(v),
+        Ok(v) if v >= 0 => Ok((v, force)),
         _ => anyhow::bail!("{version:?} isn't a migration version; {usage}"),
     }
 }
 
-/// Revert migrations without running any first: api and jobs must be stopped.
-async fn migrate_down(to: i64) -> anyhow::Result<()> {
-    let pool = db::connect(&database_url()?).await?;
-    let reverted = db::migrate_down(&pool, to).await?;
+/// Revert migrations without running any first, once api and jobs are stopped.
+async fn migrate_down(to: i64, force: bool) -> anyhow::Result<()> {
+    let pool = db::connect(&database_url()?, "pedagog-api migrate-down").await?;
+    let reverted = match db::migrate_down(&pool, to, force).await {
+        Err(e @ db::DownError::InUse(_)) => anyhow::bail!("{e} (or --force)"),
+        other => other?,
+    };
     if reverted.is_empty() {
         println!("nothing above {to} to revert");
     } else {
@@ -105,7 +113,7 @@ async fn migrate_down(to: i64) -> anyhow::Result<()> {
 }
 
 async fn add_admin(email: &str) -> anyhow::Result<()> {
-    let pool = db::connect(&database_url()?).await?;
+    let pool = db::connect(&database_url()?, "pedagog-api add-admin").await?;
     db::run_migrations(&pool).await?;
     match db::accounts::set_role(&pool, email, pedagog_store::GlobalRole::Admin).await? {
         db::accounts::RoleSet::Set { user, .. } => println!("{} is an admin", user.email),
@@ -116,7 +124,7 @@ async fn add_admin(email: &str) -> anyhow::Result<()> {
 
 async fn serve() -> anyhow::Result<()> {
     let config = Config::from_env()?;
-    let pool = db::connect(&config.database_url).await?;
+    let pool = db::connect(&config.database_url, db::API).await?;
     db::run_migrations(&pool).await?;
     let mailer = Mailer::smtp(&config.smtp)?;
     tracing::info!(
@@ -182,19 +190,23 @@ mod tests {
     }
 
     #[test]
-    fn migrate_down_takes_one_version() {
-        assert_eq!(down_to(&args(&["26"])).unwrap(), 26);
-        assert_eq!(down_to(&args(&["0"])).unwrap(), 0);
+    fn migrate_down_takes_one_version_and_maybe_force() {
+        assert_eq!(down_to(&args(&["26"])).unwrap(), (26, false));
+        assert_eq!(down_to(&args(&["0"])).unwrap(), (0, false));
+        assert_eq!(down_to(&args(&["--force", "26"])).unwrap(), (26, true));
+        assert_eq!(down_to(&args(&["26", "--force"])).unwrap(), (26, true));
         for bad in [
             &[][..],
+            &["--force"],
             &["26", "25"],
             &["-1"],
             &["latest"],
             &["0026_runtime_params"],
+            &["--forced", "26"],
         ] {
             let why = down_to(&args(bad)).unwrap_err().to_string();
             assert!(
-                why.contains("usage: pedagog-api migrate-down <version>"),
+                why.contains("usage: pedagog-api migrate-down [--force] <version>"),
                 "{bad:?}: {why}"
             );
             assert!(
