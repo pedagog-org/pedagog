@@ -48,3 +48,6 @@ resources:
   - sessions/rbac.yaml
   - sessions/certificate.yaml
   - sessions/forward-auth.yaml
+  - namespaces/pedagog-registries.yaml
+  - registries/network-policy.yaml
+  - registries/rbac.yaml

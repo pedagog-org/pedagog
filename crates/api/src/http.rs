@@ -19,7 +19,8 @@ use crate::auth::{COOKIE_NAME, CurrentUser, Login, open_session};
 use crate::error::{ApiError, internal, refused, unauthorized};
 use crate::state::AppState;
 use crate::{
-    assignments, courses, members, notices, policy, results, sessions, submissions, users,
+    assignments, courses, members, notices, policy, registries, results, sessions, submissions,
+    users,
 };
 use pedagog_core::api::{Me, MyCourse};
 
@@ -80,6 +81,10 @@ fn api(state: AppState) -> Router {
         .route("/users/{query}", get(users::show))
         .route("/users/{email}/role", put(users::set_role))
         .route("/users/{email}/sessions", delete(users::sign_out))
+        .route("/registries", get(registries::list))
+        .route("/registries/{id}/enable", post(registries::enable))
+        .route("/registries/{id}/upgrade", post(registries::upgrade))
+        .route("/registries/{id}/disable", post(registries::disable))
         .route("/courses", get(courses::list).post(courses::create))
         .route(
             "/courses/{course}",

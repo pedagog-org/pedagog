@@ -3,7 +3,8 @@
 //! The only crate that touches `kube`/`k8s-openapi`. `build` owns image builds;
 //! `validate` runs assignment validation Jobs (and the pod shape every test
 //! run shares); `grade` runs grading Jobs and reports test-run capacity;
-//! `sessions` makes workspace sessions' pods, volumes and routes.
+//! `sessions` makes workspace sessions' pods, volumes and routes; `registries`
+//! runs enabled registries' interfaces.
 
 use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{ConfigMap, Pod, ResourceQuota};
@@ -16,6 +17,7 @@ pub mod build;
 pub mod grade;
 pub mod logs;
 pub mod maintenance;
+pub mod registries;
 pub mod runs;
 pub mod sessions;
 pub mod validate;

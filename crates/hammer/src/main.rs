@@ -4,6 +4,7 @@ mod cli;
 mod course;
 mod download;
 mod manage;
+mod registries;
 mod submit;
 mod upload;
 mod vend;
@@ -16,7 +17,8 @@ use miette::{GraphicalReportHandler, MietteDiagnostic, Report, Result, Severity,
 
 use cli::{
     AssignmentsCmd, BuildsCmd, Cli, Command, CoursesCmd, Format, LoginArgs, MembersCmd, PlanArgs,
-    PolicyCmd, ResultsCmd, SubmissionsArgs, SubmitArgs, UploadArgs, UseArgs, UsersCmd, VendArgs,
+    PolicyCmd, RegistriesCmd, ResultsCmd, SubmissionsArgs, SubmitArgs, UploadArgs, UseArgs,
+    UsersCmd, VendArgs,
 };
 use pedagog_core::recipe::assignment::{AssignmentYaml, FileSources};
 use pedagog_core::recipe::primitives::{Id, Target};
@@ -60,6 +62,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Users(cmd) => run_users(cmd),
+        Command::Registries(cmd) => run_registries(cmd),
         Command::Courses(cmd) => run_courses(cmd),
         Command::Members(cmd) => run_members(cmd),
         Command::Assignments(cmd) => run_assignments(cmd),
@@ -931,6 +934,18 @@ fn run_users(cmd: UsersCmd) -> Result<()> {
             vec![format!("{} session(s) ended", ended["ended"])]
         }
     };
+    print_lines(lines)
+}
+
+fn run_registries(cmd: RegistriesCmd) -> Result<()> {
+    let api = api()?;
+    let lines = match cmd {
+        RegistriesCmd::List => registries::list(&api),
+        RegistriesCmd::Enable { id, image, env } => registries::enable(&api, &id, image, env),
+        RegistriesCmd::Upgrade { id } => registries::upgrade(&api, &id),
+        RegistriesCmd::Disable { id } => registries::disable(&api, &id),
+    }
+    .map_err(|e| miette!("{e}"))?;
     print_lines(lines)
 }
 

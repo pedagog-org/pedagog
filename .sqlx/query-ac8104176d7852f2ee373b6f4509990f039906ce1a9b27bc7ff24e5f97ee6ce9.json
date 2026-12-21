@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE registries SET image = $2, state = 'starting', reason = NULL WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ac8104176d7852f2ee373b6f4509990f039906ce1a9b27bc7ff24e5f97ee6ce9"
+}

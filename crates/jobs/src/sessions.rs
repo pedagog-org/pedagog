@@ -28,7 +28,6 @@ use pedagog_core::recipe::runtime::{self, RuntimeParam};
 use pedagog_k8s::sessions::{PodState, SessionPod, SessionSize, Sessions, pod_name, volume_name};
 use pedagog_k8s::{KubeError, is_refusal};
 use pedagog_store::db::sessions::{self as db, Admitted, Change, Context, EndedHow, StopReason};
-use sqlx::postgres::PgListener;
 use time::OffsetDateTime;
 
 use crate::config::SessionsConfig;
@@ -49,42 +48,13 @@ pub async fn run(state: AppState) {
     else {
         return std::future::pending().await;
     };
-    let mut wakes = None;
     loop {
-        if wakes.is_none() {
-            wakes = listen(&state).await;
-        }
         if let Err(e) = tick(&state, &sessions, &config).await {
             tracing::warn!(error = %e, "sessions tick failed");
         }
-        match wakes.as_mut() {
-            Some(listener) => {
-                tokio::select! {
-                    () = tokio::time::sleep(TICK) => {}
-                    woke = listener.recv() => {
-                        if let Err(e) = woke {
-                            tracing::warn!(error = %e, "the sessions controller's wake-ups failed; reconnecting");
-                            wakes = None;
-                        }
-                    }
-                }
-            }
-            None => tokio::time::sleep(TICK).await,
-        }
-    }
-}
-
-async fn listen(state: &AppState) -> Option<PgListener> {
-    let connected = async {
-        let mut listener = PgListener::connect_with(&state.pool).await?;
-        listener.listen(db::WAKE_CHANNEL).await?;
-        Ok::<_, sqlx::Error>(listener)
-    };
-    match connected.await {
-        Ok(listener) => Some(listener),
-        Err(e) => {
-            tracing::warn!(error = %e, "can't listen for session wake-ups; ticking only");
-            None
+        tokio::select! {
+            () = tokio::time::sleep(TICK) => {}
+            () = state.wakes.wait(db::WAKE_CHANNEL) => {}
         }
     }
 }

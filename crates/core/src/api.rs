@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::changes::Notify;
 use crate::view::Stage;
 
+pub mod registries;
+
 /// Testing mode (`PEDAGOG_DEV_SIGN_IN`): everyone the login page can sign
 /// in as, admins first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -8,6 +8,8 @@ publish.workspace = true
 pedagog-core = { path = "../core" }
 pedagog-store = { path = "../store", features = ["db", "objects"] }
 pedagog-k8s = { path = "../k8s" }
+# Calls enabled registries' interfaces (their test call).
+pedagog-registry = { path = "../registry", features = ["http"] }
 pedagog-telemetry = { path = "../telemetry" }
 anyhow = { workspace = true }
 axum = { workspace = true, features = ["multipart"] }

@@ -1,0 +1,11 @@
+# Package registries' interfaces (Open VSX, …): a Deployment and a Service per
+# registry an admin enabled, made by jobs. Their pods fit Pod Security
+# "restricted", which is enforced.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pedagog-registries
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted

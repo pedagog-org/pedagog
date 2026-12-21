@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO registries (id, image, env, enabled_by)\n         VALUES ($1, $2, $3::text::jsonb, $4)\n         ON CONFLICT (id) DO UPDATE\n            SET image = EXCLUDED.image, env = EXCLUDED.env, enabled_at = now(),\n                enabled_by = EXCLUDED.enabled_by, state = 'starting', reason = NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a27260479d7a1eccf10db8b129cb120b4b4371dd3afb99e85f2df888d11c50a5"
+}

@@ -9,6 +9,9 @@ use crate::config::{AuthLimits, Config, Smtp, TlsMode};
 use crate::mail::{Mail, Mailer};
 use crate::state::AppState;
 
+/// The image the stand-in jobs says the recipes name for `open-vsx`.
+pub const RECIPES_IMAGE: &str = "ghcr.io/pedagog-org/registry-open-vsx:0.2.0@sha256:bb";
+
 /// What the stand-in jobs was asked: `(path and query, body length)`.
 pub type JobsSeen = Arc<Mutex<Vec<(String, usize)>>>;
 
@@ -140,6 +143,16 @@ async fn stub_jobs() -> (String, JobsSeen) {
             "/internal/archives",
             // What it was asked for, as the zip's bytes.
             axum::routing::post(|body: String| async move { body.into_bytes() }),
+        )
+        .route(
+            "/internal/registries",
+            axum::routing::get(|| async {
+                axum::Json(vec![pedagog_core::api::registries::RecipeRegistry {
+                    id: "open-vsx".into(),
+                    image: Some(RECIPES_IMAGE.into()),
+                    network: vec!["open-vsx.org".into()],
+                }])
+            }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());

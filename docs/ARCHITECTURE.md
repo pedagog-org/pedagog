@@ -648,7 +648,7 @@ Built images are stored in the cluster's internal registry, tagged by their imag
 Packages (VS Code extensions, later Python libraries) come from **registries** (Open VSX,
 PyPI), each with a small registry interface Pedagog calls through a versioned Rust contract
 ([plan](plans/2026-12-19-packages-and-registries.md),
-[interfaces](plans/2026-12-20-registry-interfaces.md)). Only the contract exists so far:
+[interfaces](plans/2026-12-20-registry-interfaces.md)). The contract is
 `crates/registry` (`pedagog-registry`), small (serde and tokio, unless a feature is on)
 because registry interfaces depend on it. Each interface has its own repo, mounted as a
 submodule at `registries/<id>`: so far `registries/open-vsx`
@@ -699,9 +699,39 @@ its `Cargo.lock`, so nothing changes in the interface's repo.
   `verify` is refused, since it reads files shared with the interface. With the feature
   `http` (reqwest, plain HTTP), `Client::http(url)` calls one through an `HttpRunner`,
   which waits 20 s; a non-2xx status is a crash.
-- **Not yet:** fencing (only the registry's hosts) and the instance running its enabled
-  interfaces and calling them through the api. `verify` over HTTP waits for builds from
-  locks, since a Deployment can't mount the caller's folders.
+- **On the instance,** an admin turns registries on (`hammer registries list | enable
+  <id> [--image REF] [--env K=V]… | upgrade <id> | disable <id>`, through
+  `/api/registries`, admins only):
+  - `GET /api/registries` lists each registry the recipes define (jobs reads them for
+    the api at `/internal/registries`), and any enabled one they no longer define: off,
+    starting, ready or failed (with the reason), and whether an update is available (the
+    recipes name another digest than the one running).
+  - `enable` stores the registry (`registries`: `image`, `env`, `enabled_at`,
+    `enabled_by`, `state`, `reason`) from the recipes' image, or `--image` (a local
+    build); `env` is the interface's own variables (`PEDAGOG_…` are Pedagog's).
+    Enabling one that's on replaces both, and it starts again. `upgrade` runs the
+    recipes' image, keeping `env`; `disable` deletes the row. Enabling warns that the
+    recipe's `network` hosts aren't enforced yet.
+  - jobs' registries controller (a tick, woken by `NOTIFY`; no lock and no connection
+    held across a tick, since every step is safe to repeat) keeps a Deployment and a Service (owned by the Deployment) per
+    enabled registry in `pedagog-registries`, and deletes those of registries that are
+    off. The interface runs `<entrypoint> listen` (`PEDAGOG_LISTEN` `0.0.0.0:8080`,
+    `PEDAGOG_CALL_DEADLINE` 15) as the image's non-root user, with a read-only root
+    filesystem, an `emptyDir` at `/tmp`, CPU and memory limits and a readiness probe on
+    `/ready`; images are pulled if not present. After the rollout, a test call
+    (`signals([])` through `HttpRunner`) makes it ready, or failed with the reason; so
+    does a stuck rollout (an image that can't be pulled, a crash loop, 5 minutes).
+    A failed registry waits for an admin to enable it again.
+  - **The fence,** until Cilium: Pod Security `restricted` is enforced; ingress only
+    from the api and jobs (its test call) on 8080; egress only DNS to kube-dns (in the
+    manifests) and the public internet, without the private, shared, link-local and
+    unique-local ranges or `PEDAGOG_BLOCKED_CIDRS` (`to-internet`, which jobs applies
+    at startup, as test runs' `mode: allow`, so one setting fences both). jobs may
+    manage Deployments and Services there, read pods and apply that policy; nothing
+    else.
+- **Not yet:** calls through the api (`versions`, `lock`, `signals`), hammer going
+  through the instance, and fencing to only the registry's hosts. `verify` over HTTP
+  waits for builds from locks, since a Deployment can't mount the caller's folders.
 
 ### Packages in Assignments and Recipes
 
@@ -883,7 +913,7 @@ Students submit with `hammer submit <assignment> <files>` through the api (`POST
 - **Export:** `GET …/assignments/<a>/export.csv` (`hammer results export`, staff) has a row per member the toggles cover (search and filters don't narrow it): email, name, kind, status (graded, couldn't be graded, grading, not submitted), the four stage scores with their maxima from the current build's reference run in the header, counted and arrival times, late minutes, submission, build, outdated, who activated or sent it, and the failure; `?tests` adds each current-build test's points. Rows being graded have empty scores.
 - **A student's assignments:** the assignment list and one assignment give students the dates in effect, the window as a value (`open`, `open_late`, `upcoming`, `closed`, `no_dates`) beside its sentence, whether a submission now would be taken, and their submission that counts (status and shown score); one assignment adds what a submission must be (required paths, the size limit: the assignment's, capped by the api's upload limit; whether an archive is unpacked and a wrapping folder stripped), so the UI can check files before sending. `GET /api/me/courses` gives Home every course with what needs you: for students, what's open and due within a week, open late, or opening within a week, soonest first; for staff, a latest build that failed (instructors), students whose submission that counts couldn't be graded, builds and regrades under way, and what's due within a week with how many active students have submitted.
 - **Intake:** `POST /internal/courses/<course>/assignments/<slug>/submissions?student=<id>` takes several files or one `.zip`/`.tar.gz`, normalizes them with the assignment's `submission:` rules (unpack, drop OS clutter, strip a wrapping folder, include/exclude, required files, size), stores the tree in Garage, pins it to the assignment's current build, and queues a grading run. Refused (409) while there's no usable build. The reply is a receipt: files kept and ignored, and the queue position.
-- **Admission:** validation and grading runs wait in a Postgres queue (`run_queue`), submissions and validations ahead of regrades. One `jobs` replica at a time (under an advisory lock) releases the next run, but only while one more run fits `pedagog-grading`'s ResourceQuota and no test run is waiting for a node (a Job without its pod, or a pod not yet scheduled). It wakes when a run is queued or a test run ends (Postgres `NOTIFY` on `pedagog_run_queue`, sent in the queueing transaction, so every replica hears it on commit), 250 ms after a release, and otherwise every two seconds, so the pace follows the cluster's real capacity; `PEDAGOG_MAX_RUNNING_TESTS` adds an optional ceiling. A run's Job is created in the transaction that releases it, so its deadline starts then. Kueue can replace this gate for multi-course fair sharing.
+- **Admission:** validation and grading runs wait in a Postgres queue (`run_queue`), submissions and validations ahead of regrades. One `jobs` replica at a time (under an advisory lock) releases the next run, but only while one more run fits `pedagog-grading`'s ResourceQuota and no test run is waiting for a node (a Job without its pod, or a pod not yet scheduled). It wakes when a run is queued or a test run ends (Postgres `NOTIFY` on `pedagog_run_queue`, sent in the queueing transaction, so every replica hears it on commit; jobs' controllers share one listener, on a connection of its own outside the pool), 250 ms after a release, and otherwise every two seconds, so the pace follows the cluster's real capacity; `PEDAGOG_MAX_RUNNING_TESTS` adds an optional ceiling. A run's Job is created in the transaction that releases it, so its deadline starts then. Kueue can replace this gate for multi-course fair sharing.
 - **Grading run:** a Job in `pedagog-grading` from the pinned build's image: `await-egress`, then `fetch-context` puts the submission at `/pedagog/submission` (read-only), then `/pedagog/bin/run-tests --code /pedagog/submission`, with validation's pod security, network policies and limits (`PEDAGOG_GRADING_DEADLINE`, `_CPU`, `_MEMORY`). The code under test is exactly the submission.
 - **Outcome:** `graded` when results parse and pass the format checks (failing tests included), with score, total and full results; otherwise `error`, with the problems and the pod's log tail. Tests that couldn't all run (the helper reports `run.status: error`, e.g. the submission has a syntax error) mean the run is an `error` with the load error, not a 0 out of 0. Each error records its kind (see Results YAML Format). `in-process` isolation is allowed, but uploads warn that student code can then read the tests and alter its results; each run records its isolation.
 - **Regrades:** `hammer upload --regrade [--notify never|changed|always]` asks for one. When that build validates and becomes current, every student's submission that counts (under `highest`, each of their graded ones too, so they compare on one build) gets a new run against it, queued behind new submissions (a build that fails validation or is superseded never regrades). Earlier runs stay as history; the latest is the one shown. Staff (graders included) can also regrade one submission (`POST …/submissions/<id>/regrade`, `hammer regrade <assignment> --for <email>` or `--submission <id>`): a batch of one, queued at the priority of new submissions, which takes the place of a still-queued run of the same submission (its batch counts one fewer) and is refused while that submission is being graded. `POST …/assignments/<a>/regrade` with `scope: outdated` (`hammer regrade <assignment> --outdated`) regrades every counting submission (under `highest`, every graded one) last graded on another build; the confirm shows that run count. Batches record their scope (`all`, `outdated`, `one`) and who asked; the overview's regrade progress follows whole-assignment batches only. Each regrade run stores a change summary against the submission's previous graded run (score before and after, tests added, removed or changed, matched by id, else node) and whether to tell the student: `never` (the default: the instructor may be testing), `changed` (only if the summary isn't empty), or `always`. The api mails those (see Notices).
@@ -1084,7 +1114,7 @@ crates/
   registry/ # the registry contract (`pedagog-registry`): types, `serve`, `Client`; serde only
 ```
 
-The `k8s` crate is the sole holder of `kube`/`k8s-openapi`: its `build` submodule owns Kaniko image builds (used by `jobs` for OS images, and `api` for instructor images later), and `sessions` owns workspace sessions' pods, volumes and routes. Persistent build state lives in `store` (feature-gated sqlx), keeping `core` WASM-shareable.
+The `k8s` crate is the sole holder of `kube`/`k8s-openapi`: its `build` submodule owns Kaniko image builds (used by `jobs` for OS images, and `api` for instructor images later), `sessions` owns workspace sessions' pods, volumes and routes, and `registries` enabled registries' interfaces (Deployments and Services). Persistent build state lives in `store` (feature-gated sqlx), keeping `core` WASM-shareable.
 
 ---
 

@@ -20,6 +20,7 @@ mod mail;
 mod members;
 mod notices;
 mod policy;
+mod registries;
 mod results;
 mod roster;
 mod sessions;
