@@ -7,7 +7,8 @@
 //!
 //! The final copy is the daemon's when the attempt ends (its stopped
 //! session's token still sends it), else a Job's that jobs runs on the
-//! attempt's volume.
+//! attempt's volume. A session stopped for idle may send one last
+//! checkpoint the same way.
 
 use sqlx::{PgConnection, PgPool};
 
@@ -167,22 +168,41 @@ pub async fn checkpoint(pool: &PgPool, attempt: i64) -> sqlx::Result<Option<Snap
     .await
 }
 
+/// What a token's attempt already has, for what its stopped session may
+/// still send.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Taken {
+    pub final_copy: bool,
+    /// A checkpoint since its session stopped.
+    pub stop_checkpoint: bool,
+}
+
 /// The session (live or stopped) whose daemon (or final-copy Job) holds the
-/// token with this hash, and whether its attempt has its final copy.
+/// token with this hash, and what its attempt already has.
 pub async fn by_any_token(
     pool: &PgPool,
     token_hash: &str,
-) -> sqlx::Result<Option<(Context, bool)>> {
+) -> sqlx::Result<Option<(Context, Taken)>> {
     let Some(c) = session_by_token(pool, token_hash).await? else {
         return Ok(None);
     };
-    let has_final = sqlx::query_scalar!(
-        r#"SELECT final_manifest IS NOT NULL AS "done!" FROM attempts WHERE id = $1"#,
-        c.attempt.id
+    let session = c.session.as_ref().map(|s| s.id);
+    let taken = sqlx::query_as!(
+        Taken,
+        r#"SELECT a.final_manifest IS NOT NULL AS "final_copy!",
+                  EXISTS (SELECT 1 FROM workspace_snapshots w
+                           WHERE w.attempt_id = a.id AND w.kind = 'checkpoint'
+                             AND w.deleted_at IS NULL AND w.created_at >= s.stopped_at)
+                    AS "stop_checkpoint!"
+             FROM attempts a JOIN workspace_sessions s ON s.attempt_id = a.id
+            WHERE a.id = $1 AND s.id = $2"#,
+        c.attempt.id,
+        session
     )
-    .fetch_one(pool)
-    .await?;
-    Ok(Some((c, has_final)))
+    .fetch_optional(pool)
+    .await?
+    .unwrap_or_default();
+    Ok(Some((c, taken)))
 }
 
 /// Sessions stopped because their attempt ended, less than `wait_secs` ago,
@@ -196,6 +216,27 @@ pub async fn awaiting_final<'e>(
         "SELECT s.id FROM workspace_sessions s JOIN attempts a ON a.id = s.attempt_id
           WHERE s.stop_reason = 'ended' AND a.final_manifest IS NULL
             AND s.stopped_at > now() - $1 * interval '1 second'",
+        wait_secs as f64
+    )
+    .fetch_all(db)
+    .await
+}
+
+/// Sessions stopped for idle less than `wait_secs` ago, still their
+/// attempt's latest, with no checkpoint since: the controller keeps their
+/// pods for the daemon's last checkpoint.
+pub async fn awaiting_checkpoint<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    wait_secs: i64,
+) -> sqlx::Result<Vec<i64>> {
+    sqlx::query_scalar!(
+        "SELECT s.id FROM workspace_sessions s JOIN attempts a ON a.id = s.attempt_id
+          WHERE s.stop_reason = 'idle' AND a.state <> 'ended'
+            AND s.stopped_at > now() - $1 * interval '1 second'
+            AND s.id = (SELECT max(id) FROM workspace_sessions l WHERE l.attempt_id = a.id)
+            AND NOT EXISTS (SELECT 1 FROM workspace_snapshots w
+                             WHERE w.attempt_id = a.id AND w.kind = 'checkpoint'
+                               AND w.deleted_at IS NULL AND w.created_at >= s.stopped_at)",
         wait_secs as f64
     )
     .fetch_all(db)
@@ -372,7 +413,7 @@ mod tests {
     ) -> sqlx::Result<()> {
         let (_, _, attempt, s) = running(&pool, "alice", "aaaa").await?;
         let (c, done) = by_any_token(&pool, "hash-alice").await?.unwrap();
-        assert_eq!((c.session.unwrap().id, done), (s, false));
+        assert_eq!((c.session.unwrap().id, done.final_copy), (s, false));
         assert!(by_any_token(&pool, "nobody").await?.is_none());
         let change = Change {
             actor: None,
@@ -386,7 +427,7 @@ mod tests {
         let (c, done) = by_any_token(&pool, "hash-alice").await?.unwrap();
         let stopped = c.session.unwrap();
         assert_eq!(
-            (stopped.stop_reason, done),
+            (stopped.stop_reason, done.final_copy),
             (Some(StopReason::Ended), false)
         );
         assert_eq!(awaiting_final(&pool, 60).await?, [s]);
@@ -413,7 +454,7 @@ mod tests {
             .await?
             .unwrap();
         assert!(
-            by_any_token(&pool, "hash-job").await?.unwrap().1,
+            by_any_token(&pool, "hash-job").await?.unwrap().1.final_copy,
             "it has one now"
         );
         assert!(awaiting_final(&pool, 60).await?.is_empty());
@@ -427,14 +468,36 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn a_live_attempt_needs_no_final_copy(pool: PgPool) -> sqlx::Result<()> {
-        let (_, _, _, s) = running(&pool, "alice", "aaaa").await?;
+    async fn an_idle_stop_awaits_one_last_checkpoint_not_a_final_copy(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let (_, _, attempt, s) = running(&pool, "alice", "aaaa").await?;
+        record(&pool, &copy(attempt, "checkpoint", "m/before"))
+            .await?
+            .unwrap();
+        assert!(awaiting_checkpoint(&pool, 60).await?.is_empty(), "live");
         sessions::stop(&pool, s, StopReason::Idle).await?;
         assert!(
             awaiting_final(&pool, 60).await?.is_empty(),
             "idle: not ended"
         );
         assert!(finals_due(&pool, -1, 86_400).await?.is_empty());
+        assert_eq!(awaiting_checkpoint(&pool, 60).await?, [s]);
+        assert!(
+            awaiting_checkpoint(&pool, -1).await?.is_empty(),
+            "not past the wait"
+        );
+        let (_, taken) = by_any_token(&pool, "hash-alice").await?.unwrap();
+        assert!(
+            !taken.stop_checkpoint,
+            "the one before the stop doesn't count"
+        );
+        record(&pool, &copy(attempt, "checkpoint", "m/last"))
+            .await?
+            .unwrap();
+        let (_, taken) = by_any_token(&pool, "hash-alice").await?.unwrap();
+        assert!(taken.stop_checkpoint);
+        assert!(awaiting_checkpoint(&pool, 60).await?.is_empty(), "it came");
         Ok(())
     }
 
