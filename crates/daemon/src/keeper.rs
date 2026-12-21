@@ -1,0 +1,813 @@
+//! The workspace's copies, on their own thread: a checkpoint every couple of
+//! minutes if anything changed, the final copy once the attempt has ended,
+//! the student's earlier copies into `~/history`, and restores. Also the
+//! pod's other steps: `refill` (an init container) and `final` (the Job that
+//! takes the final copy when the daemon couldn't).
+
+use std::collections::HashMap;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use pedagog_core::api::{
+    FileEntry, FileWarning, LocalCopy, LocalRestorable, LocalSnapshot, Manifest, OverLimit,
+    RestorePlan, RestoreRequest, SnapshotInfo, SnapshotKind,
+};
+use pedagog_core::snapshot::Rules;
+
+use crate::Shared;
+use crate::copies::{Api, CopyError, Failed};
+use crate::history::{self, History};
+use crate::mirror::now_ms;
+use crate::walk::{Walked, Walker, manifest_hash};
+
+/// Paths named in a warning about unreadable files.
+const NAMED: usize = 5;
+
+#[derive(Debug)]
+pub struct Files {
+    api: Api,
+    walker: Walker,
+    history: History,
+    /// The manifest last stored as a checkpoint, or refused as too big.
+    last: Option<String>,
+    /// The workspace's files before the last restore (kept in `~/history/undo`).
+    undo: Option<Vec<FileEntry>>,
+    final_done: bool,
+}
+
+pub type SharedFiles = Arc<Mutex<Files>>;
+
+/// Why a restore can't be planned: an HTTP status and what to say.
+pub type Refusal = (u16, String);
+
+fn copy_of(info: &SnapshotInfo) -> LocalCopy {
+    LocalCopy {
+        at: info.created_at.clone(),
+        files: info.files,
+        bytes: info.bytes,
+    }
+}
+
+fn warn(shared: &Shared, kind: SnapshotKind, message: String, over: Option<OverLimit>) {
+    tracing::warn!(?kind, "{message}");
+    if let Ok(mut m) = shared.lock() {
+        let at = m.now_text(now_ms());
+        m.warn(FileWarning {
+            at,
+            kind,
+            message,
+            over,
+        });
+    }
+}
+
+impl Files {
+    pub fn new(api: Api, walker: Walker, history: History) -> Self {
+        Files {
+            api,
+            walker,
+            history,
+            last: None,
+            undo: None,
+            final_done: false,
+        }
+    }
+
+    /// Walk the workspace, warning about files it couldn't read.
+    fn walk(&mut self, shared: &Shared, kind: SnapshotKind) -> Walked {
+        let walked = self.walker.walk();
+        if !walked.unreadable.is_empty() {
+            let mut named = walked.unreadable[..walked.unreadable.len().min(NAMED)].join(", ");
+            if walked.unreadable.len() > NAMED {
+                named.push_str(&format!(" and {} more", walked.unreadable.len() - NAMED));
+            }
+            warn(
+                shared,
+                kind,
+                format!("these couldn't be read, so copies leave them out: {named}"),
+                None,
+            );
+        }
+        walked
+    }
+
+    /// Store a checkpoint, if anything changed since the last.
+    pub fn checkpoint(&mut self, shared: &Shared) {
+        let kind = SnapshotKind::Checkpoint;
+        let walked = self.walk(shared, kind);
+        let hash = manifest_hash(&walked.manifest);
+        if self.last.as_ref() == Some(&hash) {
+            return;
+        }
+        match self.api.send(kind, self.walker.root(), &walked.manifest) {
+            Ok(info) => {
+                self.last = Some(hash);
+                if let Ok(mut m) = shared.lock() {
+                    m.set_checkpoint(copy_of(&info));
+                }
+            }
+            Err(CopyError::Over(over)) => {
+                self.last = Some(hash);
+                let message = format!("no checkpoint saved: {}", over.error);
+                warn(shared, kind, message, Some(over));
+            }
+            Err(e) => warn(shared, kind, format!("no checkpoint saved: {e}"), None),
+        }
+    }
+
+    /// Store the ended attempt's final copy, once.
+    pub fn final_copy(&mut self, shared: &Shared) {
+        if self.final_done {
+            return;
+        }
+        let kind = SnapshotKind::Final;
+        let walked = self.walk(shared, kind);
+        match self.api.send(kind, self.walker.root(), &walked.manifest) {
+            Ok(info) => {
+                self.final_done = true;
+                if let Ok(mut m) = shared.lock() {
+                    m.set_final(copy_of(&info));
+                }
+            }
+            // Taken already, or refused: trying again won't change it.
+            Err(e @ (CopyError::Refused(..) | CopyError::Over(_))) => {
+                self.final_done = true;
+                warn(shared, kind, format!("the final copy: {e}"), None);
+            }
+            Err(e) => warn(shared, kind, format!("the final copy: {e}"), None),
+        }
+    }
+
+    /// Put the student's copies at this assignment not yet in `~/history`
+    /// there; the copies, all of them.
+    pub fn fill_history(&mut self) -> Result<Vec<SnapshotInfo>, Failed> {
+        let listed = self.api.list()?;
+        let Files { api, history, .. } = self;
+        for info in &listed {
+            if history::folder(info).is_none() || history.of(info.id).is_some() {
+                continue;
+            }
+            let m = api.manifest(info.id)?;
+            let mut fetch =
+                |f: &FileEntry, to: &Path| api.fetch(info.id, &f.sha256, to).map_err(|e| e.why);
+            if let Err(why) = history.copy(info, &m.files, &mut fetch) {
+                tracing::warn!(snapshot = info.id, "keeping a copy in ~/history: {why}");
+            }
+        }
+        Ok(listed)
+    }
+
+    /// `GET /v1/restore`.
+    pub fn restorable(&mut self) -> Result<LocalRestorable, Refusal> {
+        let listed = self.fill_history().map_err(api_refusal)?;
+        let snapshots = listed
+            .into_iter()
+            .filter(|i| history::folder(i).is_some())
+            .map(|info| LocalSnapshot {
+                path: self.history.of(info.id).map(|p| p.display().to_string()),
+                info,
+            })
+            .collect();
+        Ok(LocalRestorable {
+            snapshots,
+            undo: self
+                .undo
+                .as_ref()
+                .map(|_| self.undo_dir().display().to_string()),
+        })
+    }
+
+    fn undo_dir(&self) -> PathBuf {
+        self.history.dir().join("undo")
+    }
+
+    /// `POST /v1/restore`: keep the workspace as it is in `~/history/undo`,
+    /// then say what restoring takes.
+    pub fn restore(&mut self, req: &RestoreRequest) -> Result<RestorePlan, Refusal> {
+        let now = self.walker.walk().manifest.files;
+        if req.undo {
+            let files = self
+                .undo
+                .as_ref()
+                .ok_or((404, "there's no restore to undo".to_owned()))?;
+            return Ok(history::plan(&self.undo_dir(), files, &now, None));
+        }
+        let chosen = [
+            req.snapshot.is_some(),
+            req.attempt.is_some(),
+            req.submission.is_some(),
+        ];
+        if chosen.iter().filter(|c| **c).count() != 1 {
+            return Err((
+                400,
+                "say one of snapshot, attempt, submission or undo".into(),
+            ));
+        }
+        let listed = self.fill_history().map_err(api_refusal)?;
+        let info = listed
+            .iter()
+            .filter(|i| history::folder(i).is_some())
+            .find(|i| {
+                req.snapshot == Some(i.id)
+                    || (req.attempt == Some(i.attempt) && i.kind == SnapshotKind::Final)
+                    || (req.submission.is_some() && req.submission == i.submission)
+            })
+            .ok_or((404, "there's no such copy to restore".to_owned()))?;
+        let (from, want) = self
+            .history
+            .of(info.id)
+            .zip(self.history.files_of(info.id))
+            .map(|(p, f)| (p.to_owned(), f.to_vec()))
+            .ok_or((
+                507,
+                "that copy doesn't fit in ~/history; ask your instructor".to_owned(),
+            ))?;
+        let undo = self
+            .history
+            .fill(
+                "undo",
+                &now,
+                &mut history::from_workspace(self.walker.root()),
+            )
+            .map_err(|why| (409, why))?;
+        self.undo = Some(now.clone());
+        Ok(history::plan(&from, &want, &now, Some(&undo)))
+    }
+}
+
+fn api_refusal(f: Failed) -> Refusal {
+    (502, format!("the api: {}", f.why))
+}
+
+/// Keep the session's copies until the process ends.
+pub fn keep(files: SharedFiles, shared: Shared, every: Duration) {
+    let tick = Duration::from_secs(5).min(every);
+    let mut next = Instant::now() + every;
+    let mut filled = false;
+    loop {
+        std::thread::sleep(tick);
+        let Some(view) = shared.lock().ok().and_then(|m| m.session().cloned()) else {
+            continue;
+        };
+        let Ok(mut f) = files.lock() else {
+            return;
+        };
+        if view.state == "ended" {
+            f.final_copy(&shared);
+            continue;
+        }
+        if view.session != "ready" {
+            continue;
+        }
+        if !filled {
+            filled = f.fill_history().is_ok();
+        }
+        if Instant::now() >= next {
+            next = Instant::now() + every;
+            f.checkpoint(&shared);
+            if let Err(e) = f.fill_history() {
+                tracing::warn!("filling ~/history: {}", e.why);
+            }
+        }
+    }
+}
+
+/// The api's settings, as the pod's other steps have them.
+fn api_from_env() -> Result<Api, String> {
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+    let base = var("PEDAGOG_API").ok_or("PEDAGOG_API must be the api's address")?;
+    let token = var("PEDAGOG_TOKEN_FILE").unwrap_or_else(|| "/var/run/pedagog/token".into());
+    Api::new(&base, Path::new(&token))
+}
+
+/// What a step that fills `root` ignores there.
+fn ignored(name: &str) -> bool {
+    matches!(name, "lost+found" | FILLING | FILLED)
+}
+
+const FILLING: &str = ".pedagog-refill";
+const FILLED: &str = ".pedagog-refilled";
+
+fn io(what: &Path) -> impl Fn(std::io::Error) -> String + '_ {
+    move |e| format!("{}: {e}", what.display())
+}
+
+fn has_files(root: &Path) -> Result<bool, String> {
+    for entry in std::fs::read_dir(root).map_err(io(root))? {
+        let entry = entry.map_err(io(root))?;
+        if !entry.file_name().to_str().is_some_and(ignored) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `pedagog-daemon refill DIR`: an empty workspace (its volume was lost)
+/// gets the attempt's latest checkpoint back; with none, the starter files
+/// fill it next. The files are fetched beside it and moved in only once all
+/// are there, so an interrupted refill starts over.
+pub fn refill(dir: &str) -> Result<(), String> {
+    refill_from(&api_from_env()?, Path::new(dir), Duration::from_secs(120))
+}
+
+fn refill_from(api: &Api, root: &Path, patience: Duration) -> Result<(), String> {
+    let filled = root.join(FILLED);
+    if filled.exists() {
+        return move_in(&filled, root);
+    }
+    if has_files(root)? {
+        tracing::info!("the workspace has its files");
+        return Ok(());
+    }
+    let since = Instant::now();
+    let checkpoint = loop {
+        match api.checkpoint() {
+            Ok(c) => break c,
+            // The token isn't recorded yet, or the api isn't reachable yet.
+            Err(Failed {
+                status: None | Some(401 | 502 | 503),
+                why,
+            }) if since.elapsed() < patience => {
+                tracing::info!("waiting for the api: {why}");
+                std::thread::sleep(Duration::from_secs(2).min(patience / 20));
+            }
+            Err(e) => return Err(format!("reading the checkpoint: {}", e.why)),
+        }
+    };
+    let Some(checkpoint) = checkpoint else {
+        tracing::info!("no checkpoint: the starter files fill the workspace");
+        return Ok(());
+    };
+    let filling = root.join(FILLING);
+    let _ = std::fs::remove_dir_all(&filling);
+    let mut fetched: HashMap<&str, PathBuf> = HashMap::new();
+    for f in &checkpoint.files {
+        let to = filling.join(&f.path);
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).map_err(io(parent))?;
+        }
+        match fetched.get(f.sha256.as_str()) {
+            Some(already) => drop(std::fs::copy(already, &to).map_err(io(&to))?),
+            None => {
+                api.fetch(checkpoint.snapshot.id, &f.sha256, &to)
+                    .map_err(|e| e.why)?;
+                fetched.insert(&f.sha256, to.clone());
+            }
+        }
+        let mode = if f.executable { 0o755 } else { 0o644 };
+        std::fs::set_permissions(&to, std::fs::Permissions::from_mode(mode)).map_err(io(&to))?;
+    }
+    std::fs::create_dir_all(&filling).map_err(io(&filling))?;
+    std::fs::rename(&filling, &filled).map_err(io(&filled))?;
+    move_in(&filled, root)?;
+    tracing::info!(
+        files = checkpoint.files.len(),
+        at = %checkpoint.snapshot.created_at,
+        "refilled the workspace from its checkpoint"
+    );
+    Ok(())
+}
+
+/// Move what's in `filled` into `root`, then remove it.
+fn move_in(filled: &Path, root: &Path) -> Result<(), String> {
+    for entry in std::fs::read_dir(filled).map_err(io(filled))? {
+        let entry = entry.map_err(io(filled))?;
+        let to = root.join(entry.file_name());
+        std::fs::rename(entry.path(), &to).map_err(io(&to))?;
+    }
+    std::fs::remove_dir(filled).map_err(io(filled))
+}
+
+/// `pedagog-daemon final DIR`: the ended attempt's final copy of the
+/// workspace at `DIR`, when its daemon couldn't take it.
+pub fn final_copy(dir: &str) -> Result<(), String> {
+    let rules = Rules::from_json(std::env::var("PEDAGOG_SNAPSHOT_EXCLUDE").ok().as_deref())?;
+    let mut walker = Walker::new(dir, rules);
+    let walked = walker.walk();
+    if !walked.unreadable.is_empty() {
+        tracing::warn!(files = ?walked.unreadable, "left out: they couldn't be read");
+    }
+    send_final(&api_from_env()?, Path::new(dir), &walked.manifest)
+}
+
+fn send_final(api: &Api, root: &Path, manifest: &Manifest) -> Result<(), String> {
+    match api.send(SnapshotKind::Final, root, manifest) {
+        Ok(info) => {
+            tracing::info!(
+                snapshot = info.id,
+                files = info.files,
+                "took the final copy"
+            );
+            Ok(())
+        }
+        Err(CopyError::Refused(409, said)) => {
+            tracing::info!("{said}");
+            Ok(())
+        }
+        Err(e) => Err(format!("the final copy: {e}")),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    use axum::Json;
+    use axum::body::Bytes;
+    use axum::extract::{Path as UrlPath, State};
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::{get, post, put};
+    use pedagog_core::api::{RestoreManifest, SnapshotReply, SnapshotUpload};
+
+    use crate::walk::sha256_of;
+    use crate::walk::tests::Temp;
+
+    /// A stand-in for the api's copies: contents by hash, copies by id.
+    #[derive(Default)]
+    pub(crate) struct Store {
+        pub blobs: HashMap<String, Vec<u8>>,
+        pub copies: Vec<RestoreManifest>,
+        pub puts: Vec<String>,
+        /// Refuse this many requests (401) first, as before the token's
+        /// recorded.
+        pub refuse: usize,
+        /// Copies over this many bytes are refused (413).
+        pub limit: Option<u64>,
+    }
+
+    pub(crate) type Fake = Arc<Mutex<Store>>;
+
+    /// Whether to refuse this request, as before the token's recorded.
+    fn refuse(store: &Fake, headers: &HeaderMap) -> bool {
+        assert_eq!(headers["authorization"], "Bearer s3cret");
+        let mut s = store.lock().unwrap();
+        if s.refuse > 0 {
+            s.refuse -= 1;
+            return true;
+        }
+        false
+    }
+
+    async fn upload(
+        State(store): State<Fake>,
+        headers: HeaderMap,
+        Json(body): Json<SnapshotUpload>,
+    ) -> Response {
+        if refuse(&store, &headers) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        let mut s = store.lock().unwrap();
+        let bytes = body.manifest.bytes();
+        if let Some(limit) = s.limit.filter(|l| bytes > *l) {
+            let over = OverLimit {
+                error: format!("{bytes} is over {limit}"),
+                bytes,
+                limit,
+                biggest: Vec::new(),
+            };
+            return (StatusCode::PAYLOAD_TOO_LARGE, Json(over)).into_response();
+        }
+        let mut missing: Vec<String> = body
+            .manifest
+            .files
+            .iter()
+            .filter(|f| !s.blobs.contains_key(&f.sha256))
+            .map(|f| f.sha256.clone())
+            .collect();
+        missing.dedup();
+        if !missing.is_empty() {
+            let reply = SnapshotReply {
+                missing,
+                snapshot: None,
+            };
+            return Json(reply).into_response();
+        }
+        let info = SnapshotInfo {
+            id: s.copies.len() as i64 + 1,
+            kind: body.kind,
+            attempt: 1,
+            current: true,
+            submission: None,
+            created_at: format!("2026-12-21T10:00:0{}Z", s.copies.len()),
+            files: body.manifest.files.len() as u32,
+            bytes,
+        };
+        if body.kind == SnapshotKind::Checkpoint {
+            s.copies
+                .retain(|c| c.snapshot.kind != SnapshotKind::Checkpoint);
+        }
+        s.copies.push(RestoreManifest {
+            snapshot: info.clone(),
+            files: body.manifest.files,
+        });
+        let reply = SnapshotReply {
+            missing: Vec::new(),
+            snapshot: Some(info),
+        };
+        (StatusCode::CREATED, Json(reply)).into_response()
+    }
+
+    async fn put_blob(
+        State(store): State<Fake>,
+        headers: HeaderMap,
+        UrlPath(sha): UrlPath<String>,
+        body: Bytes,
+    ) -> Response {
+        if refuse(&store, &headers) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        if sha256_of(&body[..]).unwrap() != sha {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        let mut s = store.lock().unwrap();
+        s.puts.push(sha.clone());
+        s.blobs.insert(sha, body.to_vec());
+        StatusCode::NO_CONTENT.into_response()
+    }
+
+    async fn list(State(store): State<Fake>, headers: HeaderMap) -> Response {
+        if refuse(&store, &headers) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        let s = store.lock().unwrap();
+        let infos: Vec<SnapshotInfo> = s.copies.iter().map(|c| c.snapshot.clone()).collect();
+        Json(infos).into_response()
+    }
+
+    async fn show(State(store): State<Fake>, UrlPath(id): UrlPath<i64>) -> Response {
+        let s = store.lock().unwrap();
+        match s.copies.iter().find(|c| c.snapshot.id == id) {
+            Some(c) => Json(c.clone()).into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+
+    async fn checkpoint(State(store): State<Fake>, headers: HeaderMap) -> Response {
+        if refuse(&store, &headers) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        let s = store.lock().unwrap();
+        let kind = SnapshotKind::Checkpoint;
+        match s.copies.iter().find(|c| c.snapshot.kind == kind) {
+            Some(c) => Json(c.clone()).into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+
+    async fn blob(
+        State(store): State<Fake>,
+        UrlPath((_, sha)): UrlPath<(i64, String)>,
+    ) -> Response {
+        match store.lock().unwrap().blobs.get(&sha) {
+            Some(b) => b.clone().into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+
+    /// Serve the stand-in api on its own thread; its address.
+    pub(crate) fn fake_api(store: Fake) -> String {
+        let app = axum::Router::new()
+            .route("/api/session/snapshots", post(upload).get(list))
+            .route("/api/session/snapshots/{id}", get(show))
+            .route("/api/session/snapshots/{id}/blobs/{sha}", get(blob))
+            .route("/api/session/checkpoint", get(checkpoint))
+            .route("/api/session/blobs/{sha}", put(put_blob))
+            .with_state(store);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                    axum::serve(listener, app).await.unwrap();
+                });
+        });
+        url
+    }
+
+    /// Files for a workspace under `t`, with the api at `url`.
+    pub(crate) fn files(t: &Temp, url: &str, rules: Rules) -> Files {
+        std::fs::write(t.0.join("token"), "s3cret\n").unwrap();
+        std::fs::create_dir_all(t.0.join("ws")).unwrap();
+        Files::new(
+            Api::new(url, &t.0.join("token")).unwrap(),
+            Walker::new(t.0.join("ws"), rules),
+            History::new(t.0.join("history"), history::BUDGET),
+        )
+    }
+
+    fn running() -> Shared {
+        let shared = Shared::default();
+        shared
+            .lock()
+            .unwrap()
+            .apply(
+                pedagog_core::api::stream::STATE,
+                r#"{"now": "2026-12-21T10:00:00Z", "session": {"id": 7, "attempt": 1,
+                    "state": "running", "session": "ready", "queue_position": null,
+                    "ends_at": null, "host": "h", "stop_reason": null, "ended_how": null,
+                    "message": null}}"#,
+                now_ms(),
+            )
+            .unwrap();
+        shared
+    }
+
+    #[test]
+    fn a_checkpoint_sends_only_what_changed_and_the_api_lacks() {
+        let t = Temp::new("keeper-dedupe");
+        let store = Fake::default();
+        let mut f = files(&t, &fake_api(store.clone()), Rules::default());
+        let shared = running();
+        t.write("ws/a.py", b"same");
+        t.write("ws/b.py", b"same");
+        t.write("ws/target/debug/big", b"rebuildable");
+        f.checkpoint(&shared);
+        assert_eq!(
+            store.lock().unwrap().puts.len(),
+            1,
+            "the same contents once, not target/"
+        );
+        f.checkpoint(&shared);
+        assert_eq!(
+            store.lock().unwrap().copies.len(),
+            1,
+            "nothing changed: no copy"
+        );
+        t.write("ws/c.py", b"new");
+        f.checkpoint(&shared);
+        let s = store.lock().unwrap();
+        assert_eq!(s.puts.len(), 2, "only the new contents");
+        assert_eq!(s.copies.len(), 1, "the latest checkpoint only");
+        assert_eq!(s.copies[0].files.len(), 3);
+        let state = shared.lock().unwrap().state(0);
+        assert_eq!(state.files.checkpoint.unwrap().files, 3);
+        assert!(state.files.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_checkpoint_over_the_limit_warns_the_student_once() {
+        let t = Temp::new("keeper-over");
+        let store = Fake::default();
+        store.lock().unwrap().limit = Some(10);
+        let mut f = files(
+            &t,
+            &fake_api(store.clone()),
+            Rules::new(vec!["*.csv".into()]).unwrap(),
+        );
+        let shared = running();
+        t.write("ws/data.bin", b"more than ten bytes");
+        t.write("ws/data.csv", b"excluded, so not counted");
+        f.checkpoint(&shared);
+        f.checkpoint(&shared);
+        let warnings = shared.lock().unwrap().state(0).files.warnings;
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(
+            warnings[0].over.as_ref().unwrap().bytes,
+            19,
+            "after excludes"
+        );
+        assert!(store.lock().unwrap().copies.is_empty());
+        std::fs::remove_file(t.0.join("ws/data.bin")).unwrap();
+        f.checkpoint(&shared);
+        assert_eq!(
+            store.lock().unwrap().copies.len(),
+            1,
+            "under the limit again"
+        );
+    }
+
+    #[test]
+    fn history_holds_the_copies_and_a_restore_keeps_an_undo() {
+        let t = Temp::new("keeper-restore");
+        let store = Fake::default();
+        let mut f = files(&t, &fake_api(store.clone()), Rules::default());
+        let shared = running();
+        t.write("ws/main.py", b"v1");
+        t.write("ws/old.py", b"old");
+        f.final_copy(&shared);
+        assert!(shared.lock().unwrap().state(0).files.final_copy.is_some());
+        f.final_copy(&shared);
+        assert_eq!(store.lock().unwrap().copies.len(), 1, "once");
+        t.write("ws/main.py", b"v2");
+        std::fs::remove_file(t.0.join("ws/old.py")).unwrap();
+        t.write("ws/new.py", b"new");
+
+        let restorable = f.restorable().unwrap();
+        let path = restorable.snapshots[0].path.clone().unwrap();
+        assert!(path.ends_with("attempt-1/final"), "{path}");
+        assert_eq!(
+            std::fs::read(Path::new(&path).join("old.py")).unwrap(),
+            b"old"
+        );
+        assert_eq!(restorable.undo, None);
+
+        let req = RestoreRequest {
+            attempt: Some(1),
+            ..Default::default()
+        };
+        let plan = f.restore(&req).unwrap();
+        assert_eq!(
+            (plan.from.as_str(), plan.write.clone()),
+            (
+                path.as_str(),
+                vec!["main.py".to_owned(), "old.py".to_owned()]
+            )
+        );
+        assert_eq!(plan.remove, ["new.py"]);
+        let undo = PathBuf::from(plan.undo.unwrap());
+        assert_eq!(std::fs::read(undo.join("main.py")).unwrap(), b"v2");
+        assert_eq!(std::fs::read(undo.join("new.py")).unwrap(), b"new");
+        let back = f
+            .restore(&RestoreRequest {
+                undo: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            back.write.is_empty() && back.remove.is_empty(),
+            "nothing's applied yet"
+        );
+        let none = RestoreRequest {
+            attempt: Some(2),
+            ..Default::default()
+        };
+        assert_eq!(f.restore(&none).unwrap_err().0, 404);
+        assert_eq!(f.restore(&RestoreRequest::default()).unwrap_err().0, 400);
+    }
+
+    #[test]
+    fn a_lost_volume_refills_from_the_checkpoint() {
+        let t = Temp::new("keeper-refill");
+        let store = Fake::default();
+        let url = fake_api(store.clone());
+        let mut f = files(&t, &url, Rules::default());
+        let shared = running();
+        t.write("ws/main.py", b"print(1)");
+        t.write("ws/bin/run", b"#!/bin/sh");
+        t.write("ws/copy.py", b"print(1)");
+        std::fs::set_permissions(
+            t.0.join("ws/bin/run"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        f.checkpoint(&shared);
+
+        let api = Api::new(&url, &t.0.join("token")).unwrap();
+        let fresh = t.0.join("fresh");
+        std::fs::create_dir_all(fresh.join("lost+found")).unwrap();
+        // A refill cut short leaves its part-filled folder behind.
+        std::fs::create_dir_all(fresh.join(FILLING).join("partial")).unwrap();
+        store.lock().unwrap().refuse = 2;
+        refill_from(&api, &fresh, Duration::from_secs(10)).unwrap();
+        assert_eq!(std::fs::read(fresh.join("main.py")).unwrap(), b"print(1)");
+        assert_eq!(std::fs::read(fresh.join("copy.py")).unwrap(), b"print(1)");
+        let mode = std::fs::metadata(fresh.join("bin/run"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o755);
+        assert!(!fresh.join(FILLING).exists() && !fresh.join(FILLED).exists());
+        assert!(!fresh.join("partial").exists());
+
+        std::fs::write(fresh.join("main.py"), "mine").unwrap();
+        refill_from(&api, &fresh, Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            std::fs::read(fresh.join("main.py")).unwrap(),
+            b"mine",
+            "files there stay"
+        );
+
+        let empty = t.0.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        store.lock().unwrap().copies.clear();
+        refill_from(&api, &empty, Duration::from_secs(10)).unwrap();
+        assert!(
+            !has_files(&empty).unwrap(),
+            "no checkpoint: left for the starter files"
+        );
+    }
+
+    #[test]
+    fn the_final_step_sends_the_volume_once() {
+        let t = Temp::new("keeper-final");
+        let store = Fake::default();
+        let url = fake_api(store.clone());
+        let f = files(&t, &url, Rules::default());
+        drop(f);
+        t.write("ws/main.py", b"done");
+        let api = Api::new(&url, &t.0.join("token")).unwrap();
+        let walked = Walker::new(t.0.join("ws"), Rules::default()).walk();
+        send_final(&api, &t.0.join("ws"), &walked.manifest).unwrap();
+        let s = store.lock().unwrap();
+        assert_eq!(s.copies[0].snapshot.kind, SnapshotKind::Final);
+        assert_eq!(s.blobs.values().next().unwrap(), b"done");
+    }
+}

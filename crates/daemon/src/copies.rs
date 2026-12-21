@@ -1,0 +1,218 @@
+//! The api's side of workspace copies, with the session's token: a copy is
+//! its manifest, then only the contents the api lacks, then the manifest
+//! again; restores read manifests and contents back. Blocking: the copies'
+//! work runs on its own thread, and files stream from and to disk.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use pedagog_core::api::{
+    FileEntry, Manifest, OverLimit, RestoreManifest, SnapshotInfo, SnapshotKind, SnapshotReply,
+    SnapshotUpload,
+};
+
+/// Rounds of manifest, contents, manifest before a copy gives up (a file
+/// changing as it's sent costs one).
+const ROUNDS: usize = 3;
+
+/// Why a copy wasn't stored.
+#[derive(Debug)]
+pub enum CopyError {
+    /// Over the student's size limit.
+    Over(OverLimit),
+    /// The api refused it (status, what it said).
+    Refused(u16, String),
+    /// It couldn't be sent.
+    Failed(String),
+}
+
+impl std::fmt::Display for CopyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CopyError::Over(o) => f.write_str(&o.error),
+            CopyError::Refused(status, said) => write!(f, "{status}: {said}"),
+            CopyError::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+/// A request that didn't work: its status, if the api answered.
+#[derive(Debug)]
+pub struct Failed {
+    pub status: Option<u16>,
+    pub why: String,
+}
+
+impl From<reqwest::Error> for Failed {
+    fn from(e: reqwest::Error) -> Self {
+        Failed {
+            status: None,
+            why: e.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Api {
+    base: String,
+    token_file: PathBuf,
+    http: reqwest::blocking::Client,
+}
+
+fn refused(response: reqwest::blocking::Response) -> Failed {
+    let status = response.status().as_u16();
+    let said = response.text().unwrap_or_default();
+    Failed {
+        status: Some(status),
+        why: format!("{status}: {}", said.trim()),
+    }
+}
+
+/// The JSON a response holds (reqwest's `json` feature isn't on).
+fn read<T: serde::de::DeserializeOwned>(r: reqwest::blocking::Response) -> Result<T, Failed> {
+    let bytes = r.bytes()?;
+    serde_json::from_slice(&bytes).map_err(|e| Failed {
+        status: None,
+        why: format!("reading the api's answer: {e}"),
+    })
+}
+
+impl Api {
+    /// Make it off any async runtime's threads (a blocking client runs one
+    /// of its own).
+    pub fn new(base: &str, token_file: &Path) -> Result<Self, String> {
+        let http = reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(600))
+            .build()
+            .map_err(|e| format!("an HTTP client: {e}"))?;
+        Ok(Api {
+            base: base.trim_end_matches('/').to_owned(),
+            token_file: token_file.to_owned(),
+            http,
+        })
+    }
+
+    fn token(&self) -> Result<String, Failed> {
+        std::fs::read_to_string(&self.token_file)
+            .map(|t| t.trim().to_owned())
+            .map_err(|e| Failed {
+                status: None,
+                why: format!("reading {}: {e}", self.token_file.display()),
+            })
+    }
+
+    fn get(&self, path: &str) -> Result<reqwest::blocking::Response, Failed> {
+        let response = self
+            .http
+            .get(format!("{}/api/session{path}", self.base))
+            .bearer_auth(self.token()?)
+            .send()?;
+        if response.status().is_success() {
+            Ok(response)
+        } else {
+            Err(refused(response))
+        }
+    }
+
+    /// Store a copy of the files under `root` that `manifest` lists.
+    pub fn send(
+        &self,
+        kind: SnapshotKind,
+        root: &Path,
+        manifest: &Manifest,
+    ) -> Result<SnapshotInfo, CopyError> {
+        let failed = |f: Failed| CopyError::Failed(f.why);
+        let body = SnapshotUpload {
+            kind,
+            manifest: manifest.clone(),
+        };
+        for _ in 0..ROUNDS {
+            let response = self
+                .http
+                .post(format!("{}/api/session/snapshots", self.base))
+                .bearer_auth(self.token().map_err(failed)?)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(serde_json::to_vec(&body).map_err(|e| CopyError::Failed(e.to_string()))?)
+                .send()
+                .map_err(|e| CopyError::Failed(e.to_string()))?;
+            let status = response.status().as_u16();
+            if status == 413 {
+                let over: OverLimit = read(response).map_err(failed)?;
+                return Err(CopyError::Over(over));
+            }
+            if !response.status().is_success() {
+                return Err(CopyError::Refused(
+                    status,
+                    response.text().unwrap_or_default().trim().to_owned(),
+                ));
+            }
+            let reply: SnapshotReply = read(response).map_err(failed)?;
+            if let Some(info) = reply.snapshot {
+                return Ok(info);
+            }
+            for sha in &reply.missing {
+                let Some(file) = manifest.files.iter().find(|f| &f.sha256 == sha) else {
+                    continue;
+                };
+                self.put(root, file).map_err(failed)?;
+            }
+        }
+        Err(CopyError::Failed(
+            "files kept changing as they were sent".into(),
+        ))
+    }
+
+    /// Send one file's contents. One that changed since it was hashed is
+    /// refused (400): the next round sends it again, or the next copy.
+    fn put(&self, root: &Path, file: &FileEntry) -> Result<(), Failed> {
+        let opened = std::fs::File::open(root.join(&file.path)).map_err(|e| Failed {
+            status: None,
+            why: format!("reading {}: {e}", file.path),
+        })?;
+        let response = self
+            .http
+            .put(format!("{}/api/session/blobs/{}", self.base, file.sha256))
+            .bearer_auth(self.token()?)
+            .body(opened)
+            .send()?;
+        match response.status().as_u16() {
+            s if (200..300).contains(&s) => Ok(()),
+            400 => Ok(()),
+            _ => Err(refused(response)),
+        }
+    }
+
+    /// The student's copies at this assignment.
+    pub fn list(&self) -> Result<Vec<SnapshotInfo>, Failed> {
+        read(self.get("/snapshots")?)
+    }
+
+    pub fn manifest(&self, id: i64) -> Result<RestoreManifest, Failed> {
+        read(self.get(&format!("/snapshots/{id}"))?)
+    }
+
+    /// The attempt's latest checkpoint, if it has one.
+    pub fn checkpoint(&self) -> Result<Option<RestoreManifest>, Failed> {
+        match self.get("/checkpoint") {
+            Ok(r) => read(r).map(Some),
+            Err(Failed {
+                status: Some(404), ..
+            }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Copy `id`'s file with this hash into `to`.
+    pub fn fetch(&self, id: i64, sha256: &str, to: &Path) -> Result<(), Failed> {
+        let mut response = self.get(&format!("/snapshots/{id}/blobs/{sha256}"))?;
+        let io = |e: std::io::Error| Failed {
+            status: None,
+            why: format!("writing {}: {e}", to.display()),
+        };
+        let mut file = std::fs::File::create(to).map_err(io)?;
+        response.copy_to(&mut file)?;
+        file.flush().map_err(io)
+    }
+}
