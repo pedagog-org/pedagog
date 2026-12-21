@@ -743,7 +743,7 @@ warning "packages aren't installed yet: <names>" (`hammer plan` shows it too).
 
 ### Workspace Sessions (current)
 
-Behind `PEDAGOG_SESSIONS` (off by default; on in the kind overlay). What's built so far ([plan](plans/2026-12-15-workspace-sessions.md), step 7); the daemon, the `pedagog` command and the pages come later.
+Behind `PEDAGOG_SESSIONS` (off by default; on in the kind overlay). What's built so far ([plan](plans/2026-12-15-workspace-sessions.md), steps 7 and 8a); the daemon's files (checkpoints, snapshots, restore, `~/history`), the `pedagog` command, the extension and the pages come later.
 
 - **Store** (migrations 0028–0030):
   - an **attempt** (`attempts`) is one fresh try: its state (`starting`, `running`, `stopped`, `paused` for staff's Stop for later, `resumable` once they continue it, `ended`), its clock (`ready_at`, the first time its workspace was ready; time added; an end staff set; a Continue's time, given at the next ready) and how it ended;
@@ -757,17 +757,28 @@ Behind `PEDAGOG_SESSIONS` (off by default; on in the kind overlay). What's built
   - stops sessions with no tab for 10 minutes (the daemon's heartbeat; a session that never had one isn't stopped as idle) and those whose pod went away or wasn't ready within 10 minutes; the attempt can be started again;
   - marks a session ready when its pod is, which starts the attempt's clock on its first;
   - deletes every session pod that isn't its live session's (its Service and IngressRoute are owned by the pod and go with it; the attempt's volume stays);
-  - admits queued starts while `session-quota` has room (and waits when the API says the quota is exceeded).
+  - admits queued starts while `session-quota` has room, counting each session's daemon (and waits when the API says the quota is exceeded); each admitted session gets a fresh token (32 random bytes), whose blake3 hash the store keeps, set in the transaction that admits it.
 - **A session's objects** (`k8s::sessions`), in `pedagog-sessions`:
   - the attempt's volume (`ws-attempt-<id>`, 1 GiB by default), mounted at `/home/student/workspace`; a fresh one gets the starter files from an init container;
-  - the pod `ws-<session>`: the build's session image, run as `student` (uid 1000), no privilege escalation, no capabilities, no service account token or service links; the policy's `workspace.resources` (else the namespace's defaults); the runtime params (`PEDAGOG_PARAM_*`), and the api's address (`PEDAGOG_API`, resolved by jobs, since session pods have no DNS) and the session's id;
+  - the pod `ws-<session>`, with no service account token or service links, and every container without privilege escalation or capabilities:
+    - `workspace`: the build's session image (code-server), run as `student` (uid 1000), with the policy's `workspace.resources` (else the namespace's defaults) and the runtime params (`PEDAGOG_PARAM_*`), nothing else; `/opt/pedagog` is mounted read-only;
+    - `daemon`: `pedagog/daemon`, as its own user (65532; the pod's `fsGroup`, the student's group, lets it read the token), with 10m CPU and 32 MiB requested (100m and 64 MiB limit); only it is told the api's address (`PEDAGOG_API`, resolved by jobs, since session pods have no DNS) and mounts the token (`/var/run/pedagog/token`);
+    - init containers: one fills a fresh volume with the starter files; `tools` (`pedagog-daemon install /opt/pedagog`) copies the `pedagog` command into an emptyDir at `/opt/pedagog/bin` (later the extension too);
+  - the token Secret `ws-<session>-token` (immutable), owned by the pod;
   - a Service, and an IngressRoute for `<assignment>-<code>.<domain>` through the `session-auth` ForwardAuth Middleware, with the `ws-tls` certificate.
 - **The api** (`sessions.rs`; every endpoint 404s while sessions are off):
   - students: `POST /api/courses/{c}/assignments/{a}/sessions` starts a fresh attempt's workspace or continues the open one's (the current build needs a session image; the dates must accept it; a start the close would cut short needs `confirm_short`); `GET …/sessions/mine` is their latest attempt (its queue position, end and host) or what a fresh one would give them; `POST /api/courses/{c}/sessions/{id}/open` is a one-time link (60 s) to their ready workspace; `…/end` ends their attempt;
   - staff (graders and instructors alike), each in the student's History: `…/time` adds time, takes it away or sets the end (an earlier end at least 2 minutes from now), saying when the new end passes the close; `…/stop` (stop for later, keeping what's left), `…/continue` (what was left, `minutes` or `until`), `…/end` (with a message) and `…/restart` (a new pod on the same volume and host);
-  - the daemon: `POST /api/session/heartbeat {last_tab}` with its session's token (`Authorization: Bearer`; not a sign-in token);
+  - the daemon, with its session's token (`Authorization: Bearer`; not a sign-in token) and its student's permissions (a wrong token or a stopped session's is a 401; once the student has left the course, a 403):
+    - `GET /api/session/stream`, server-sent events (types in `core::api`): `state` (the session, as its student sees it, and the server's time) first and on every change, `clock` (the server's time) every 10 s, and `notice` when staff (or the clock) change the attempt (its History kind, with staff's message for a stop or an end; their notes stay in History). It follows the live-update channel (the student's changes and the assignment's), re-reading the session on each and every 10 s, and ends after the state that says the session has stopped;
+    - `POST /api/session/heartbeat {last_tab}`: when code-server last had a tab, which the idle stop reads;
   - **ForwardAuth**, `GET /internal/forward-auth`, for Traefik, served only on the api's internal port (`PEDAGOG_INTERNAL_LISTEN_ADDR`, 8081, the Service's `internal` port). The public Ingress routes to 8080, where `/internal` doesn't exist (404): a request carrying the one-time link (`?pedagog_link=`) is redeemed for the host's own cookie (`pedagog_ws`, HttpOnly, Secure) and a redirect without the link; it makes its tab the newest, and older tabs' cookies are turned away. Otherwise the request needs the newest tab's cookie, a ready session and a running attempt before its end; anything else is a 401. The app's sign-in cookie never reaches a session host.
-- **Settings:** the api's `PEDAGOG_SESSIONS` and `PEDAGOG_SESSION_DOMAIN` (as jobs'); jobs' `PEDAGOG_SESSIONS`, `PEDAGOG_SESSION_DOMAIN` (e.g. `ws.localhost:18443`; required when on; the port is for links), `PEDAGOG_SESSION_NAMESPACE`, `PEDAGOG_SESSION_API` (the api's Service, `pedagog-api.pedagog-system.svc:8080`) and `PEDAGOG_SESSION_VOLUME`.
+- **The daemon** (`crates/daemon`, the `pedagog/daemon` image, built from jobs' Containerfile with `--target daemon`): Pedagog's own process in each session pod. It:
+  - keeps one stream to the api (`PEDAGOG_API`), reconnecting with backoff (1 s doubling to a minute, with jitter; a stream silent for 45 s is dropped), and mirrors the session, the server's clock (the difference from its own) and the notices;
+  - polls code-server's `/healthz` every 15 s and passes its `lastHeartbeat` (which moves while a tab is connected, not for `/healthz`) on as the heartbeat when it moves;
+  - serves the `pedagog` command and the extension on `127.0.0.1:7417` (`core::api::local`): `GET /health`, `GET /v1/state` (connected, the session, the clock, whether code-server answers, the notices) and `GET /v1/clock` (the server's time, the end, what's left). Submit and end (the command) and restore (snapshots) come under the same `/v1`.
+  - **Trust:** the daemon's localhost API has no gate of its own. Student code runs in the same pod and shares its network, so it can call the daemon exactly as the student could through the command; a gate would only keep out what the student is allowed anyway. So the daemon does only what the student could do themselves, through the api with the student's permissions, and never serves its token. What keeps the token from student code is the container boundary: only the daemon's container mounts the Secret, runs as another user, and has the api's address; the student's container has neither. The daemon never holds object storage (Garage) credentials: files go to the api.
+- **Settings:** the api's `PEDAGOG_SESSIONS` and `PEDAGOG_SESSION_DOMAIN` (as jobs'); jobs' `PEDAGOG_SESSIONS`, `PEDAGOG_SESSION_DOMAIN` (e.g. `ws.localhost:18443`; required when on; the port is for links), `PEDAGOG_SESSION_DAEMON_IMAGE` (the `pedagog/daemon` image; required when on; its tag follows jobs' in the prod overlay), `PEDAGOG_SESSION_NAMESPACE`, `PEDAGOG_SESSION_API` (the api's Service, `pedagog-api.pedagog-system.svc:8080`) and `PEDAGOG_SESSION_VOLUME`.
 
 ### Workspace Sessions (earlier design)
 
@@ -1041,11 +1052,11 @@ In place ahead of sessions themselves (`docs/plans/2026-12-15-workspace-sessions
   - CRDs (IngressRoute, Middleware; Traefik's own, from its release), watching only `pedagog-sessions` and refusing references to other namespaces. Each session's IngressRoute passes through the `session-auth` ForwardAuth Middleware, which asks the api (`/internal/forward-auth`, on its internal port 8081) about the host's cookie.
 - **TLS:** one wildcard certificate (`ws-tls`, cert-manager) in `pedagog-sessions`, which session IngressRoutes name. k3s gets it from Let's Encrypt over DNS-01; kind from a CA made in the cluster.
 - **The `pedagog-sessions` namespace:**
-  - a ResourceQuota (eight sessions at the defaults), which the sessions controller admits against;
+  - a ResourceQuota (eight sessions at the defaults, with their daemons), which the sessions controller admits against;
   - a LimitRange with the defaults (0.25 CPU and 512 MiB requested, 1 CPU and 1.5 GiB limit);
   - Pod Security `baseline` enforced, `restricted` warned;
   - NetworkPolicies: nothing in but Traefik, and nothing out but the api, where the daemon's endpoint lives (it's authenticated, unlike jobs' `/internal` routes). No DNS, since it would be a channel out of an exam: the agent gets the api's address in its environment. A session's own egress (`session.network`) gets its own policies when it arrives; allowed hosts need Cilium DNS name rules.
-- **RBAC:** `jobs` (the sessions controller) may manage pods, volumes, Services, IngressRoutes, Jobs and NetworkPolicies there, and read its quota; not Secrets.
+- **RBAC:** `jobs` (the sessions controller) may manage pods, volumes, Services, IngressRoutes, Jobs and NetworkPolicies there, and read its quota; it may create Secrets (each session's token) but never read them.
 - **Applying:** `cargo xtask kind-deploy` applies the CRDs (cert-manager's, Traefik's) and waits for cert-manager's webhook before the overlay, whose Certificates and Issuers need both.
 - **Tested** by the kind e2e's sessions lane: a pod behind an IngressRoute with ForwardAuth (a stand-in auth service for now) over TLS, and the namespace's isolation and RBAC.
 
@@ -1054,7 +1065,7 @@ In place ahead of sessions themselves (`docs/plans/2026-12-15-workspace-sessions
 | Name | Role |
 | --- | --- |
 | **Jobs** | Long-lived service: manages image builds and submission test runs; two internal loops (job loop + watchdog) |
-| **Daemon** | In-container process; handles heartbeat, submission trigger, time enforcement |
+| **Daemon** | Beside code-server in each session pod (its own container and user): holds the session's token, follows the session on the api, reports code-server's heartbeat, serves the `pedagog` command and the extension on localhost |
 
 ### Crate Structure
 
@@ -1064,7 +1075,7 @@ crates/
   store/    # build-state persistence (sqlx/Postgres) behind a feature-gated `db` module
   api/      # REST API server (axum)
   jobs/     # long-lived Jobs service (OS base builds; dispatch-and-return executor)
-  daemon/   # in-container daemon
+  daemon/   # the session daemon, beside code-server in each session pod
   hammer/   # thin CLI over core: `plan` (inspect) + `vend` (ingredients); build-time only
   web/      # Leptos frontend
   k8s/      # the only crate touching kube/k8s-openapi; `build` (Kaniko) + `run` (later)
