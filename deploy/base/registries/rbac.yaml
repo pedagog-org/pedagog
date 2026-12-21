@@ -1,6 +1,8 @@
 # jobs (in pedagog-builds) runs each enabled registry's interface: its
 # Deployment and Service (owned by the Deployment), and reads its pods for why
-# a rollout is stuck. Nothing else; interface pods get no service account token.
+# a rollout is stuck. It also applies the namespace's internet egress policy
+# (with PEDAGOG_BLOCKED_CIDRS). Nothing else; interface pods get no service
+# account token.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -16,6 +18,9 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["create", "get", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
