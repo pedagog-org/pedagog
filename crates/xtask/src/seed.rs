@@ -566,4 +566,200 @@ mod tests {
         assert!(!to.exists());
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// `git` in `dir`, isolated from the user's and the system's config.
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .envs(GIT_ENV)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    const GIT_ENV: [(&str, &str); 6] = [
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_AUTHOR_NAME", "t"),
+        ("GIT_AUTHOR_EMAIL", "t@example.com"),
+        ("GIT_COMMITTER_NAME", "t"),
+        ("GIT_COMMITTER_EMAIL", "t@example.com"),
+    ];
+
+    /// Run `scripts/worktree-hook <event>` with `json` on stdin: (succeeded,
+    /// stdout, stderr).
+    fn hook(event: &str, json: &str) -> (bool, String, String) {
+        let mut child = Command::new(pedagog_e2e::root().join("scripts/worktree-hook"))
+            .arg(event)
+            .envs(GIT_ENV)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), json.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    /// A clone whose origin's main moved on since (unfetched), with a local
+    /// commit on top of the old main: (clone, origin's new main).
+    fn repo(name: &str) -> (PathBuf, String) {
+        let dir = scratch(name).canonicalize().unwrap();
+        let work = dir.join("work");
+        fs::create_dir_all(&work).unwrap();
+        git(&work, &["init", "-q", "-b", "main"]);
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "a"]);
+        git(&dir, &["clone", "-q", "--bare", "work", "origin.git"]);
+        git(&dir, &["clone", "-q", "origin.git", "repo"]);
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "b"]);
+        git(&work, &["push", "-q", "../origin.git", "main"]);
+        let new_main = git(&work, &["rev-parse", "HEAD"]);
+        let repo = dir.join("repo");
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "local"]);
+        (repo, new_main)
+    }
+
+    fn input(event: &str, cwd: &Path, field: &str, value: &str) -> String {
+        format!(
+            r#"{{"session_id":"s","transcript_path":"/t.jsonl","cwd":"{}","hook_event_name":"{event}","{field}":"{value}"}}"#,
+            cwd.display()
+        )
+    }
+
+    fn seeder(repo: &Path, script: &str) {
+        let dir = repo.join("target/seed/target/debug");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("xtask"), script).unwrap();
+        let chmod = Command::new("chmod")
+            .arg("+x")
+            .arg(dir.join("xtask"))
+            .status();
+        assert!(chmod.unwrap().success());
+    }
+
+    #[test]
+    fn the_hook_creates_worktrees_as_claude_code_does_and_seeds_them() {
+        let (repo, new_main) = repo("hook-create");
+        // Records how it was called.
+        seeder(&repo, "#!/bin/sh\necho \"$@\" > \"$3/seeded\"\n");
+        let (created, stdout, stderr) = hook(
+            "create",
+            &input("WorktreeCreate", &repo, "name", "agent-a1"),
+        );
+        assert!(created, "{stderr}");
+        let dir = repo.join(".claude/worktrees/agent-a1");
+        assert_eq!(
+            stdout.lines().last(),
+            Some(dir.to_str().unwrap()),
+            "{stderr}"
+        );
+        assert_eq!(
+            stdout.lines().count(),
+            1,
+            "stdout is the path only: {stdout}"
+        );
+        assert_eq!(
+            git(&dir, &["symbolic-ref", "--short", "HEAD"]),
+            "worktree-agent-a1"
+        );
+        // From origin's main, fetched: not the local commit or the stale ref.
+        assert_eq!(git(&dir, &["rev-parse", "HEAD"]), new_main);
+        let base = git(&dir, &["rev-parse", "--path-format=absolute", "--git-dir"]);
+        assert_eq!(
+            fs::read_to_string(Path::new(&base).join("CLAUDE_BASE")).unwrap(),
+            new_main
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("seeded")).unwrap().trim(),
+            format!("seed-target --into {}", dir.display())
+        );
+        // From inside a worktree, worktrees still go to the main checkout.
+        let (created, stdout, _) =
+            hook("create", &input("WorktreeCreate", &dir, "name", "agent-a2"));
+        assert!(created);
+        assert_eq!(
+            stdout.trim(),
+            repo.join(".claude/worktrees/agent-a2").to_str().unwrap()
+        );
+        fs::remove_dir_all(repo.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn seeding_trouble_never_stops_a_worktree() {
+        let (repo, _) = repo("hook-no-seed");
+        let (created, stdout, stderr) = hook(
+            "create",
+            &input("WorktreeCreate", &repo, "name", "agent-b1"),
+        );
+        assert!(created, "{stderr}");
+        assert!(stdout.trim().ends_with("/.claude/worktrees/agent-b1"));
+        assert!(stderr.contains("no build seed yet"), "{stderr}");
+
+        seeder(&repo, "#!/bin/sh\necho broken >&1\nexit 3\n");
+        let (created, stdout, stderr) = hook(
+            "create",
+            &input("WorktreeCreate", &repo, "name", "agent-b2"),
+        );
+        assert!(created, "{stderr}");
+        // The seeder's stdout went to stderr.
+        assert!(
+            stdout.trim().ends_with("/.claude/worktrees/agent-b2"),
+            "{stdout}"
+        );
+        assert!(
+            stderr.contains("broken") && stderr.contains("seeding failed"),
+            "{stderr}"
+        );
+
+        for name in ["", "../x", "-x", "a b", "a\\\"b"] {
+            let (created, stdout, _) =
+                hook("create", &input("WorktreeCreate", &repo, "name", name));
+            assert!(!created && stdout.is_empty(), "{name:?}: {stdout}");
+        }
+        fs::remove_dir_all(repo.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn removing_keeps_branches_with_unpushed_work() {
+        let (repo, _) = repo("hook-remove");
+        let mut dirs = vec![];
+        for name in ["agent-c1", "agent-c2"] {
+            let (created, stdout, stderr) =
+                hook("create", &input("WorktreeCreate", &repo, "name", name));
+            assert!(created, "{stderr}");
+            dirs.push(PathBuf::from(stdout.trim()));
+        }
+        git(&dirs[1], &["commit", "-q", "--allow-empty", "-m", "work"]);
+        fs::write(dirs[1].join("untracked"), "").unwrap();
+        for dir in &dirs {
+            let path = dir.to_str().unwrap();
+            let (removed, _, stderr) = hook(
+                "remove",
+                &input("WorktreeRemove", &repo, "worktree_path", path),
+            );
+            assert!(removed, "{stderr}");
+            assert!(!dir.exists());
+        }
+        let branches = git(&repo, &["branch", "--format=%(refname:short)"]);
+        assert!(!branches.contains("worktree-agent-c1"), "{branches}");
+        assert!(branches.contains("worktree-agent-c2"), "{branches}");
+
+        let main = repo.to_str().unwrap();
+        for path in [main, "/elsewhere"] {
+            let (removed, _, _) = hook(
+                "remove",
+                &input("WorktreeRemove", &repo, "worktree_path", path),
+            );
+            assert!(!removed, "{path}");
+        }
+        assert!(repo.join(".git").exists());
+        fs::remove_dir_all(repo.parent().unwrap()).unwrap();
+    }
 }

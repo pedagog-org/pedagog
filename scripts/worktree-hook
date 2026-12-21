@@ -1,0 +1,131 @@
+#!/bin/sh
+# Claude Code's WorktreeCreate and WorktreeRemove hooks (.claude/settings.json).
+# Shell, not xtask: creating a worktree must never wait on, or break with, a
+# build of the main checkout.
+#
+# create: what Claude Code does without a hook (.claude/worktrees/<name> on a
+#   new branch worktree-<name>, from origin's default branch), then seed its
+#   target/ (cargo xtask seed-target). Seeding never fails creation. The
+#   worktree's path is the only line on stdout.
+# remove: git worktree remove --force, then delete the worktree-<name> branch
+#   unless it has commits on no remote.
+set -u
+
+say() { printf 'worktree-hook: %s\n' "$*" >&2; }
+die() {
+	say "$*"
+	exit 1
+}
+
+# A string field of the hook's JSON input (no jq: the values are slugs and paths).
+field() {
+	printf '%s' "$input" | tr -d '\n' |
+		sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"\\\\]*\)\".*/\1/p"
+}
+
+# Run "$@" (output to stderr), killing it after $1 seconds.
+with_timeout() {
+	secs=$1
+	shift
+	"$@" </dev/null >&2 &
+	pid=$!
+	(sleep "$secs" && kill "$pid") >/dev/null 2>&1 &
+	watchdog=$!
+	wait "$pid"
+	status=$?
+	kill "$watchdog" 2>/dev/null
+	return $status
+}
+
+create() {
+	name=$(field name)
+	case $name in
+	'' | .* | -* | *..* | *[!A-Za-z0-9._/+-]*) die "unusable worktree name: '$name'" ;;
+	esac
+	slug=$(printf '%s' "$name" | tr / +)
+	dir="$main/.claude/worktrees/$slug"
+	branch="worktree-$slug"
+
+	if [ "$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" = "$dir" ]; then
+		say "$dir exists: reusing it"
+		printf '%s\n' "$dir"
+		exit 0
+	fi
+
+	# Base: origin's default branch, fetched if the last fetch is over a day
+	# old (5 s at most); else HEAD.
+	base=
+	if git remote get-url origin >/dev/null 2>&1; then
+		export GIT_TERMINAL_PROMPT=0
+		: "${GIT_SSH_COMMAND:=ssh -o BatchMode=yes}"
+		export GIT_SSH_COMMAND
+		default=$(git symbolic-ref -q refs/remotes/origin/HEAD) ||
+			with_timeout 5 git remote set-head origin --auto ||
+			say "couldn't find origin's default branch"
+		default=$(git symbolic-ref -q refs/remotes/origin/HEAD)
+		if [ -n "$default" ]; then
+			if [ -z "$(find "$common/FETCH_HEAD" -mmin -1440 2>/dev/null)" ]; then
+				with_timeout 5 git fetch -q origin "${default#refs/remotes/origin/}" ||
+					say "fetch failed: using the cached ${default#refs/remotes/}"
+			fi
+			base=$(git rev-parse -q --verify "$default^{commit}")
+		fi
+	fi
+	if [ -z "$base" ]; then
+		base=$(git -C "$here" rev-parse -q --verify 'HEAD^{commit}') || die "no commit to branch from"
+		say "branching from HEAD ($base): origin's default branch is unknown"
+	fi
+
+	mkdir -p "$main/.claude/worktrees" || die "couldn't create $main/.claude/worktrees"
+	old=$(git rev-parse -q --verify "refs/heads/$branch") &&
+		say "$branch existed at $old: it now starts again at $base"
+	git worktree add -q --no-track -B "$branch" "$dir" "$base" >&2 ||
+		die "git worktree add $dir failed"
+	# What Claude Code records for the worktrees it creates.
+	printf '%s' "$base" >"$(git -C "$dir" rev-parse --path-format=absolute --git-dir)/CLAUDE_BASE" ||
+		say "couldn't write CLAUDE_BASE"
+
+	seeder="$main/target/seed/target/debug/xtask"
+	if [ -x "$seeder" ]; then
+		"$seeder" seed-target --into "$dir" </dev/null >&2 ||
+			say "seeding failed: the first build is cold"
+	else
+		say "no build seed yet, so the first build is cold: \`cargo xtask seed-target --refresh\` in $main builds one"
+	fi
+	printf '%s\n' "$dir"
+}
+
+remove() {
+	path=$(field worktree_path)
+	[ -n "$path" ] || die "no worktree_path in the input"
+	[ "$path" != "$main" ] || die "won't remove the main checkout"
+	git worktree list --porcelain | grep -qxF "worktree $path" ||
+		die "$path isn't a worktree of $main"
+	branch="worktree-$(basename "$path")"
+	# --force: changes, untracked files and submodules; twice: a lock.
+	git worktree remove --force --force "$path" >&2 || die "git worktree remove $path failed"
+	if git show-ref -q --verify "refs/heads/$branch"; then
+		if [ -z "$(git rev-list -n 1 "$branch" --not --remotes)" ]; then
+			git branch -q -D "$branch" >&2 || say "couldn't delete $branch"
+		else
+			say "kept $branch: it has commits on no remote"
+		fi
+	fi
+}
+
+input=$(cat)
+cwd=$(field cwd)
+[ -n "$cwd" ] && [ -d "$cwd" ] && cd "$cwd"
+here=$(pwd)
+common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) ||
+	die "$(pwd) isn't in a git repository"
+[ "$(basename "$common")" = .git ] || die "$common isn't a checkout's .git"
+# Physical: Claude Code refuses a path through a symlink.
+main=$(cd "$(dirname "$common")" && pwd -P) || die "can't enter $(dirname "$common")"
+cd "$main" || die "can't enter $main"
+
+case ${1:-} in
+create) create ;;
+remove) remove ;;
+*) die "usage: worktree-hook create|remove (hook JSON on stdin)" ;;
+esac
