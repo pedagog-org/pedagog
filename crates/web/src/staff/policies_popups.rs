@@ -1091,7 +1091,7 @@ mod browser {
     use wasm_bindgen_test::*;
 
     use super::*;
-    use crate::testing::{all, mount, settle};
+    use crate::testing::{all, mount, settle, until};
 
     wasm_bindgen_test_configure!(run_in_browser);
 
@@ -1122,19 +1122,20 @@ mod browser {
                 </Router>
             }
         });
-        settle(10).await;
+        until("the lines", || labels(&page).len() >= 3).await;
         assert_eq!(labels(&page)[..3], ["Opens", "Due", "Late until"]);
-        line(&page, "Late until").click();
-        settle(10).await;
+        open(&page, "Late until").await;
         assert_eq!(
             choices(&page).0[1..],
             ["A time", "Never", "Always"],
             "late until offers never and always"
         );
-        line(&page, "Due").click();
-        settle(10).await;
+        open(&page, "Due").await;
         pick(&page, "A time");
-        settle(10).await;
+        until("the due time", || {
+            has(&page, "input[aria-label='Due: time']")
+        })
+        .await;
         let due: web_sys::HtmlInputElement = page
             .query_selector("input[aria-label='Due: time']")
             .unwrap()
@@ -1149,9 +1150,11 @@ mod browser {
         due.set_value(&later);
         due.dispatch_event(&web_sys::Event::new("input").unwrap())
             .unwrap();
-        settle(20).await;
-        line(&page, "Late until").click();
-        settle(10).await;
+        open(&page, "Late until").await;
+        until("late-until moved to a time", || {
+            has(&page, "input[aria-label='Late until: time']")
+        })
+        .await;
         let late: web_sys::HtmlInputElement = page
             .query_selector("input[aria-label='Late until: time']")
             .unwrap()
@@ -1221,6 +1224,19 @@ mod browser {
         (words, picked)
     }
 
+    fn has(page: &web_sys::HtmlElement, css: &str) -> bool {
+        page.query_selector(css).unwrap().is_some()
+    }
+
+    /// Open `name`'s line and wait for it.
+    async fn open(page: &web_sys::HtmlElement, name: &str) {
+        line(page, name).click();
+        until(&format!("the {name} line open"), || {
+            line(page, name).get_attribute("aria-expanded").as_deref() == Some("true")
+        })
+        .await;
+    }
+
     fn pick(page: &web_sys::HtmlElement, word: &str) {
         let label = all(page, ".lrow-edit .lrow-pick")
             .into_iter()
@@ -1247,7 +1263,7 @@ mod browser {
                 </Router>
             }
         });
-        settle(10).await;
+        until("the lines", || labels(&page).len() == 9).await;
         let shown = labels(&page);
         assert_eq!(shown.len(), 9, "{shown:?}");
         assert!(shown.contains(&"Time limit".to_owned()));
@@ -1269,7 +1285,10 @@ mod browser {
                 </Router>
             }
         });
-        settle(10).await;
+        until("the lines", || {
+            labels(&page) == ["Attempts", "Which attempt counts"]
+        })
+        .await;
         assert_eq!(labels(&page), ["Attempts", "Which attempt counts"]);
         let groups: Vec<String> = all(&page, "h3")
             .iter()
@@ -1291,12 +1310,14 @@ mod browser {
                     </Router>
                 }
             });
-            settle(10).await;
+            until("save", || has(&page, ".dialog-f .btn-primary")).await;
             let save: web_sys::HtmlElement = all(&page, ".dialog-f .btn-primary")[0]
                 .clone()
                 .unchecked_into();
             assert_eq!(save.text_content().as_deref(), Some("Save"));
             save.click();
+            until("the close", || closed.get_untracked()).await;
+            // A render for a saved message that shouldn't come.
             settle(10).await;
             assert!(closed.get_untracked(), "{name}");
             assert!(all(&page, "[role=status]").is_empty(), "no saved message");
@@ -1313,14 +1334,17 @@ mod browser {
                 </Router>
             }
         });
-        settle(10).await;
+        until("the lines", || !labels(&page).is_empty()).await;
         let pausing = line(&page, "Pausing");
         assert_eq!(
             pausing.get_attribute("aria-expanded").as_deref(),
             Some("false")
         );
         pausing.click();
-        settle(10).await;
+        until("pausing open", || {
+            pausing.get_attribute("aria-expanded").as_deref() == Some("true")
+        })
+        .await;
         assert_eq!(
             pausing.get_attribute("aria-expanded").as_deref(),
             Some("true")
@@ -1334,7 +1358,7 @@ mod browser {
         assert!(all(&page, ".edit-dot").is_empty(), "nothing edited yet");
 
         pick(&page, "Not allowed");
-        settle(10).await;
+        until("the edit", || all(&page, ".edit-dot").len() == 1).await;
         assert_eq!(choices(&page).1.as_deref(), Some("Not allowed"));
         assert_eq!(
             all(&page, ".edit-dot").len(),
@@ -1347,14 +1371,14 @@ mod browser {
             .collect();
         assert_eq!(was, ["Not allowed"], "the file’s value, struck through");
 
-        line(&page, "Attempts").click();
-        settle(10).await;
+        open(&page, "Attempts").await;
         assert_eq!(
             pausing.get_attribute("aria-expanded").as_deref(),
             Some("false"),
             "one line open at a time"
         );
         pick(&page, "The file’s");
+        // Already the file's: a render for an edit that shouldn't come.
         settle(10).await;
         assert_eq!(
             all(&page, ".edit-dot").len(),
@@ -1410,7 +1434,7 @@ mod browser {
                 </Router>
             }
         });
-        settle(10).await;
+        until("the lines", || labels(&page).len() == 11).await;
         let shown = labels(&page);
         assert_eq!(shown.len(), 11, "{shown:?}");
         assert_eq!(shown[9..], ["File transfer", "Terminal"]);
@@ -1423,7 +1447,10 @@ mod browser {
             "each of the group's values"
         );
         transfer.click();
-        settle(10).await;
+        until("file transfer open", || {
+            transfer.get_attribute("aria-expanded").as_deref() == Some("true")
+        })
+        .await;
         assert_eq!(
             texts(&page, ".lrow-edit .lrow-sub"),
             ["Uploads", "Downloads"]
@@ -1444,7 +1471,7 @@ mod browser {
         assert!(all(&page, ".edit-dot").is_empty(), "nothing edited yet");
 
         pick(&page, "On");
-        settle(10).await;
+        until("the edit", || all(&page, ".edit-dot").len() == 1).await;
         assert_eq!(all(&page, ".edit-dot").len(), 1, "the line is edited");
         assert!(
             transfer
@@ -1460,8 +1487,7 @@ mod browser {
             "the file’s values, struck through"
         );
 
-        line(&page, "Terminal").click();
-        settle(10).await;
+        open(&page, "Terminal").await;
         assert_eq!(
             transfer.get_attribute("aria-expanded").as_deref(),
             Some("false"),
@@ -1495,7 +1521,7 @@ mod browser {
                 </Router>
             }
         });
-        settle(10).await;
+        until("their own terminal", || all(&page, ".edit-dot").len() == 1).await;
         let terminal = line(&page, "Terminal");
         assert_eq!(all(&page, ".edit-dot").len(), 1, "their own terminal");
         assert!(
@@ -1507,12 +1533,18 @@ mod browser {
             terminal.text_content()
         );
         terminal.click();
-        settle(10).await;
+        until("the terminal open", || {
+            terminal.get_attribute("aria-expanded").as_deref() == Some("true")
+        })
+        .await;
         let (words, picked) = choices(&page);
         assert_eq!(words, ["The assignment’s (off)", "On", "Off"]);
         assert_eq!(picked.as_deref(), Some("On"));
         pick(&page, "The assignment’s");
-        settle(10).await;
+        until("back to the assignment’s", || {
+            all(&page, ".edit-dot").is_empty()
+        })
+        .await;
         assert!(
             all(&page, ".edit-dot").is_empty(),
             "back to the assignment’s"
@@ -1529,9 +1561,8 @@ mod browser {
                 </Router>
             }
         });
-        settle(10).await;
-        line(&page, "Time limit").click();
-        settle(10).await;
+        until("the lines", || !labels(&page).is_empty()).await;
+        open(&page, "Time limit").await;
         assert_eq!(
             choices(&page).0,
             [
@@ -1542,7 +1573,10 @@ mod browser {
             ]
         );
         pick(&page, "A multiple");
-        settle(10).await;
+        until("the multiple's input", || {
+            has(&page, "input[aria-label='Time limit: value']")
+        })
+        .await;
         let factor: web_sys::HtmlInputElement = page
             .query_selector("input[aria-label='Time limit: value']")
             .unwrap()
@@ -1632,35 +1666,33 @@ mod browser {
                 </Router>
             }
         });
-        settle(10).await;
+        until("the lines", || !labels(&page).is_empty()).await;
         assert!(warned(&page).is_empty(), "an hour fits two");
-        line(&page, "Due").click();
-        settle(10).await;
+        open(&page, "Due").await;
         pick(&page, "A time");
-        settle(10).await;
+        until("the due time", || {
+            has(&page, "input[aria-label='Due: time']")
+        })
+        .await;
         type_into(&page, "Due: time", &local("2026-12-01T09:01:00Z"));
-        settle(10).await;
-        assert_eq!(
-            warned(&page),
-            ["A time limit of 1 hour won’t fit in their window of 1 minute."]
-        );
+        let wont_fit = ["A time limit of 1 hour won’t fit in their window of 1 minute."];
+        until("the warning", || warned(&page) == wont_fit).await;
+        assert_eq!(warned(&page), wont_fit);
         assert!(save_enabled(&page), "a warning, not a block");
 
-        line(&page, "Time limit").click();
-        settle(10).await;
+        open(&page, "Time limit").await;
         pick(&page, "A multiple");
-        settle(10).await;
+        until("the multiple's input", || {
+            has(&page, "input[aria-label='Time limit: value']")
+        })
+        .await;
         type_into(&page, "Time limit: value", "0.5");
-        settle(10).await;
-        assert_eq!(
-            warned(&page),
-            ["A time limit of 30 minutes won’t fit in their window of 1 minute."],
-            "half the assignment's"
-        );
-        line(&page, "Due").click();
-        settle(10).await;
+        let half = ["A time limit of 30 minutes won’t fit in their window of 1 minute."];
+        until("the warning", || warned(&page) == half).await;
+        assert_eq!(warned(&page), half, "half the assignment's");
+        open(&page, "Due").await;
         type_into(&page, "Due: time", &local("2026-12-01T09:45:00Z"));
-        settle(10).await;
+        until("the warning gone", || warned(&page).is_empty()).await;
         assert!(warned(&page).is_empty(), "30 minutes fit in 45");
     }
 
@@ -1678,36 +1710,33 @@ mod browser {
                 </Router>
             }
         });
-        settle(10).await;
+        until("the lines", || !labels(&page).is_empty()).await;
         assert!(warned(&page).is_empty(), "everyone fits");
-        line(&page, "Time limit").click();
-        settle(10).await;
+        open(&page, "Time limit").await;
         pick(&page, "A length");
-        settle(10).await;
+        until("the length's input", || {
+            has(&page, "input[aria-label='Time limit: value']")
+        })
+        .await;
         type_into(&page, "Time limit: value", "110m");
-        settle(10).await;
-        assert_eq!(
-            warned(&page),
-            [
-                "With these changes:",
-                "Linh (extension): 2 hours 45 minutes won’t fit in 2 hours 30 minutes"
-            ],
-            "1.5 × 110 minutes; everyone else fits"
-        );
+        let linh = [
+            "With these changes:",
+            "Linh (extension): 2 hours 45 minutes won’t fit in 2 hours 30 minutes",
+        ];
+        until("the warning", || warned(&page) == linh).await;
+        assert_eq!(warned(&page), linh, "1.5 × 110 minutes; everyone else fits");
         assert!(save_enabled(&page), "a warning, not a block");
         type_into(&page, "Time limit: value", "150m");
-        settle(10).await;
-        assert_eq!(
-            warned(&page),
-            [
-                "With these changes:",
-                "students without an extension: 2 hours 30 minutes won’t fit in their window of 2 hours",
-                "Linh (extension): 3 hours 45 minutes won’t fit in 2 hours 30 minutes",
-                "Ana (extension): 2 hours 30 minutes won’t fit in 2 hours",
-            ]
-        );
+        let everyone = [
+            "With these changes:",
+            "students without an extension: 2 hours 30 minutes won’t fit in their window of 2 hours",
+            "Linh (extension): 3 hours 45 minutes won’t fit in 2 hours 30 minutes",
+            "Ana (extension): 2 hours 30 minutes won’t fit in 2 hours",
+        ];
+        until("the warning", || warned(&page) == everyone).await;
+        assert_eq!(warned(&page), everyone);
         pick(&page, "The file’s");
-        settle(10).await;
+        until("the warning gone", || warned(&page).is_empty()).await;
         assert!(warned(&page).is_empty(), "back to the file's hour");
     }
 
@@ -1725,26 +1754,25 @@ mod browser {
                 </Router>
             }
         });
-        settle(10).await;
+        until("the lines", || !labels(&page).is_empty()).await;
         assert!(warned(&page).is_empty(), "Ana's two hours just fit");
-        line(&page, "Due").click();
-        settle(10).await;
+        open(&page, "Due").await;
         pick(&page, "A time");
-        settle(10).await;
+        until("the due time", || {
+            has(&page, "input[aria-label='Due: time']")
+        })
+        .await;
         type_into(&page, "Due: time", &local("2026-12-01T09:30:00Z"));
-        settle(10).await;
-        assert_eq!(
-            warned(&page),
-            [
-                "With these changes:",
-                "students without an extension: 1 hour won’t fit in their window of 30 minutes",
-                "Ana (extension): 2 hours won’t fit in 30 minutes",
-            ],
-            "Linh's own due date stays"
-        );
+        let wont_fit = [
+            "With these changes:",
+            "students without an extension: 1 hour won’t fit in their window of 30 minutes",
+            "Ana (extension): 2 hours won’t fit in 30 minutes",
+        ];
+        until("the warning", || warned(&page) == wont_fit).await;
+        assert_eq!(warned(&page), wont_fit, "Linh's own due date stays");
         assert!(save_enabled(&page), "a warning, not a block");
         pick(&page, "No deadline");
-        settle(10).await;
+        until("the warning gone", || warned(&page).is_empty()).await;
         assert!(warned(&page).is_empty(), "no close, nothing to fit");
     }
 
@@ -1792,7 +1820,7 @@ mod browser {
                     close=|| () done=|| ()/>
             }
         });
-        settle(10).await;
+        until("the drop zone", || has(&page, ".drop .strong")).await;
         assert_eq!(
             crate::testing::text(&page, ".drop .strong"),
             "Drop the CSV file here"
@@ -1810,7 +1838,10 @@ mod browser {
         );
 
         choose(&page, "dates.csv", "email,due\nl.nguyen@ufl.edu,none\n");
-        settle(10).await;
+        until("the file", || {
+            crate::testing::text(&page, ".filelist .fn") == "dates.csv"
+        })
+        .await;
         assert!(
             all(&page, ".drop").is_empty(),
             "the zone gives way to the file"
@@ -1824,7 +1855,11 @@ mod browser {
         assert!(api.calls("/courses/c").is_empty(), "nothing sent yet");
 
         click(&page, "Preview");
-        settle(30).await;
+        until("the preview", || {
+            !all(&page, "[role=status] li").is_empty()
+                && buttons(&page) == ["Choose another", "Cancel", "Import"]
+        })
+        .await;
         assert_eq!(api.calls("/courses/c"), [dry]);
         let lines: Vec<String> = all(&page, "[role=status] li")
             .iter()
@@ -1840,7 +1875,7 @@ mod browser {
         assert_eq!(buttons(&page), ["Choose another", "Cancel", "Import"]);
 
         click(&page, "Choose another");
-        settle(10).await;
+        until("the zone", || all(&page, ".drop").len() == 1).await;
         assert_eq!(all(&page, ".drop").len(), 1, "back to the zone");
         assert!(
             all(&page, "[role=status]").is_empty(),
