@@ -61,6 +61,21 @@ cargo xtask web-test        # component tests in headless Chrome (fetches a matc
 cargo xtask web-budget      # the first load against its 1 MB (gzipped) budget; over it warns
 ```
 
+### Registry interfaces
+
+Each registry interface (`registries/<id>`, e.g. `registries/open-vsx`) is a submodule
+with its own workspace, taking the contract crate (`crates/registry`) by a git pin. To try
+an unmerged contract change against one:
+
+```sh
+git submodule update --init registries/open-vsx
+cargo xtask registry-dev open-vsx   # build + test it against this checkout's crates/registry
+```
+
+It patches the pin for that run only and restores the interface's `Cargo.lock` after
+(if interrupted, `git -C registries/open-vsx checkout Cargo.lock`). Once the contract
+change merges, bump the `rev` in the interface's `Cargo.toml` there.
+
 ### Local cluster (kind)
 
 To exercise in-cluster builds without the Pi cluster, run the platform on a local
