@@ -2027,6 +2027,42 @@ async fn element(
         .map_err(|x| format!("waiting for {css}: {x}"))
 }
 
+/// Poll `read` every 250 ms for up to `within` until it gives `Ok`; `Err` is
+/// what it saw instead, reported with `what` it waited for if time runs out.
+async fn until<T, F>(within: Duration, what: &str, mut read: impl FnMut() -> F) -> Result<T>
+where
+    F: std::future::Future<Output = Result<T>>,
+{
+    let until = Instant::now() + within;
+    loop {
+        let saw = match read().await {
+            Ok(v) => return Ok(v),
+            Err(saw) => saw,
+        };
+        if Instant::now() >= until {
+            return Err(format!(
+                "waited {}s for {what}; last saw: {saw}",
+                within.as_secs()
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Wait until the page's source has each of `words`.
+async fn page_has(c: &fantoccini::Client, within: Duration, words: &[&str]) -> Result<()> {
+    until(
+        within,
+        &format!("the page to show {words:?}"),
+        || async move {
+            let page = c.source().await.map_err(cmd)?;
+            let missing: Vec<&&str> = words.iter().filter(|w| !page.contains(**w)).collect();
+            require(missing.is_empty(), || format!("no {missing:?}"))
+        },
+    )
+    .await
+}
+
 /// Log `who` in through the login page, with the code from Mailpit.
 async fn log_in(c: &fantoccini::Client, who: &Persona) -> Result<()> {
     use fantoccini::Locator;
@@ -2070,10 +2106,16 @@ fn web_login(e: &Env) -> Result<String> {
     let course = e.course.clone();
     in_browser("web-login", |c| async move {
         log_in(&c, &student("good")).await?;
-        let page = c.source().await.map_err(cmd)?;
-        require(page.contains(&course), || {
-            format!("the course {course} isn't on Home")
-        })?;
+        // The course list loads after the heading.
+        c.wait()
+            .at_most(Duration::from_secs(30))
+            .for_element(fantoccini::Locator::Css(&format!(
+                "a[href$='/courses/{course}']"
+            )))
+            .await
+            .map_err(|x| {
+                format!("the course {course} isn't on Home (waited 30s for its link): {x}")
+            })?;
         c.goto(&format!("{}/courses/{course}", base()))
             .await
             .map_err(cmd)?;
@@ -2139,12 +2181,28 @@ fn web_submit(e: &Env) -> Result<String> {
             of == format!("/ {got}") || of.starts_with(&format!("/ {got} now")),
             || format!("the score shown is {got} {of}"),
         )?;
-        let history = element(&c, Duration::from_secs(30), "#hist-h + .card li").await?;
-        let row = history.text().await.map_err(cmd)?;
-        require(
-            row.contains(&format!("{got} / {got}")) && row.contains("Counts"),
-            || format!("the history row says {row:?}"),
-        )?;
+        // The history refetches apart from the score, so it can lag behind it.
+        let graded = format!("{got} / {got}");
+        until(
+            Duration::from_secs(30),
+            &format!("the history row to say {graded} and Counts"),
+            || {
+                let (c, graded) = (&c, &graded);
+                async move {
+                    let row = c
+                        .find(fantoccini::Locator::Css("#hist-h + .card li"))
+                        .await
+                        .map_err(cmd)?
+                        .text()
+                        .await
+                        .map_err(cmd)?;
+                    require(row.contains(graded) && row.contains("Counts"), || {
+                        format!("the history row says {row:?}")
+                    })
+                }
+            },
+        )
+        .await?;
         Ok(format!(
             "a student submits in the browser, watches it grade live, and sees {got}/{got} in results and history"
         ))
@@ -2213,41 +2271,51 @@ fn nested_feedback(e: &Env) -> Result<String> {
         // The failing branch is open down to the check; the rest stay closed.
         // Five levels down, a part says its path instead of indenting further
         // (in a closed branch here: it has no failure). Read in one script:
-        // the page redraws when its background refetch lands.
-        let read = c
-            .execute(
-                r#"const text = (q) => [...document.querySelectorAll(q)].map((e) => e.textContent);
-                return [text("details.sub[open] > summary"),
-                        text("details.sub[open] .isteps .msg"),
-                        text(".subs.deep .path"),
-                        document.body.textContent];"#,
-                vec![],
-            )
-            .await
-            .map_err(cmd)?;
-        let texts = |i: usize| -> Vec<String> {
-            read[i]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|t| t.as_str().map(str::to_owned))
-                .collect()
-        };
-        let (names, messages, paths) = (texts(0), texts(1), texts(2));
-        let page = read[3].as_str().unwrap_or_default().to_owned();
-        let opened = |name: &str| names.iter().any(|n| n.contains(name));
-        let message = messages.first().cloned().unwrap_or_default();
-        let path = paths.first().cloned().unwrap_or_default();
-        require(
-            opened("Null space")
-                && opened("A·v = 0 for each vector")
-                && !opened("Column space")
-                && message.contains(FAILED)
-                && path.contains("Column space › The basis spans col(A)")
-                && !page.contains(HELD),
-            || format!("open: {names:?}; message: {message:?}; path: {path:?}"),
-        )?;
-        Ok(format!("{} open rows", names.len()))
+        // the page redraws when its background refetch lands. The parts can
+        // render after the score, so read until they show.
+        let c = &c;
+        let open = until(
+            Duration::from_secs(30),
+            "the failing branch open down to its check",
+            || async move {
+                let read = c
+                    .execute(
+                        r#"const text = (q) => [...document.querySelectorAll(q)].map((e) => e.textContent);
+                        return [text("details.sub[open] > summary"),
+                                text("details.sub[open] .isteps .msg"),
+                                text(".subs.deep .path"),
+                                document.body.textContent];"#,
+                        vec![],
+                    )
+                    .await
+                    .map_err(cmd)?;
+                let texts = |i: usize| -> Vec<String> {
+                    read[i]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|t| t.as_str().map(str::to_owned))
+                        .collect()
+                };
+                let (names, messages, paths) = (texts(0), texts(1), texts(2));
+                let page = read[3].as_str().unwrap_or_default().to_owned();
+                let opened = |name: &str| names.iter().any(|n| n.contains(name));
+                let message = messages.first().cloned().unwrap_or_default();
+                let path = paths.first().cloned().unwrap_or_default();
+                require(
+                    opened("Null space")
+                        && opened("A·v = 0 for each vector")
+                        && !opened("Column space")
+                        && message.contains(FAILED)
+                        && path.contains("Column space › The basis spans col(A)")
+                        && !page.contains(HELD),
+                    || format!("open: {names:?}; message: {message:?}; path: {path:?}"),
+                )?;
+                Ok(names.len())
+            },
+        )
+        .await?;
+        Ok(format!("{open} open rows"))
     })?;
 
     let (released, out) = e
@@ -2357,13 +2425,13 @@ fn staff_web_upload(e: &Env) -> Result<String> {
         require(kv.contains(&prof.email), || {
             format!("the build page doesn't say who uploaded: {kv:?}")
         })?;
-        let page = c.source().await.map_err(cmd)?;
-        require(
-            page.contains("Build log ·")
-                && page.contains("Validation log ·")
-                && page.contains("As expected"),
-            || "the build page lacks its logs or the reference results".into(),
-        )?;
+        page_has(
+            &c,
+            Duration::from_secs(30),
+            &["Build log ·", "Validation log ·", "As expected"],
+        )
+        .await
+        .map_err(|x| format!("the build page lacks its logs or the reference results: {x}"))?;
         Ok(format!(
             "an instructor uploads an archive in the browser; build {build} goes current live; its page has who, both logs and the reference results"
         ))
@@ -2485,6 +2553,20 @@ fn web_results(e: &Env) -> Result<String> {
             .click()
             .await
             .map_err(cmd)?;
+        // The late row was there before the filter too: wait for the others to go.
+        let page = &c;
+        let rows = until(Duration::from_secs(10), "only late rows", || async move {
+            let rows = page.find_all(Locator::Css(".titem")).await.map_err(cmd)?;
+            require(!rows.is_empty(), || "no rows".into())?;
+            for r in &rows {
+                let text = r.text().await.map_err(cmd)?;
+                require(text.contains("late"), || {
+                    format!("a row without a late badge: {text}")
+                })?;
+            }
+            Ok(rows)
+        })
+        .await?;
         let row = c
             .wait()
             .at_most(Duration::from_secs(10))
@@ -2493,13 +2575,6 @@ fn web_results(e: &Env) -> Result<String> {
             )))
             .await
             .map_err(|x| format!("waiting for {late}'s row among the late: {x}"))?;
-        let rows = c.find_all(Locator::Css(".titem")).await.map_err(cmd)?;
-        for r in &rows {
-            let text = r.text().await.map_err(cmd)?;
-            require(text.contains("late"), || {
-                format!("a row without a late badge: {text}")
-            })?;
-        }
         row.click().await.map_err(cmd)?;
         let peek = element(
             &c,
