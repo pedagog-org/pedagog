@@ -446,4 +446,97 @@ mod tests {
     fn build_status_rejects_unknown() {
         assert!(BuildStatus::from_str("bogus").is_err());
     }
+
+    /// A scratch workspace shaped like ours: `crates/store` reads
+    /// `.sqlx/q.json` at compile time through a proc macro, untracked as
+    /// `query!` reads the cache, and prints it.
+    fn cache_reader(dir: &std::path::Path, build_rs: &str) {
+        use std::fs;
+        let _ = fs::remove_dir_all(dir);
+        for d in [
+            "crates/reader/src",
+            "crates/store/src",
+            "crates/store/migrations",
+            ".sqlx",
+        ] {
+            fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let files = [
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/reader\", \"crates/store\"]\nresolver = \"2\"\n",
+            ),
+            (
+                "crates/reader/Cargo.toml",
+                "[package]\nname = \"reader\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                 [lib]\nproc-macro = true\n",
+            ),
+            (
+                "crates/reader/src/lib.rs",
+                "#[proc_macro]\npub fn cached(_: proc_macro::TokenStream) -> proc_macro::TokenStream {\n\
+                 let dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap();\n\
+                 let s = std::fs::read_to_string(format!(\"{dir}/../../.sqlx/q.json\")).unwrap();\n\
+                 format!(\"{:?}\", s.trim()).parse().unwrap()\n}\n",
+            ),
+            (
+                "crates/store/Cargo.toml",
+                "[package]\nname = \"store\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                 [dependencies]\nreader = { path = \"../reader\" }\n",
+            ),
+            (
+                "crates/store/src/main.rs",
+                "fn main() { println!(\"{}\", reader::cached!()); }\n",
+            ),
+            // A missing watched path would rerun the build script every time.
+            ("crates/store/migrations/1_init.sql", "SELECT 1;\n"),
+            ("crates/store/build.rs", build_rs),
+            (".sqlx/q.json", "v1"),
+        ];
+        for (path, text) in files {
+            fs::write(dir.join(path), text).unwrap();
+        }
+    }
+
+    /// `cargo run` of the scratch store: the cache it was compiled with.
+    fn compiled_cache(dir: &std::path::Path) -> String {
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let out = std::process::Command::new(cargo)
+            .args(["run", "-q", "--offline", "-p", "store"])
+            .env("CARGO_TARGET_DIR", dir.join("target"))
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    /// A regenerated `.sqlx/` file with unchanged query text (e.g. a new
+    /// `nullable`) rebuilds the store with this crate's build script; with
+    /// only the migrations line, cargo keeps the stale build.
+    #[test]
+    fn a_changed_sqlx_cache_file_rebuilds_the_store() {
+        let dir = std::env::temp_dir().join(format!("store-sqlx-probe-{}", std::process::id()));
+        cache_reader(
+            &dir,
+            "fn main() { println!(\"cargo:rerun-if-changed=migrations\"); }\n",
+        );
+        assert_eq!(compiled_cache(&dir), "v1");
+        std::fs::write(dir.join(".sqlx/q.json"), "v2").unwrap();
+        // The control: nothing tells cargo the cache changed.
+        assert_eq!(compiled_cache(&dir), "v1");
+
+        std::fs::write(
+            dir.join("crates/store/build.rs"),
+            include_str!("../build.rs"),
+        )
+        .unwrap();
+        assert_eq!(compiled_cache(&dir), "v2");
+        std::fs::write(dir.join(".sqlx/q.json"), "v3").unwrap();
+        assert_eq!(compiled_cache(&dir), "v3");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
