@@ -4,13 +4,10 @@
 //!
 //! `env` is a JSON object of strings, passed and read as text.
 
-use sqlx::{PgConnection, PgPool};
+use sqlx::PgPool;
 
 /// Woken whenever a registry is enabled, changed or disabled.
 pub const WAKE_CHANNEL: &str = "pedagog_registries";
-
-/// Advisory lock key: one jobs replica reconciles registries at a time.
-const CONTROLLER_LOCK: i64 = 0x7065_6461_676f_6703;
 
 /// Where an enabled registry's interface is (`registries.state`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, strum_macros::Display, strum_macros::EnumString)]
@@ -205,17 +202,6 @@ pub async fn restart(pool: &PgPool, id: &str) -> sqlx::Result<bool> {
     Ok(done.rows_affected() == 1)
 }
 
-/// Take the controller's lock for the rest of `conn`'s transaction; false
-/// if another replica holds it.
-pub async fn try_controller_lock(conn: &mut PgConnection) -> sqlx::Result<bool> {
-    sqlx::query_scalar!(
-        r#"SELECT pg_try_advisory_xact_lock($1) AS "locked!""#,
-        CONTROLLER_LOCK
-    )
-    .fetch_one(conn)
-    .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,17 +304,6 @@ mod tests {
         assert!(enable(&pool, "Open VSX", IMAGE, "{}", None).await.is_err());
         assert!(enable(&pool, "open-vsx", "", "{}", None).await.is_err());
         assert!(enable(&pool, "open-vsx", IMAGE, "[]", None).await.is_err());
-        Ok(())
-    }
-
-    #[sqlx::test]
-    async fn one_controller_at_a_time(pool: PgPool) -> sqlx::Result<()> {
-        let mut first = pool.begin().await?;
-        assert!(try_controller_lock(&mut first).await?);
-        let mut second = pool.begin().await?;
-        assert!(!try_controller_lock(&mut second).await?);
-        first.commit().await?;
-        assert!(try_controller_lock(&mut second).await?);
         Ok(())
     }
 }

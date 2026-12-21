@@ -3,8 +3,7 @@
 //!
 //! It first installs the namespace's internet egress policy, with
 //! `PEDAGOG_BLOCKED_CIDRS` (retried each tick until it's in). Then every tick
-//! (or sooner, when a registry is enabled, changed or disabled),
-//! under an advisory lock (one replica at a time), it:
+//! (or sooner, when a registry is enabled, changed or disabled), it:
 //! - deletes the Deployment of every registry that's off (its Service and
 //!   pods go with it);
 //! - applies the Deployment of each enabled registry that has none, or runs
@@ -13,6 +12,11 @@
 //! - once a starting registry's rollout is done, calls `signals([])` on it
 //!   through `HttpRunner`: an answer makes it ready, an error failed with the
 //!   reason. A rollout that fails makes it failed too.
+//!
+//! It takes no lock and holds no connection across a tick (the test call can
+//! take a minute): every step is safe to repeat, so replicas racing only
+//! repeat work. Applying is idempotent, deleting a missing Deployment is
+//! fine, and a test result settles only the image and env that were tested.
 //!
 //! The recipes' registries are read for the api (`/internal/registries`).
 
@@ -24,7 +28,6 @@ use pedagog_core::api::registries::RecipeRegistry;
 use pedagog_k8s::registries::{Interface, Registries, Rollout, Running};
 use pedagog_registry::v1::{CallError, Client};
 use pedagog_store::db::registries::{self as db, RegistryRow, RegistryState};
-use sqlx::postgres::PgListener;
 
 use crate::state::AppState;
 
@@ -36,12 +39,8 @@ const TEST_PAUSE: Duration = Duration::from_secs(2);
 
 /// The controller's loop; runs for the life of the service.
 pub async fn run(state: AppState) {
-    let mut wakes = None;
     let mut fenced = false;
     loop {
-        if wakes.is_none() {
-            wakes = listen(&state).await;
-        }
         if !fenced {
             match state
                 .registries
@@ -57,43 +56,14 @@ pub async fn run(state: AppState) {
         if let Err(e) = tick(&state, &state.registries).await {
             tracing::warn!(error = %e, "registries tick failed");
         }
-        match wakes.as_mut() {
-            Some(listener) => {
-                tokio::select! {
-                    () = tokio::time::sleep(TICK) => {}
-                    woke = listener.recv() => {
-                        if let Err(e) = woke {
-                            tracing::warn!(error = %e, "the registries controller's wake-ups failed; reconnecting");
-                            wakes = None;
-                        }
-                    }
-                }
-            }
-            None => tokio::time::sleep(TICK).await,
-        }
-    }
-}
-
-async fn listen(state: &AppState) -> Option<PgListener> {
-    let connected = async {
-        let mut listener = PgListener::connect_with(&state.pool).await?;
-        listener.listen(db::WAKE_CHANNEL).await?;
-        Ok::<_, sqlx::Error>(listener)
-    };
-    match connected.await {
-        Ok(listener) => Some(listener),
-        Err(e) => {
-            tracing::warn!(error = %e, "can't listen for registry wake-ups; ticking only");
-            None
+        tokio::select! {
+            () = tokio::time::sleep(TICK) => {}
+            () = state.wakes.wait(db::WAKE_CHANNEL) => {}
         }
     }
 }
 
 async fn tick(state: &AppState, registries: &Registries) -> anyhow::Result<()> {
-    let mut tx = state.pool.begin().await?;
-    if !db::try_controller_lock(&mut tx).await? {
-        return Ok(());
-    }
     let rows = db::all(&state.pool).await?;
     let running = registries.running().await?;
     for step in reconcile(&rows, &running) {
@@ -120,7 +90,6 @@ async fn tick(state: &AppState, registries: &Registries) -> anyhow::Result<()> {
             Err(e) => tracing::warn!(step = %step, error = %e, "a registry step failed"),
         }
     }
-    tx.commit().await?;
     Ok(())
 }
 
