@@ -7,10 +7,9 @@
 //! runs enabled registries' interfaces.
 
 use k8s_openapi::api::batch::v1::Job;
-use k8s_openapi::api::core::v1::{ConfigMap, Node, Pod, ResourceQuota};
+use k8s_openapi::api::core::v1::{ConfigMap, Pod, ResourceQuota};
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use kube::{Api, Client};
-use pedagog_core::recipe::primitives::Target;
 
 pub use kube::Error as KubeError;
 
@@ -85,31 +84,6 @@ impl KubeClient {
     pub(crate) fn network_policies(&self) -> Api<NetworkPolicy> {
         Api::namespaced(self.client.clone(), &self.namespace)
     }
-
-    /// The targets the cluster's nodes run, from their `kubernetes.io/arch`
-    /// labels (reading nodes is cluster-wide).
-    pub async fn node_targets(&self) -> kube::Result<Vec<Target>> {
-        let nodes = Api::<Node>::all(self.client.clone())
-            .list(&Default::default())
-            .await?;
-        Ok(node_targets(nodes.items.iter().filter_map(|node| {
-            node.metadata
-                .labels
-                .as_ref()?
-                .get("kubernetes.io/arch")
-                .map(String::as_str)
-        })))
-    }
-}
-
-/// Each target among these node architectures once, in `Target::ALL`'s
-/// order; other architectures are left out.
-pub fn node_targets<'a>(arches: impl IntoIterator<Item = &'a str>) -> Vec<Target> {
-    let arches: Vec<&str> = arches.into_iter().collect();
-    Target::ALL
-        .into_iter()
-        .filter(|t| arches.contains(&t.node_arch()))
-        .collect()
 }
 
 #[cfg(test)]
@@ -124,20 +98,6 @@ mod tests {
             }
             .boxed(),
         )
-    }
-
-    #[test]
-    fn nodes_name_their_targets_once() {
-        assert_eq!(
-            node_targets(["arm64", "arm64", "s390x"]),
-            [Target::LinuxArm64]
-        );
-        assert_eq!(
-            node_targets(["amd64", "arm64"]),
-            [Target::LinuxArm64, Target::LinuxX64],
-            "a mixed cluster"
-        );
-        assert!(node_targets([]).is_empty());
     }
 
     #[test]

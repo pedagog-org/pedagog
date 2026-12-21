@@ -6,7 +6,6 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use pedagog_core::api::registries::InstanceTargets;
 use pedagog_registry::v1::{
     CallError, Client, Context, Error, HttpRunner, Locked, Signal, Target, Version, Wanted,
 };
@@ -53,8 +52,8 @@ pub struct Versions {
 #[derive(Serialize)]
 pub struct Lock {
     locked: Vec<Locked>,
-    /// What the instance's nodes run, so a lock without one can be warned
-    /// about; empty when they can't be read.
+    /// What the instance runs (one: mixed architectures aren't supported
+    /// yet), so a lock without it can be warned about.
     instance_targets: Vec<Target>,
 }
 
@@ -94,7 +93,7 @@ pub async fn lock(
         .map_err(|e| failed(&registry, e))?;
     Ok(Json(Lock {
         locked,
-        instance_targets: instance_targets(&state).await,
+        instance_targets: vec![state.config.instance_target.as_str().into()],
     }))
 }
 
@@ -134,26 +133,6 @@ async fn ready(
         return Err(refusal);
     }
     Ok(Client::http(state.config.registry_url.replace("{id}", id)))
-}
-
-/// What jobs says the instance's nodes run; none when it can't say.
-async fn instance_targets(state: &AppState) -> Vec<Target> {
-    let url = format!("{}/internal/targets", state.config.jobs_url);
-    let answer = match state.jobs.get(url).send().await {
-        Ok(reply) if reply.status().is_success() => reply.json::<InstanceTargets>().await,
-        Ok(reply) => {
-            tracing::warn!(status = %reply.status(), "jobs can't say the instance's targets");
-            return Vec::new();
-        }
-        Err(e) => Err(e),
-    };
-    match answer {
-        Ok(answer) => answer.targets.iter().map(|t| t.as_str().into()).collect(),
-        Err(e) => {
-            tracing::warn!(error = %e, "reading the instance's targets failed");
-            Vec::new()
-        }
-    }
 }
 
 /// Admins, and course staff (instructors and graders) of any course; not
@@ -434,7 +413,7 @@ mod tests {
         assert_eq!(
             answer["instance_targets"],
             serde_json::json!(["linux-arm64"]),
-            "from jobs"
+            "PEDAGOG_INSTANCE_TARGET"
         );
         let r = post(
             &format!("{url}/registries/open-vsx/signals"),

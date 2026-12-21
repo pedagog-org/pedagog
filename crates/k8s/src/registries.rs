@@ -380,13 +380,6 @@ impl Registries {
         Self { client }
     }
 
-    /// What the cluster's nodes run, for warnings about locks without it.
-    pub async fn node_targets(
-        &self,
-    ) -> kube::Result<Vec<pedagog_core::recipe::primitives::Target>> {
-        self.client.node_targets().await
-    }
-
     fn deployments(&self) -> Api<Deployment> {
         Api::namespaced(self.client.client.clone(), self.client.namespace())
     }

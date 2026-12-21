@@ -741,9 +741,9 @@ its `Cargo.lock`, so nothing changes in the interface's repo.
   another contract is a 502. A registry that's off (409), starting or failed (503) says
   what to do by role: an admin gets the command (`hammer registries enable <id>`, or
   `list` while starting), course staff are told to ask an admin.
-  `instance_targets` is what the nodes run: jobs' `GET /internal/targets` reads their
-  `kubernetes.io/arch` labels (`arm64` → `linux-arm64`, `amd64` → `linux-x64`; a
-  read-only ClusterRole lets jobs list nodes). It's empty when they can't be read.
+  `instance_targets` is the one target the instance runs: `PEDAGOG_INSTANCE_TARGET`
+  (`linux-arm64` or `linux-x64`, checked at startup), or else the api's own processor.
+  Clusters that mix architectures aren't supported yet.
 - **hammer** asks the same way: `hammer registries versions <id> <package>`, `lock <id>
   <ID[@VERSION]>… [--target T]…` and `signals <id> [<package>…]` call those routes when
   logged in to an instance, so authors pull no interface images and get the answers the
@@ -761,7 +761,9 @@ its `Cargo.lock`, so nothing changes in the interface's repo.
   (`provides: { vscode: "1.127.0" }`); platforms that disagree, or no recipes, need
   `--requires K=V` (advanced, hidden from `-h`, applied over the recipes' values). The
   targets default to `linux-x64` and `linux-arm64`; `--target` narrows them, and
-  through an instance a lock leaving out a target its nodes run is warned about.
+  through an instance a lock leaving out the instance's target is warned about. The
+  context is read from the local recipes (`HAMMER_RECIPES`, `--recipes`) on both paths
+  for now; reading the instance's comes with locks (step 5).
   hammer prints what it chose (`ms-python.python@2026.14.0 (newest that fits VS Code
   1.127.0)`), then the lock with the dependencies it pulled in.
 - **`verify` stays local:** a Deployment can't mount the caller's folders, so `verify`

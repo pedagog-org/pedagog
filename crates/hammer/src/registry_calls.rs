@@ -174,7 +174,7 @@ pub fn targets(asked: &[String]) -> Vec<Target> {
 }
 
 /// What to say about the targets a lock was for: both when none were asked
-/// for, and each the instance's nodes run that it leaves out.
+/// for, and the instance's target if it leaves it out.
 pub fn target_notes(defaulted: bool, locked_for: &[Target], instance: &[Target]) -> Vec<String> {
     let mut notes = Vec::new();
     if defaulted {

@@ -145,14 +145,6 @@ async fn stub_jobs() -> (String, JobsSeen) {
             axum::routing::post(|body: String| async move { body.into_bytes() }),
         )
         .route(
-            "/internal/targets",
-            axum::routing::get(|| async {
-                axum::Json(pedagog_core::api::registries::InstanceTargets {
-                    targets: vec![pedagog_core::recipe::primitives::Target::LinuxArm64],
-                })
-            }),
-        )
-        .route(
             "/internal/registries",
             axum::routing::get(|| async {
                 axum::Json(vec![pedagog_core::api::registries::RecipeRegistry {
@@ -424,6 +416,7 @@ fn config(jobs_url: String) -> Config {
         jobs_url,
         // Nothing listens there.
         registry_url: "http://127.0.0.1:9/{id}".into(),
+        instance_target: pedagog_core::recipe::primitives::Target::LinuxArm64,
         max_upload_bytes: 1 << 20,
         mail_per_second: 1000,
         web_dir: None,

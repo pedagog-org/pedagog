@@ -419,7 +419,7 @@ pub enum RegistriesCmd {
         packages: Vec<crate::registry_lock::Asked>,
         /// What the files run on (linux-x64, linux-arm64, any); repeat for
         /// more [default: linux-x64 and linux-arm64]. Through an instance,
-        /// leaving out one its nodes run is warned about.
+        /// leaving out the one it runs is warned about.
         #[arg(long = "target", value_name = "TARGET")]
         targets: Vec<String>,
         /// Advanced: what the packages run in, over what the recipes say

@@ -74,27 +74,3 @@ subjects:
   - kind: ServiceAccount
     name: pedagog-jobs
     namespace: pedagog-builds
----
-# Read-only, cluster-wide: which architectures the nodes run, so locks that
-# leave one out are warned about.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: pedagog-jobs-nodes
-rules:
-  - apiGroups: [""]
-    resources: ["nodes"]
-    verbs: ["list"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: pedagog-jobs-nodes
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: pedagog-jobs-nodes
-subjects:
-  - kind: ServiceAccount
-    name: pedagog-jobs
-    namespace: pedagog-builds
