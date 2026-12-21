@@ -117,6 +117,11 @@ Assignments list the **packages** they need (VS Code extensions now; Python libr
 ### The lock
 
 - **`assignment.lock`,** YAML, written by `hammer lock`, committed next to `assignment.yml`: the context, then every package (requested or needed by), its exact version, toolchain, and per target its URL, checksum, size and signature. Whether it's cached isn't stored; that's looked up at build.
+- **No versions to know** (decided 2026-12-21):
+  - An extension listed without a version locks to the newest stable version whose `engines.vscode` range includes the platform's VS Code, and says so: "ms-python.python@2026.14.0 (newest that fits VS Code 1.127.0)".
+  - The VS Code version comes from the platform recipe's `provides`; nobody types it. `--requires` overrides it and is hidden from the short help.
+  - A pinned version that doesn't fit is an error naming the newest that does.
+  - Targets default to both `linux-x64` and `linux-arm64`, so an assignment builds natively on either; a build downloads only its own target's files. `--target` narrows it, with a warning when the instance's own architecture is left out.
 - **Upload refuses a lock that doesn't match** `assignment.yml` and says to run `hammer lock`; `hammer lock --update` takes newer versions on purpose.
 - **Import and export name the toolchain and the format;** the file name is never trusted:
   ```sh
@@ -147,6 +152,14 @@ Assignments list the **packages** they need (VS Code extensions now; Python libr
   - `--assignment`, `--course`, `--instance` widen it to what those use, fetched packages included (CLI only for now; scheduled instance audits in `jobs` later).
   - `--issue` writes the report into one living GitHub issue in `recipes`.
 - **A weekly Action in `recipes`** runs it against the recipes only.
+- **Before and after a platform upgrade** (decided 2026-12-21), `--against <recipes commit>` (or `--vscode 1.151.0`) audits locks against a candidate platform; without it, against the current one. Three levels:
+  1. **ranges:** each locked extension's `engines.vscode` against the new VS Code, offline, from the lock;
+  2. **signals:** deprecated, delisted or replaced, from the registry;
+  3. **trial builds** (`--build` only): each assignment rebuilt on the new platform without becoming its current build, listing the failures.
+
+  Levels 1 and 2 run by default. The upgrade procedure runs them against the new platform first, lists what would break, and asks before going on.
+  - Each finding names the newest version that fits and the one-step fix, `hammer lock --update <package>` (for course staff, on their courses).
+  - The assignment's staff page shows a badge while a locked package doesn't fit the platform.
 - **Acting on it from the issue or the CLI:** each item shows the same command for a terminal and as an issue comment (`/recipes yank …`). A comment from someone with write access runs the command in an Action, which opens a PR to `recipes` and replies with its link. Arguments are passed as arguments, never through a shell.
 
 ### Network rules
@@ -228,11 +241,11 @@ Each PR updates `docs/ARCHITECTURE.md` for what it ships.
    - then the new repo `pedagog-org/registry-open-vsx`: the interface, its tests against recorded responses, and its image CI;
    - then a pedagog PR mounting it at `registries/open-vsx`, and a `recipes` PR adding the registry recipe with the published digest.
 4. **Registries on the instance** (`feat/instance-registries`) ([detailed plan](2026-12-20-registry-interfaces.md)): store, api routes, `hammer registries`, Deployments, role-aware messages; kind e2e enabling Open VSX.
-5. **The lock** (`feat/assignment-lock`): `assignment.lock`, `hammer lock`, upload's mismatch check, check messages with kinds.
+5. **The lock** (`feat/assignment-lock`): `assignment.lock`, `hammer lock` (versions optional, the platform's VS Code from `provides`, both targets by default), `--update <package>`, upload's mismatch check, check messages with kinds.
 6. **Builds from the lock** (`feat/build-from-lock`): cached and fetched installs, `verify`, session-start installs, timings; replaces the sessions plan's PR 3; kind e2e builds a workspace with basedpyright (cached) and a fetched extension.
 7. **Local testing** (`feat/hammer-test`): `hammer test`, `--validate`, `--online`, `upload --list`, the drift warning, `recipes pull`.
 8. **Setting up** (`feat/hammer-setup`): `hammer setup`, lock import and export formats.
-9. **Audits** (`feat/recipes-audit`): `hammer recipes add|update|yank|clear|audit`, then the weekly Action and comment commands in `recipes`.
+9. **Audits** (`feat/recipes-audit`): `hammer recipes add|update|yank|clear|audit`, `--against` and `--build` for platform upgrades, the upgrade procedure's check, the staff-page badge; then the weekly Action and comment commands in `recipes`.
 10. **Times on the web** (`feat/package-times`): the build table, the practice session start, session-start times, notes with kind icons.
 
 **Later:** the PyPI registry; scheduled instance audits in `jobs`; Cilium host-name rules (after the research).
