@@ -1,8 +1,7 @@
 //! The sessions controller: makes workspace sessions' pods and keeps them in
 //! step with the store. Off unless `PEDAGOG_SESSIONS` turns sessions on.
 //!
-//! Every tick (or sooner, when a start is queued or a session stops), under
-//! an advisory lock (one replica at a time), it:
+//! Every tick (or sooner, when a start is queued or a session stops), it:
 //! - ends attempts whose end has come (the clock is the server's alone);
 //! - stops sessions with no tab for [`IDLE_MS`] (the daemon's heartbeat);
 //!   the idle clock starts when the session's workspace is ready, so one whose
@@ -13,6 +12,11 @@
 //! - deletes every session pod that isn't its live session's (its Service and
 //!   route go with it; the attempt's volume stays);
 //! - admits queued starts, oldest first, while the namespace's quota has room.
+//!
+//! Each of ending, reconciling and every admission takes an advisory lock
+//! (one replica at a time) in a transaction of its own and runs its queries
+//! there: a tick holds one pooled connection at a time, never waiting for a
+//! second while it holds one.
 //!
 //! Each pod's daemon gets the api's address in its environment (session pods
 //! have no DNS) and a fresh token in a Secret only its container mounts; the
@@ -28,6 +32,7 @@ use pedagog_core::recipe::runtime::{self, RuntimeParam};
 use pedagog_k8s::sessions::{PodState, SessionPod, SessionSize, Sessions, pod_name, volume_name};
 use pedagog_k8s::{KubeError, is_refusal};
 use pedagog_store::db::sessions::{self as db, Admitted, Change, Context, EndedHow, StopReason};
+use sqlx::{PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 
 use crate::config::SessionsConfig;
@@ -49,7 +54,7 @@ pub async fn run(state: AppState) {
         return std::future::pending().await;
     };
     loop {
-        if let Err(e) = tick(&state, &sessions, &config).await {
+        if let Err(e) = tick(&state.pool, &sessions, &config).await {
             tracing::warn!(error = %e, "sessions tick failed");
         }
         tokio::select! {
@@ -63,22 +68,59 @@ fn now_ms() -> i64 {
     millis(OffsetDateTime::now_utc())
 }
 
+/// The sessions namespace, as the controller uses it.
+trait Cluster {
+    async fn pods(&self) -> Result<Vec<PodState>, KubeError>;
+    async fn delete(&self, pod: &str) -> Result<(), KubeError>;
+    async fn fits(&self, size: &SessionSize) -> Result<bool, KubeError>;
+    async fn create(
+        &self,
+        pod: &SessionPod,
+        volume_size: &str,
+        token: &str,
+    ) -> Result<(), KubeError>;
+}
+
+impl Cluster for Sessions {
+    async fn pods(&self) -> Result<Vec<PodState>, KubeError> {
+        Sessions::pods(self).await
+    }
+
+    async fn delete(&self, pod: &str) -> Result<(), KubeError> {
+        Sessions::delete(self, pod).await
+    }
+
+    async fn fits(&self, size: &SessionSize) -> Result<bool, KubeError> {
+        Sessions::fits(self, size).await
+    }
+
+    async fn create(
+        &self,
+        pod: &SessionPod,
+        volume_size: &str,
+        token: &str,
+    ) -> Result<(), KubeError> {
+        Sessions::create(self, pod, volume_size, token).await
+    }
+}
+
 async fn tick(
-    state: &AppState,
-    sessions: &Sessions,
+    pool: &PgPool,
+    sessions: &impl Cluster,
     config: &SessionsConfig,
 ) -> anyhow::Result<()> {
-    let mut tx = state.pool.begin().await?;
-    if !db::try_controller_lock(&mut tx).await? {
+    if !end_due(pool).await? {
         return Ok(());
     }
-    end_due(state).await?;
+    let Some(mut tx) = locked(pool).await? else {
+        return Ok(());
+    };
     let pods = sessions.pods().await?;
-    let open = db::open(&state.pool).await?;
+    let open = db::open(&mut *tx).await?;
     for step in reconcile(&open, &pods, now_ms()) {
         let done = match &step {
-            Step::Ready(session) => db::mark_ready(&state.pool, *session).await.map(drop),
-            Step::Stop(session, reason) => db::stop(&state.pool, *session, *reason).await.map(drop),
+            Step::Ready(session) => db::mark_ready_in(&mut tx, *session).await.map(drop),
+            Step::Stop(session, reason) => db::stop_in(&mut tx, *session, *reason).await.map(drop),
             Step::Delete(pod) => {
                 sessions.delete(pod).await?;
                 Ok(())
@@ -89,15 +131,25 @@ async fn tick(
             Err(e) => tracing::warn!(?step, error = %e, "a session step failed"),
         }
     }
-    admit(state, sessions, config, &mut tx).await?;
     tx.commit().await?;
-    Ok(())
+    admit(pool, sessions, config).await
 }
 
-/// End every attempt whose end has come.
-async fn end_due(state: &AppState) -> anyhow::Result<()> {
+/// A transaction holding the controller's lock; `None` if another replica
+/// holds it.
+async fn locked(pool: &PgPool) -> sqlx::Result<Option<Transaction<'static, Postgres>>> {
+    let mut tx = pool.begin().await?;
+    Ok(db::try_controller_lock(&mut tx).await?.then_some(tx))
+}
+
+/// End every attempt whose end has come. False if another replica holds the
+/// lock.
+async fn end_due(pool: &PgPool) -> anyhow::Result<bool> {
+    let Some(mut tx) = locked(pool).await? else {
+        return Ok(false);
+    };
     let now = now_ms();
-    for c in db::open(&state.pool).await? {
+    for c in db::open(&mut *tx).await? {
         match c.ending(now) {
             Ok(Some((end, by))) if end <= now => {
                 let how = match by {
@@ -109,7 +161,7 @@ async fn end_due(state: &AppState) -> anyhow::Result<()> {
                     actor: None,
                     details: &details,
                 };
-                if db::end(&state.pool, c.attempt.id, how, None, change).await? {
+                if db::end_in(&mut tx, c.attempt.id, how, None, change).await? {
                     tracing::info!(attempt = c.attempt.id, %how, "attempt ended");
                 }
             }
@@ -117,7 +169,8 @@ async fn end_due(state: &AppState) -> anyhow::Result<()> {
             Err(e) => tracing::warn!(attempt = c.attempt.id, error = %e, "can't read its clock"),
         }
     }
-    Ok(())
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// One thing to do to bring the cluster and the store in step.
@@ -168,19 +221,21 @@ fn reconcile(open: &[Context], pods: &[PodState], now: i64) -> Vec<Step> {
     steps
 }
 
-/// Admit queued starts while the quota has room.
+/// Admit queued starts while the quota has room, each under the lock (room
+/// is read under it, so two replicas can't both see it).
 async fn admit(
-    state: &AppState,
-    sessions: &Sessions,
+    pool: &PgPool,
+    sessions: &impl Cluster,
     config: &SessionsConfig,
-    tx: &mut sqlx::PgConnection,
 ) -> anyhow::Result<()> {
     let mut api = None;
     for _ in 0..ADMIT_PER_TICK {
+        let Some(mut claim) = locked(pool).await? else {
+            return Ok(());
+        };
         if !sessions.fits(&SessionSize::default()).await? {
             return Ok(());
         }
-        let mut claim = sqlx::Connection::begin(&mut *tx).await?;
         let Some(next) = db::claim_next(&mut claim).await? else {
             return Ok(());
         };
@@ -195,7 +250,7 @@ async fn admit(
             Ok(pod) => pod,
             Err(why) => {
                 claim.commit().await?;
-                fail(state, session.id, &why).await;
+                fail(pool, session.id, &why).await;
                 continue;
             }
         };
@@ -213,7 +268,7 @@ async fn admit(
             }
             Err(e) if is_refusal(&e) && !exceeds_quota(&e) => {
                 claim.commit().await?;
-                fail(state, session.id, &e.to_string()).await;
+                fail(pool, session.id, &e.to_string()).await;
             }
             Err(e) => {
                 drop(claim);
@@ -230,9 +285,9 @@ fn exceeds_quota(e: &KubeError) -> bool {
     matches!(e, KubeError::Api(s) if s.code == 403 && s.message.contains("exceeded quota"))
 }
 
-async fn fail(state: &AppState, session: i64, why: &str) {
+async fn fail(pool: &PgPool, session: i64, why: &str) {
     tracing::warn!(session, why, "a session can't start");
-    if let Err(e) = db::stop(&state.pool, session, StopReason::Failed).await {
+    if let Err(e) = db::stop(pool, session, StopReason::Failed).await {
         tracing::warn!(session, error = %e, "stopping it failed");
     }
 }
@@ -520,6 +575,151 @@ mod tests {
         assert_eq!(a.len(), 64);
         assert_eq!(hash_token(&a), hash_token(&a));
         assert_ne!(hash_token(&a), a);
+    }
+
+    /// A namespace with room for every pod, which become ready when told.
+    #[derive(Default)]
+    struct Fake {
+        pods: std::sync::Mutex<Vec<PodState>>,
+    }
+
+    impl Fake {
+        fn names(&self) -> Vec<String> {
+            let pods = self.pods.lock().unwrap();
+            pods.iter().map(|p| p.name.clone()).collect()
+        }
+
+        fn ready(&self) {
+            for p in self.pods.lock().unwrap().iter_mut() {
+                p.ready = true;
+            }
+        }
+    }
+
+    impl Cluster for Fake {
+        async fn pods(&self) -> Result<Vec<PodState>, KubeError> {
+            Ok(self.pods.lock().unwrap().clone())
+        }
+
+        async fn delete(&self, pod: &str) -> Result<(), KubeError> {
+            self.pods.lock().unwrap().retain(|p| p.name != pod);
+            Ok(())
+        }
+
+        async fn fits(&self, _: &SessionSize) -> Result<bool, KubeError> {
+            Ok(true)
+        }
+
+        async fn create(&self, p: &SessionPod, _: &str, _: &str) -> Result<(), KubeError> {
+            let made = PodState {
+                made_ms: Some(now_ms()),
+                ..pod(p.session, false, false)
+            };
+            self.pods.lock().unwrap().push(made);
+            Ok(())
+        }
+    }
+
+    /// Alice's queued start at a workspace assignment; returns (attempt, session).
+    async fn queued(pool: &PgPool) -> anyhow::Result<(i64, i64)> {
+        use pedagog_store::db::{accounts, assignments as builds};
+        use pedagog_store::{BuildSettings, Isolation, PlatformKind, ValidationStatus};
+
+        sqlx::query("INSERT INTO courses (id, name) VALUES ('c', 'C')")
+            .execute(pool)
+            .await?;
+        let a = builds::upsert_assignment(pool, "c", "ws", "Workspace").await?;
+        let up = builds::record_upload(pool, a.id, "tree", "k", 1).await?;
+        let settings = BuildSettings {
+            platform: PlatformKind::Workspace,
+            isolation: Isolation::Process,
+            egress: r#"{"mode":"deny"}"#.into(),
+            submission: "{}".into(),
+        };
+        let build = builds::start_build(
+            pool,
+            &builds::NewBuild {
+                assignment_id: a.id,
+                upload_id: up.id,
+                image_hash: "img",
+                image_ref: "reg/ws:1",
+                session_image_ref: Some("reg/ws:1-session"),
+                settings: &settings,
+                policy: "{}",
+                runtime_params: "[]",
+                uploaded_by: None,
+                rebuild_of: None,
+            },
+        )
+        .await?;
+        builds::finish_build(pool, build, true, None).await?;
+        builds::finish_validation(pool, build, ValidationStatus::Skipped, None, &[]).await?;
+        let alice = accounts::upsert_user(pool, "alice@ufl.edu", "").await?.id;
+        let start = db::Start {
+            assignment_id: a.id,
+            user_id: alice,
+            build_id: build,
+            host: "aaaa",
+            attempts: pedagog_core::recipe::limits::Limit::Unlimited,
+        };
+        let session = db::start(pool, &start)
+            .await?
+            .map_err(|r| anyhow::anyhow!("{r:?}"))?
+            .session()
+            .expect("queued");
+        let attempt = db::session(pool, session).await?.expect("it").attempt.id;
+        Ok((attempt, session))
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn a_tick_needs_only_one_pooled_connection(pool: PgPool) -> anyhow::Result<()> {
+        let real = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(pedagog_store::db::MAX_CONNECTIONS)
+            .acquire_timeout(Duration::from_secs(2))
+            .connect_with((*pool.connect_options()).clone())
+            .await?;
+        let (attempt, session) = queued(&real).await?;
+        let config = SessionsConfig {
+            namespace: "pedagog-sessions".into(),
+            domain: "ws.localhost".into(),
+            api: "127.0.0.1:8080".into(),
+            volume_size: "1Gi".into(),
+            daemon_image: "reg/pedagog/daemon:dev".into(),
+        };
+        let cluster = Fake::default();
+        // The rest of the pool is busy (requests, other controllers' ticks).
+        let mut busy = Vec::new();
+        for _ in 1..pedagog_store::db::MAX_CONNECTIONS {
+            busy.push(real.acquire().await?);
+        }
+        let s = async |id| db::session(&real, id).await.map(|c| c.expect("it"));
+
+        let mut other = sqlx::Connection::begin(&mut *busy[0]).await?;
+        assert!(db::try_controller_lock(&mut other).await?);
+        tick(&real, &cluster, &config).await?;
+        assert!(cluster.names().is_empty(), "another replica has the lock");
+        other.rollback().await?;
+
+        tick(&real, &cluster, &config).await?;
+        assert_eq!(cluster.names(), [pod_name(session)], "admitted");
+        let admitted = s(session).await?.session.expect("live");
+        assert_eq!(admitted.pod, Some(pod_name(session)));
+
+        cluster.ready();
+        tick(&real, &cluster, &config).await?;
+        assert!(s(session).await?.session.expect("live").ready_ms.is_some());
+
+        db::set_end(&real, attempt, now_ms() - 1, Change::default()).await?;
+        tick(&real, &cluster, &config).await?;
+        let ended = s(session).await?;
+        assert_eq!(ended.attempt.state, db::AttemptState::Ended);
+        assert_eq!(
+            ended.session.expect("its last").stop_reason,
+            Some(StopReason::Ended)
+        );
+        assert!(cluster.names().is_empty(), "its pod is deleted");
+        drop(busy);
+        Ok(())
     }
 
     #[tokio::test]

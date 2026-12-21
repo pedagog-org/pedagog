@@ -32,15 +32,15 @@ const LOG_TAIL: usize = 4000;
 /// Start a released run: record it as grading and create its Job, in the
 /// caller's release transaction.
 pub async fn launch(state: &AppState, conn: &mut PgConnection, run: i64) -> Result<(), Launch> {
-    let ctx = db::run_context(&state.pool, run)
+    let ctx = db::run_context(&mut *conn, run)
         .await
         .map_err(Launch::transient)?
         .ok_or_else(|| Launch::permanent(format!("grading run {run} is missing")))?;
-    let build = builds_db::build_by_id(&state.pool, ctx.build_id)
+    let build = builds_db::build_by_id(&mut *conn, ctx.build_id)
         .await
         .map_err(Launch::transient)?
         .ok_or_else(|| Launch::permanent(format!("build {} is missing", ctx.build_id)))?;
-    let settings = settings_of(state, &build)
+    let settings = settings_of(state, &mut *conn, &build)
         .await
         .map_err(Launch::permanent)?;
     let key = JobKey::grading(&job_id(&ctx.course_id, &ctx.slug), run);

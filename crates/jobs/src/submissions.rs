@@ -754,11 +754,16 @@ async fn current_settings(
             ),
         )
     })?;
-    let build = builds_db::build_by_id(&state.pool, build_id)
+    let mut conn = state
+        .pool
+        .acquire()
+        .await
+        .map_err(|e| internal("reading the build", e))?;
+    let build = builds_db::build_by_id(&mut *conn, build_id)
         .await
         .map_err(|e| internal("reading the build", e))?
         .ok_or_else(|| internal("reading the build", format!("build {build_id} is missing")))?;
-    let settings = settings_of(state, &build)
+    let settings = settings_of(state, &mut conn, &build)
         .await
         .map_err(|e| internal("reading the build's settings", e))?;
     Ok((build_id, settings))

@@ -220,7 +220,7 @@ pub async fn make_current(
             let upload = db::get_upload(&state.pool, upload_id)
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("build {build} has no upload {upload_id}"))?;
-            let mut plan = plan_for(state, &upload).await?;
+            let mut plan = plan_for(state, &state.pool, &upload).await?;
             plan.uploaded_by = by;
             plan.rebuild_of = Some(build);
             let Decision::Dispatched { build_id } = dispatch(state, plan).await?;
@@ -416,11 +416,11 @@ pub async fn launch_validation(
     conn: &mut PgConnection,
     build_id: i64,
 ) -> Result<(), Launch> {
-    let build = db::build_by_id(&state.pool, build_id)
+    let build = db::build_by_id(&mut *conn, build_id)
         .await
         .map_err(Launch::transient)?
         .ok_or_else(|| Launch::permanent(format!("build {build_id} is missing")))?;
-    let settings = settings_of(state, &build)
+    let settings = settings_of(state, &mut *conn, &build)
         .await
         .map_err(Launch::permanent)?;
     let deadline = state.config.validation.deadline;
@@ -537,7 +537,7 @@ pub fn judge(uploaded: Option<&[u8]>) -> Verdict {
 pub async fn reconcile(state: &AppState) -> anyhow::Result<()> {
     for build in db::in_flight(&state.pool).await? {
         let upload = upload_of(state, &build).await?;
-        let plan = match plan_for(state, &upload).await {
+        let plan = match plan_for(state, &state.pool, &upload).await {
             Ok(plan) => plan,
             Err(e) => {
                 let message = format!("can't resume after a restart: {e}");
@@ -574,7 +574,7 @@ pub async fn reconcile(state: &AppState) -> anyhow::Result<()> {
         spawn(state, build.id, plan, from);
     }
     for upload in db::uploads_without_builds(&state.pool).await? {
-        match plan_for(state, &upload).await {
+        match plan_for(state, &state.pool, &upload).await {
             Ok(plan) => {
                 let decision = dispatch(state, plan).await?;
                 tracing::info!(
@@ -598,8 +598,12 @@ async fn upload_of(state: &AppState, build: &AssignmentBuild) -> anyhow::Result<
 }
 
 /// Re-derives an upload's plan from its stored archive.
-pub(crate) async fn plan_for(state: &AppState, upload: &AssignmentUpload) -> anyhow::Result<Plan> {
-    let assignment = db::assignment_by_id(&state.pool, upload.assignment_id)
+pub(crate) async fn plan_for<'e>(
+    state: &AppState,
+    db: impl sqlx::PgExecutor<'e>,
+    upload: &AssignmentUpload,
+) -> anyhow::Result<Plan> {
+    let assignment = db::assignment_by_id(db, upload.assignment_id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("upload {} has no assignment", upload.id))?;
     let bytes = state.objects.get(&upload.object_key).await?;

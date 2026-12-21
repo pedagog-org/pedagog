@@ -8,7 +8,9 @@
 //! or a pod not yet scheduled) and the optional ceiling allows, claim the next
 //! run and create its Job in the same transaction. A Job that can't be created
 //! leaves the run queued for the next tick; a run that can never start is
-//! ended so it doesn't block the queue.
+//! ended so it doesn't block the queue. What a release reads goes through
+//! its transaction's connection: holding it while asking the pool for another
+//! could wait forever.
 //!
 //! The interface (enqueue in `store::db::queue`, release here) is what Kueue
 //! would replace for multi-course fair sharing.
