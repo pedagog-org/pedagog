@@ -156,6 +156,10 @@ enum Task {
         /// Instead, bring the seed to origin/main now (minutes when cold).
         #[arg(long)]
         refresh: bool,
+        /// Instead, print checkouts per seed commit (target/seed/uses.log)
+        /// and what each seeded worktree has written since its clone.
+        #[arg(long, conflicts_with_all = ["force", "refresh"])]
+        stats: bool,
     },
     /// Build and test `registries/<ID>` against this checkout's contract crate
     /// (crates/registry) instead of its git pin, then restore its Cargo.lock.
@@ -557,7 +561,8 @@ fn run(task: Task) -> Result<()> {
             into,
             force,
             refresh,
-        } => seed::seed_target(into.as_deref(), force, refresh),
+            stats,
+        } => seed::seed_target(into.as_deref(), force, refresh, stats),
         Task::E2e {
             reuse,
             web_dev,

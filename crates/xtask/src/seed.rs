@@ -86,15 +86,30 @@ impl Seed {
     fn log(&self) -> PathBuf {
         self.dir.join("refresh.log")
     }
+    /// One [`Use`] per line.
+    fn uses(&self) -> PathBuf {
+        self.dir.join("uses.log")
+    }
+    /// The commit `target` was built at, written by a refresh.
+    fn commit(&self) -> PathBuf {
+        self.dir.join("commit")
+    }
 }
 
-pub(crate) fn seed_target(into: Option<&Path>, force: bool, refresh: bool) -> Result<()> {
+pub(crate) fn seed_target(
+    into: Option<&Path>,
+    force: bool,
+    refresh: bool,
+    stats: bool,
+) -> Result<()> {
     let here = match into {
         Some(dir) => dir.to_path_buf(),
         None => std::env::current_dir().map_err(|e| e.to_string())?,
     };
     let main = main_checkout_of(&here)?;
-    if refresh {
+    if stats {
+        print_stats(&main)
+    } else if refresh {
         refresh_seed(&main)
     } else {
         seed_into(&here, &main, force)
@@ -154,8 +169,9 @@ fn seed_into(here: &Path, main: &Path, force: bool) -> Result<()> {
     if force && target.exists() {
         fs::remove_dir_all(&target).map_err(|e| format!("{}: {e}", target.display()))?;
     }
-    let started = Instant::now();
+    let (at, started) = (SystemTime::now(), Instant::now());
     clone_tree(&seed.target(), &target, Some(CLONE_BUDGET))?;
+    let clone = started.elapsed();
     let touched = match touch_sources(&into) {
         Ok(n) => n,
         Err(e) => {
@@ -167,9 +183,231 @@ fn seed_into(here: &Path, main: &Path, force: bool) -> Result<()> {
     eprintln!(
         "seed: {} cloned from the seed in {:.1}s and {touched} sources touched: dependencies are reused, our crates rebuild once",
         target.display(),
-        started.elapsed().as_secs_f64()
+        clone.as_secs_f64()
+    );
+    let used = Use {
+        at,
+        worktree: into,
+        commit: seed_commit(&seed),
+        clone,
+    };
+    if let Err(e) = append_use(&seed, &used) {
+        eprintln!("warning: seed: couldn't log this use: {e}");
+    }
+    Ok(())
+}
+
+/// One seeding, as a line of `uses.log`.
+#[derive(Debug, PartialEq, Eq)]
+struct Use {
+    /// When the clone started.
+    at: SystemTime,
+    worktree: PathBuf,
+    commit: String,
+    clone: Duration,
+}
+
+impl Use {
+    fn line(&self) -> String {
+        format!(
+            "{}\t{}\t{}\t{:.1}s\n",
+            rfc3339(self.at),
+            self.worktree.display(),
+            self.commit,
+            self.clone.as_secs_f64()
+        )
+    }
+
+    fn parse(line: &str) -> Option<Self> {
+        let mut fields = line.split('\t');
+        let at = parse_rfc3339(fields.next()?)?;
+        let worktree = PathBuf::from(fields.next()?);
+        let commit = fields.next()?.to_owned();
+        let clone = fields.next()?.strip_suffix('s')?.parse().ok()?;
+        Some(Self {
+            at,
+            worktree,
+            commit,
+            clone: Duration::try_from_secs_f64(clone).ok()?,
+        })
+    }
+}
+
+/// Seeds built before `commit` was written: the seed worktree's HEAD, which a
+/// running refresh may already have moved on.
+fn seed_commit(seed: &Seed) -> String {
+    fs::read_to_string(seed.commit())
+        .map(|c| c.trim().to_owned())
+        .or_else(|_| git_out(&seed.src(), &["rev-parse", "--short=12", "HEAD"]))
+        .unwrap_or_else(|_| "unknown".into())
+}
+
+/// A single short `O_APPEND` write, so concurrent seedings don't interleave.
+fn append_use(seed: &Seed, used: &Use) -> Result<()> {
+    use std::io::Write;
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(seed.uses())
+        .and_then(|mut f| f.write_all(used.line().as_bytes()))
+        .map_err(|e| format!("{}: {e}", seed.uses().display()))
+}
+
+/// `2026-12-20T09:05:00Z`, in UTC to the second.
+fn rfc3339(t: SystemTime) -> String {
+    let secs = t
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let (y, m, d) = civil_from_days((secs / 86_400) as i64);
+    let s = secs % 86_400;
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        s / 3600,
+        s / 60 % 60,
+        s % 60
+    )
+}
+
+/// What [`rfc3339`] writes.
+fn parse_rfc3339(s: &str) -> Option<SystemTime> {
+    let b = s.as_bytes();
+    let shape = b.len() == 20
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b[13] == b':'
+        && b[16] == b':'
+        && b[19] == b'Z';
+    if !shape {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let days = days_from_civil(num(0..4)?, num(5..7)?, num(8..10)?);
+    let secs = days * 86_400 + num(11..13)? * 3600 + num(14..16)? * 60 + num(17..19)?;
+    Some(SystemTime::UNIX_EPOCH + Duration::from_secs(u64::try_from(secs).ok()?))
+}
+
+// Howard Hinnant's civil-calendar algorithms (proleptic Gregorian).
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// `seed-target --stats`: checkouts per seed commit, and what each seeded
+/// worktree has written since its clone.
+fn print_stats(main: &Path) -> Result<()> {
+    let seed = Seed::new(main);
+    let log = match fs::read_to_string(seed.uses()) {
+        Ok(log) => log,
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            println!("no seeded checkouts yet ({})", seed.uses().display());
+            return Ok(());
+        }
+        Err(e) => return Err(format!("{}: {e}", seed.uses().display())),
+    };
+    let uses: Vec<Use> = log.lines().filter_map(Use::parse).collect();
+    println!("checkouts per seed commit ({}):", seed.uses().display());
+    for (commit, n) in per_commit(&uses) {
+        println!("  {commit}  {n}");
+    }
+    println!("written in each worktree's target/ since its clone:");
+    for used in latest_per_worktree(&uses) {
+        let target = used.worktree.join("target");
+        let written = match written_since(&target, used.at) {
+            Ok(bytes) => human(bytes),
+            Err(e) if e.kind() == ErrorKind::NotFound => "(gone)".into(),
+            Err(e) => format!("({e})"),
+        };
+        println!(
+            "  {written:>9}  {}  (seeded {}, {})",
+            used.worktree.display(),
+            rfc3339(used.at),
+            used.commit
+        );
+    }
+    println!(
+        "(files modified after the clone, by mtime, hard links once: an upper bound on private \
+         blocks, as a file changed in place counts whole. Not `du`, which counts the clone's \
+         shared blocks in every worktree. A refresh deletes the old seed, after which the blocks \
+         a worktree shared with it are its alone, uncounted here.)"
     );
     Ok(())
+}
+
+/// Checkouts per seed commit, in the order the commits were first seeded.
+fn per_commit(uses: &[Use]) -> Vec<(&str, usize)> {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for used in uses {
+        match counts.iter_mut().find(|(c, _)| *c == used.commit) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((&used.commit, 1)),
+        }
+    }
+    counts
+}
+
+/// Each worktree's last seeding (`--force` replaces its target/).
+fn latest_per_worktree(uses: &[Use]) -> Vec<&Use> {
+    let mut latest: Vec<&Use> = Vec::new();
+    for used in uses {
+        latest.retain(|u| u.worktree != used.worktree);
+        latest.push(used);
+    }
+    latest
+}
+
+/// Bytes allocated to files under `dir` modified at or after `since`. A clone
+/// keeps the seed's mtimes, so those are the files written after it.
+fn written_since(dir: &Path, since: SystemTime) -> std::io::Result<u64> {
+    use std::collections::HashSet;
+    use std::os::unix::fs::MetadataExt;
+    let (mut total, mut seen, mut dirs) = (0, HashSet::new(), vec![dir.to_path_buf()]);
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            if meta.is_dir() {
+                dirs.push(entry.path());
+            } else if meta.is_file()
+                && meta.modified()? >= since
+                && seen.insert((meta.dev(), meta.ino()))
+            {
+                total += meta.blocks() * 512;
+            }
+        }
+    }
+    Ok(total)
+}
+
+fn human(bytes: u64) -> String {
+    let units = ["B", "KB", "MB", "GB", "TB"];
+    let mut n = bytes as f64;
+    let mut unit = 0;
+    while n >= 1000.0 && unit + 1 < units.len() {
+        n /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{n:.1} {}", units[unit])
+    }
 }
 
 /// Seeding goes into a worktree's own, absent `target/`.
@@ -386,14 +624,15 @@ fn refresh_seed(main: &Path) -> Result<()> {
         ));
     }
     let stamp = stamp(&seed.src(), "HEAD")?;
+    let head = git_out(&seed.src(), &["rev-parse", "--short=12", "HEAD"])?;
     let _ = fs::remove_dir_all(seed.old());
     if seed.target().exists() {
         fs::rename(seed.target(), seed.old()).map_err(|e| e.to_string())?;
     }
     fs::rename(seed.next(), seed.target()).map_err(|e| e.to_string())?;
     fs::write(seed.stamp(), stamp).map_err(|e| e.to_string())?;
+    fs::write(seed.commit(), &head).map_err(|e| e.to_string())?;
     let _ = fs::remove_dir_all(seed.old());
-    let head = git_out(&seed.src(), &["rev-parse", "--short=12", "HEAD"])?;
     println!(
         "seed: {} built at origin/main ({head}) in {:.0}s",
         seed.target().display(),
@@ -651,6 +890,100 @@ mod tests {
         touch_sources(&worktree).unwrap();
         assert_eq!(probe_says(&worktree, &target), "worktree");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn used(at: u64, worktree: &str, commit: &str) -> Use {
+        Use {
+            at: SystemTime::UNIX_EPOCH + Duration::from_secs(at),
+            worktree: worktree.into(),
+            commit: commit.into(),
+            clone: Duration::from_millis(13_100),
+        }
+    }
+
+    #[test]
+    fn timestamps_are_rfc3339_in_utc_and_read_back() {
+        let at = |s| SystemTime::UNIX_EPOCH + Duration::from_secs(s);
+        assert_eq!(rfc3339(at(0)), "1970-01-01T00:00:00Z");
+        assert_eq!(rfc3339(at(951_782_400)), "2000-02-29T00:00:00Z");
+        assert_eq!(rfc3339(at(1_797_800_645)), "2026-12-20T21:04:05Z");
+        for secs in [0, 951_782_400, 1_797_800_645, 4_102_444_799] {
+            assert_eq!(parse_rfc3339(&rfc3339(at(secs))), Some(at(secs)));
+        }
+        assert_eq!(parse_rfc3339("2026-12-20 21:04:05Z"), None);
+        assert_eq!(parse_rfc3339("2026-12-20T21:04:05+01:00"), None);
+    }
+
+    #[test]
+    fn a_use_is_one_line_that_reads_back() {
+        let u = used(
+            1_797_800_645,
+            "/code/pedagog/.claude/worktrees/a 1",
+            "84ce703aaaaa",
+        );
+        assert_eq!(
+            u.line(),
+            "2026-12-20T21:04:05Z\t/code/pedagog/.claude/worktrees/a 1\t84ce703aaaaa\t13.1s\n"
+        );
+        assert_eq!(Use::parse(u.line().trim_end()), Some(u));
+        assert_eq!(Use::parse("garbage"), None);
+    }
+
+    #[test]
+    fn uses_append_to_the_seeds_log() {
+        let dir = scratch("uses");
+        let seed = Seed { dir: dir.clone() };
+        append_use(&seed, &used(1, "/a", "c1")).unwrap();
+        append_use(&seed, &used(2, "/b", "c1")).unwrap();
+        let log = fs::read_to_string(seed.uses()).unwrap();
+        let uses: Vec<Use> = log.lines().filter_map(Use::parse).collect();
+        assert_eq!(uses, [used(1, "/a", "c1"), used(2, "/b", "c1")]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn stats_count_checkouts_per_commit_and_each_worktrees_last_seeding() {
+        let uses = [
+            used(1, "/a", "c1"),
+            used(2, "/b", "c1"),
+            used(3, "/a", "c2"),
+            used(4, "/c", "c1"),
+        ];
+        assert_eq!(per_commit(&uses), [("c1", 3), ("c2", 1)]);
+        let latest: Vec<_> = latest_per_worktree(&uses)
+            .iter()
+            .map(|u| (u.worktree.to_str().unwrap(), u.commit.as_str()))
+            .collect();
+        assert_eq!(latest, [("/b", "c1"), ("/a", "c2"), ("/c", "c1")]);
+    }
+
+    #[test]
+    fn written_bytes_skip_cloned_files_and_count_hard_links_once() {
+        let dir = scratch("written");
+        fs::create_dir_all(dir.join("debug/deps")).unwrap();
+        let cloned = dir.join("debug/deps/libdep.rlib");
+        fs::write(&cloned, vec![0; 100_000]).unwrap();
+        let y2k = SystemTime::UNIX_EPOCH + Duration::from_secs(946_684_800);
+        File::open(&cloned).unwrap().set_modified(y2k).unwrap();
+        let clone_at = SystemTime::now() - Duration::from_secs(1);
+        assert_eq!(written_since(&dir, clone_at).unwrap(), 0);
+
+        let built = dir.join("debug/deps/probe-1");
+        fs::write(&built, vec![1; 50_000]).unwrap();
+        fs::hard_link(&built, dir.join("debug/probe")).unwrap();
+        let written = written_since(&dir, clone_at).unwrap();
+        // Allocated blocks: at least the bytes, at most a block more.
+        assert!((50_000..50_000 + 16_384).contains(&written), "{written}");
+        assert!(written_since(&dir.join("missing"), clone_at).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sizes_are_human() {
+        assert_eq!(human(0), "0 B");
+        assert_eq!(human(999), "999 B");
+        assert_eq!(human(1_500), "1.5 KB");
+        assert_eq!(human(2_345_000_000), "2.3 GB");
     }
 
     #[test]
