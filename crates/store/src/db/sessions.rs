@@ -500,6 +500,16 @@ pub async fn by_token(pool: &PgPool, token_hash: &str) -> sqlx::Result<Option<Co
     .transpose()
 }
 
+/// The session, live or stopped, whose token has this hash (a stopped
+/// session's daemon may still send its attempt's final copy).
+pub async fn by_any_token(pool: &PgPool, token_hash: &str) -> sqlx::Result<Option<Context>> {
+    select_contexts!("s.token_hash = $1", "WHERE s.id IS NOT NULL", token_hash)
+        .fetch_optional(pool)
+        .await?
+        .map(ContextRow::context)
+        .transpose()
+}
+
 /// `user`'s latest attempt at an assignment, with its latest session.
 pub async fn latest(pool: &PgPool, assignment_id: i64, user: i64) -> sqlx::Result<Option<Context>> {
     select_contexts!(
@@ -560,6 +570,8 @@ pub struct Admitted {
     pub runtime_params: Option<String>,
     /// The attempt's volume, if it has one already.
     pub volume: Option<String>,
+    /// That build's `snapshot.exclude` (JSON).
+    pub snapshot_exclude: Option<String>,
 }
 
 /// Take the oldest waiting start off the queue (in the caller's
@@ -590,7 +602,8 @@ pub async fn claim_next(conn: &mut PgConnection) -> sqlx::Result<Option<Admitted
         return Ok(None);
     };
     let build = sqlx::query!(
-        r#"SELECT b.session_image_ref, b.runtime_params::text AS "runtime_params?", a.volume
+        r#"SELECT b.session_image_ref, b.runtime_params::text AS "runtime_params?", a.volume,
+                  b.snapshot_exclude::text AS "snapshot_exclude?"
              FROM attempts a LEFT JOIN assignment_builds b ON b.id = a.build_id
             WHERE a.id = $1"#,
         attempt
@@ -602,6 +615,7 @@ pub async fn claim_next(conn: &mut PgConnection) -> sqlx::Result<Option<Admitted
         image: build.session_image_ref,
         runtime_params: build.runtime_params,
         volume: build.volume,
+        snapshot_exclude: build.snapshot_exclude,
     }))
 }
 

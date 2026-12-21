@@ -1,6 +1,6 @@
 //! Postgres access (`feature = "db"`): generic pool/migration infra here, the
 //! per-domain queries in submodules (`accounts`, `builds`, `assignments`,
-//! `submissions`, `queue`, `sessions`, `registries`).
+//! `submissions`, `queue`, `sessions`, `snapshots`, `registries`).
 
 use std::str::FromStr;
 
@@ -19,6 +19,7 @@ pub mod policies;
 pub mod queue;
 pub mod registries;
 pub mod sessions;
+pub mod snapshots;
 pub mod submissions;
 
 /// Max pooled connections for a single service replica.
@@ -253,6 +254,15 @@ mod tests {
         .expect("schema")
     }
 
+    /// Every migration's version, in order.
+    fn versions() -> Vec<i64> {
+        MIGRATOR
+            .iter()
+            .filter(|m| m.migration_type.is_up_migration())
+            .map(|m| m.version)
+            .collect()
+    }
+
     #[sqlx::test(migrations = false)]
     async fn every_migration_s_down_undoes_its_up(pool: PgPool) -> Result<(), DownError> {
         let empty = schema(&pool).await;
@@ -282,7 +292,7 @@ mod tests {
         assert_eq!(previous, latest_migration());
 
         let full = schema(&pool).await;
-        let all: Vec<i64> = (1..=latest_migration()).rev().collect();
+        let all: Vec<i64> = versions().into_iter().rev().collect();
         assert_eq!(
             migrate_down(&pool, 0, false).await?,
             all,
@@ -299,6 +309,10 @@ mod tests {
         pool: PgPool,
     ) -> Result<(), DownError> {
         let latest = latest_migration();
+        // Numbers may skip one taken by another branch.
+        let [.., third, second, _] = versions()[..] else {
+            panic!("fewer than three migrations");
+        };
         assert!(matches!(
             migrate_down(&pool, latest + 1, false).await,
             Err(DownError::Migrate(MigrateError::VersionNotPresent(v))) if v == latest + 1
@@ -308,11 +322,8 @@ mod tests {
             Err(DownError::Migrate(MigrateError::VersionNotPresent(-1)))
         ));
         assert_eq!(migrate_down(&pool, latest, false).await?, [] as [i64; 0]);
-        assert_eq!(
-            migrate_down(&pool, latest - 2, false).await?,
-            [latest, latest - 1]
-        );
-        assert_eq!(applied(&pool).await?.last(), Some(&(latest - 2)));
+        assert_eq!(migrate_down(&pool, third, false).await?, [latest, second]);
+        assert_eq!(applied(&pool).await?.last(), Some(&third));
         run_migrations(&pool).await?;
         assert_eq!(applied(&pool).await?.last(), Some(&latest));
         Ok(())
