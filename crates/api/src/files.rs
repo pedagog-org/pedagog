@@ -35,8 +35,8 @@ use pedagog_core::api::{
 };
 use pedagog_core::recipe::policy::Rules;
 use pedagog_core::snapshot::{biggest, over_limit};
-use pedagog_store::db::sessions::{AttemptState, Context};
-use pedagog_store::db::snapshots::{self as db, NewSnapshot, SnapshotRow};
+use pedagog_store::db::sessions::{AttemptState, Context, StopReason};
+use pedagog_store::db::snapshots::{self as db, NewSnapshot, SnapshotRow, Taken};
 use pedagog_store::objects::{Objects, workspace_file_key, workspace_manifest_key};
 use sha2::{Digest, Sha256};
 
@@ -77,14 +77,26 @@ impl Manifests {
 struct Holder {
     c: Context,
     live: bool,
-    /// Its attempt has its final copy.
-    has_final: bool,
+    taken: Taken,
 }
 
 impl Holder {
-    /// A stopped session may only send its ended attempt's final copy.
+    /// A stopped session may only send its ended attempt's final copy, or,
+    /// stopped for idle, one last checkpoint.
     fn may_send_final(&self) -> bool {
-        !self.live && self.c.attempt.state == AttemptState::Ended && !self.has_final
+        !self.live && self.c.attempt.state == AttemptState::Ended && !self.taken.final_copy
+    }
+
+    fn may_send_stop_checkpoint(&self) -> bool {
+        let idle = self
+            .c
+            .session
+            .as_ref()
+            .is_some_and(|s| s.stop_reason == Some(StopReason::Idle));
+        !self.live
+            && idle
+            && self.c.attempt.state != AttemptState::Ended
+            && !self.taken.stop_checkpoint
     }
 
     fn live(self) -> Result<Self, ApiError> {
@@ -110,7 +122,7 @@ fn objects(state: &AppState) -> Result<&Objects, ApiError> {
 
 async fn holder(state: &AppState, headers: &HeaderMap) -> Result<Holder, ApiError> {
     let hash = hash_token(&daemon_token(headers)?);
-    let (c, has_final) = db::by_any_token(&state.pool, &hash)
+    let (c, taken) = db::by_any_token(&state.pool, &hash)
         .await
         .map_err(|e| internal("reading the session", e))?
         .ok_or_else(|| unauthorized("this session has stopped, or the token isn't one"))?;
@@ -121,8 +133,8 @@ async fn holder(state: &AppState, headers: &HeaderMap) -> Result<Holder, ApiErro
         ));
     }
     let live = c.session.as_ref().is_some_and(|s| s.stopped_ms.is_none());
-    let h = Holder { c, live, has_final };
-    if h.live || h.may_send_final() {
+    let h = Holder { c, live, taken };
+    if h.live || h.may_send_final() || h.may_send_stop_checkpoint() {
         Ok(h)
     } else {
         Err(unauthorized(
@@ -199,13 +211,14 @@ pub async fn upload(
     let objects = objects(&state)?;
     let h = holder(&state, &headers).await?;
     let c = match body.kind {
-        SnapshotKind::Final if h.live => {
+        SnapshotKind::Final if h.may_send_final() => h.c,
+        SnapshotKind::Final => {
             return Err(refused(
                 StatusCode::CONFLICT,
                 "the final copy is taken once the attempt has ended",
             ));
         }
-        SnapshotKind::Final => h.c,
+        SnapshotKind::Checkpoint if h.may_send_stop_checkpoint() => h.c,
         _ => h.live()?.c,
     };
     let manifest = checked(body.manifest)?;
@@ -280,7 +293,7 @@ pub async fn put_blob(
     if !is_hash(&sha256) {
         return Err(refused(StatusCode::BAD_REQUEST, "that isn't a SHA-256"));
     }
-    let largest = if h.live {
+    let largest = if h.live || h.may_send_stop_checkpoint() {
         rules(&h.c)?.snapshot_limit.get()
     } else {
         LARGEST_FINAL_FILE
@@ -762,6 +775,38 @@ mod tests {
             snapshot(&url, t, "final", &files).await.0,
             401,
             "taken: the token is done"
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn an_idle_stop_takes_one_last_checkpoint(pool: PgPool) -> sqlx::Result<()> {
+        let policy = serde_json::json!({"workspace": {"snapshot_limit": "1KB"}});
+        let (url, id) = alices_session(&pool, Some(policy)).await;
+        store::stop(&pool, id, store::StopReason::Idle).await?;
+        let t = "daemon-token";
+        let big = [entry("main.py", &[b'x'; 2000])];
+        assert_eq!(
+            snapshot(&url, t, "checkpoint", &big).await.0,
+            413,
+            "the limit still holds"
+        );
+        assert_eq!(snapshot(&url, t, "final", &big).await.0, 409, "not ended");
+        assert_eq!(snapshot(&url, t, "submit", &big).await.0, 401);
+        let files = [entry("main.py", b"last")];
+        let (status, reply) = snapshot(&url, t, "checkpoint", &files).await;
+        assert_eq!(
+            (status, reply["missing"].as_array().map(Vec::len)),
+            (200, Some(1))
+        );
+        assert_eq!(put(&url, t, b"last").await, 204);
+        let (status, reply) = snapshot(&url, t, "checkpoint", &files).await;
+        assert_eq!(status, 201, "{reply}");
+        assert_eq!(reply["snapshot"]["kind"], "checkpoint");
+        assert_eq!(
+            snapshot(&url, t, "checkpoint", &files).await.0,
+            401,
+            "one: the token is done"
         );
         Ok(())
     }
