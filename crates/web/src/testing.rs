@@ -114,3 +114,15 @@ pub async fn settle(ms: u64) {
     );
     let _ = wait.await;
 }
+
+/// Poll `ready` every 10 ms until it holds, for up to 2 s: on a busy runner a
+/// fetch and its render can take longer than a fixed `settle`.
+pub async fn until(what: &str, mut ready: impl FnMut() -> bool) {
+    for _ in 0..200 {
+        if ready() {
+            return;
+        }
+        settle(10).await;
+    }
+    panic!("waited 2s for {what}");
+}

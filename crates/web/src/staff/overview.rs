@@ -362,7 +362,7 @@ mod browser {
     use wasm_bindgen_test::*;
 
     use super::*;
-    use crate::testing::{FakeApi, all, mount, settle, text};
+    use crate::testing::{FakeApi, all, mount, settle, text, until};
 
     wasm_bindgen_test_configure!(run_in_browser);
 
@@ -399,7 +399,7 @@ mod browser {
         })
     }
 
-    fn card(root: &web_sys::HtmlElement) -> web_sys::HtmlElement {
+    fn released(root: &web_sys::HtmlElement) -> Option<web_sys::HtmlElement> {
         all(root, ".card")
             .into_iter()
             .find(|c| {
@@ -410,8 +410,11 @@ mod browser {
                     .as_deref()
                     == Some("Released")
             })
-            .expect("the Released card")
-            .unchecked_into()
+            .map(JsCast::unchecked_into)
+    }
+
+    fn card(root: &web_sys::HtmlElement) -> web_sys::HtmlElement {
+        released(root).expect("the Released card")
     }
 
     fn buttons(root: &web_sys::HtmlElement) -> Vec<String> {
@@ -512,12 +515,19 @@ mod browser {
             ),
         ]);
         let root = overview("two", true);
-        settle(30).await;
+        until("the Released card", || released(&root).is_some()).await;
         click(&card(&root), "Take back…");
-        settle(10).await;
+        until("the dialog", || !all(&root, "[role=dialog]").is_empty()).await;
         assert!(text(&root, "[role=dialog]").contains("Students may already have seen them"));
         click(&root, "Take back");
-        settle(30).await;
+        until("the refetched page", || {
+            api.calls("/courses/c/assignments/two").len() >= 3
+                && !text(&root, "[role=dialog] [role=status]").is_empty()
+                && released(&root)
+                    .and_then(|c| c.text_content())
+                    .is_some_and(|t| t.contains("Not yet"))
+        })
+        .await;
         assert_eq!(api.calls("/courses/c/assignments/two"), [get, delete, get]);
         assert_eq!(
             text(&root, "[role=dialog] [role=status]"),
