@@ -156,6 +156,10 @@ calls to them through the api.
     `hammer registries enable <id>`, an instructor to ask an admin.
 - **hammer:** `registries list | enable <id> [--image REF] [--env K=V]… | upgrade <id> |
   disable <id>`.
+- **Notes in the lock answer** (decided in 3b's review): the contract's lock answer gains
+  an optional `notes` list (no contract bump), and hammer and the api show each note as an
+  upload warning; e.g. Open VSX leaving Pylance out of `ms-python.python`'s pack, which
+  today only reaches the interface's log. The Open VSX interface then returns its note.
 - **hammer through the instance:** `versions`, `lock` and `signals` (`hammer plan` and
   anything else that locks) call the routes above when logged in; `--local`, or no
   instance, runs the interface's container. Errors say which was used.
