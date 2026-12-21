@@ -1,16 +1,23 @@
 //! Workspace sessions' objects in their namespace: each attempt's volume
-//! (kept while the attempt is stopped), and each session's pod, Service and
-//! IngressRoute. The Service and route are owned by the pod, so they go with
-//! it. Pods are hardened, get no service account token or service links, and
-//! (by the namespace's policies) no DNS: they're given the api's address.
+//! (kept while the attempt is stopped), and each session's pod, token
+//! Secret, Service and IngressRoute. The Secret, Service and route are owned
+//! by the pod, so they go with it. Pods are hardened, get no service account
+//! token or service links, and (by the namespace's policies) no DNS.
+//!
+//! A pod runs code-server (the session image) and the daemon (`pedagog/daemon`,
+//! its own user). Only the daemon's container mounts the session's token and
+//! is told the api's address: student code runs in code-server's. An init
+//! container copies the `pedagog` command into `/opt/pedagog`, read-only to
+//! the student.
 
 use std::collections::BTreeMap;
 
 use k8s_openapi::api::core::v1::{
-    Capabilities, Container, ContainerPort, EnvVar, HTTPGetAction, PersistentVolumeClaim,
-    PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, Pod, PodSecurityContext, PodSpec,
-    Probe, ResourceQuota, ResourceRequirements, SeccompProfile, SecurityContext, Service,
-    ServicePort, ServiceSpec, Volume, VolumeMount, VolumeResourceRequirements,
+    Capabilities, Container, ContainerPort, EmptyDirVolumeSource, EnvVar, HTTPGetAction,
+    PersistentVolumeClaim, PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, Pod,
+    PodSecurityContext, PodSpec, Probe, ResourceQuota, ResourceRequirements, SeccompProfile,
+    Secret, SecretVolumeSource, SecurityContext, Service, ServicePort, ServiceSpec, Volume,
+    VolumeMount, VolumeResourceRequirements,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference};
@@ -32,6 +39,19 @@ const APP: &str = "pedagog-session";
 pub const PORT: i32 = 8080;
 /// The workspace platform's `student` (the first user the OS recipe adds).
 const STUDENT_UID: i64 = 1000;
+/// The daemon's own user (the daemon image's `nonroot`). The pod's
+/// `fsGroup` (the student's group) lets it read the token, and later the
+/// student's files.
+const DAEMON_UID: i64 = 65532;
+/// Where the init container puts the `pedagog` command (and later the
+/// extension), read-only in code-server's container.
+pub const TOOLS_DIR: &str = "/opt/pedagog";
+/// Where the daemon's container mounts the session's token Secret.
+pub const TOKEN_DIR: &str = "/var/run/pedagog";
+/// The token's file in [`TOKEN_DIR`], and its key in the Secret.
+pub const TOKEN_KEY: &str = "token";
+/// The daemon's CPU and memory (requests, limits), on top of the session's.
+const DAEMON_SIZE: [(&str, &str); 2] = [("10m", "100m"), ("32Mi", "64Mi")];
 pub const WORKSPACE_DIR: &str = "/home/student/workspace";
 /// The starter files in a session image.
 const STARTER_DIR: &str = "/pedagog/starter";
@@ -72,9 +92,13 @@ pub struct SessionPod {
     pub volume: String,
     /// The session's whole host name, e.g. `ll-a1b2.ws.example.edu`.
     pub host: String,
-    /// The workspace's environment: runtime params and the api's address.
+    /// The workspace's environment: its runtime params.
     pub env: Vec<(String, String)>,
     pub size: SessionSize,
+    /// The `pedagog/daemon` image.
+    pub daemon_image: String,
+    /// The api's address for the daemon (`http://<ip>:<port>`: no DNS).
+    pub api: String,
 }
 
 /// A session pod as the controller sees it.
@@ -94,6 +118,11 @@ pub fn pod_name(session: i64) -> String {
     format!("ws-{session}")
 }
 
+/// The session's token Secret.
+pub fn token_name(session: i64) -> String {
+    format!("ws-{session}-token")
+}
+
 pub fn volume_name(attempt: i64) -> String {
     format!("ws-attempt-{attempt}")
 }
@@ -104,6 +133,32 @@ fn labels(session: i64, attempt: i64) -> BTreeMap<String, String> {
         (SESSION_LABEL.to_owned(), session.to_string()),
         (ATTEMPT_LABEL.to_owned(), attempt.to_string()),
     ])
+}
+
+fn env(vars: &[(String, String)]) -> Vec<EnvVar> {
+    vars.iter()
+        .map(|(name, value)| EnvVar {
+            name: name.clone(),
+            value: Some(value.clone()),
+            ..Default::default()
+        })
+        .collect()
+}
+
+fn quantities(cpu: &str, memory: &str) -> BTreeMap<String, Quantity> {
+    BTreeMap::from([
+        ("cpu".to_owned(), Quantity(cpu.to_owned())),
+        ("memory".to_owned(), Quantity(memory.to_owned())),
+    ])
+}
+
+fn daemon_resources() -> ResourceRequirements {
+    let [(cpu_request, cpu_limit), (memory_request, memory_limit)] = DAEMON_SIZE;
+    ResourceRequirements {
+        requests: Some(quantities(cpu_request, memory_request)),
+        limits: Some(quantities(cpu_limit, memory_limit)),
+        ..Default::default()
+    }
 }
 
 fn hardened(run_as: i64) -> SecurityContext {
@@ -124,19 +179,21 @@ fn hardened(run_as: i64) -> SecurityContext {
     }
 }
 
-/// A session's pod: an init container fills a fresh volume with the starter
-/// files, then code-server (the image's entrypoint) serves the workspace.
+/// A session's pod: init containers fill a fresh volume with the starter
+/// files and copy the `pedagog` command into [`TOOLS_DIR`]; then code-server
+/// (the image's entrypoint) serves the workspace, and the daemon follows the
+/// session with its token.
 pub(crate) fn session_pod(s: &SessionPod) -> Pod {
     let mount = VolumeMount {
         name: "workspace".into(),
         mount_path: WORKSPACE_DIR.into(),
         ..Default::default()
     };
-    let quantities = |cpu: &str, memory: &str| {
-        BTreeMap::from([
-            ("cpu".to_owned(), Quantity(cpu.to_owned())),
-            ("memory".to_owned(), Quantity(memory.to_owned())),
-        ])
+    let tools = |read_only: bool| VolumeMount {
+        name: "tools".into(),
+        mount_path: TOOLS_DIR.into(),
+        read_only: Some(read_only),
+        ..Default::default()
     };
     let resources = ResourceRequirements {
         requests: Some(quantities(&s.size.cpu_request, &s.size.memory_request)),
@@ -157,6 +214,42 @@ pub(crate) fn session_pod(s: &SessionPod) -> Pod {
         security_context: Some(hardened(STUDENT_UID)),
         ..Default::default()
     };
+    let install = Container {
+        name: "tools".into(),
+        image: Some(s.daemon_image.clone()),
+        image_pull_policy: Some("IfNotPresent".into()),
+        args: Some(vec!["install".into(), TOOLS_DIR.into()]),
+        volume_mounts: Some(vec![tools(false)]),
+        resources: Some(daemon_resources()),
+        security_context: Some(hardened(DAEMON_UID)),
+        ..Default::default()
+    };
+    let daemon = Container {
+        name: "daemon".into(),
+        image: Some(s.daemon_image.clone()),
+        image_pull_policy: Some("IfNotPresent".into()),
+        env: Some(env(&[
+            ("PEDAGOG_API".into(), s.api.clone()),
+            ("PEDAGOG_SESSION".into(), s.session.to_string()),
+            (
+                "PEDAGOG_TOKEN_FILE".into(),
+                format!("{TOKEN_DIR}/{TOKEN_KEY}"),
+            ),
+            (
+                "PEDAGOG_WORKSPACE".into(),
+                format!("http://127.0.0.1:{PORT}"),
+            ),
+        ])),
+        volume_mounts: Some(vec![VolumeMount {
+            name: "token".into(),
+            mount_path: TOKEN_DIR.into(),
+            read_only: Some(true),
+            ..Default::default()
+        }]),
+        resources: Some(daemon_resources()),
+        security_context: Some(hardened(DAEMON_UID)),
+        ..Default::default()
+    };
     let workspace = Container {
         name: "workspace".into(),
         image: Some(s.image.clone()),
@@ -166,16 +259,7 @@ pub(crate) fn session_pod(s: &SessionPod) -> Pod {
             container_port: PORT,
             ..Default::default()
         }]),
-        env: Some(
-            s.env
-                .iter()
-                .map(|(name, value)| EnvVar {
-                    name: name.clone(),
-                    value: Some(value.clone()),
-                    ..Default::default()
-                })
-                .collect(),
-        ),
+        env: Some(env(&s.env)),
         readiness_probe: Some(Probe {
             http_get: Some(HTTPGetAction {
                 path: Some("/healthz".into()),
@@ -185,7 +269,7 @@ pub(crate) fn session_pod(s: &SessionPod) -> Pod {
             period_seconds: Some(2),
             ..Default::default()
         }),
-        volume_mounts: Some(vec![mount]),
+        volume_mounts: Some(vec![mount, tools(true)]),
         resources: Some(resources),
         security_context: Some(hardened(STUDENT_UID)),
         ..Default::default()
@@ -197,16 +281,33 @@ pub(crate) fn session_pod(s: &SessionPod) -> Pod {
             ..Default::default()
         },
         spec: Some(PodSpec {
-            init_containers: Some(vec![starter]),
-            containers: vec![workspace],
-            volumes: Some(vec![Volume {
-                name: "workspace".into(),
-                persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
-                    claim_name: s.volume.clone(),
+            init_containers: Some(vec![starter, install]),
+            containers: vec![workspace, daemon],
+            volumes: Some(vec![
+                Volume {
+                    name: "workspace".into(),
+                    persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
+                        claim_name: s.volume.clone(),
+                        ..Default::default()
+                    }),
                     ..Default::default()
-                }),
-                ..Default::default()
-            }]),
+                },
+                Volume {
+                    name: "tools".into(),
+                    empty_dir: Some(EmptyDirVolumeSource::default()),
+                    ..Default::default()
+                },
+                Volume {
+                    name: "token".into(),
+                    secret: Some(SecretVolumeSource {
+                        secret_name: Some(token_name(s.session)),
+                        // Read by the daemon through the pod's fsGroup.
+                        default_mode: Some(0o440),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            ]),
             restart_policy: Some("Always".into()),
             automount_service_account_token: Some(false),
             enable_service_links: Some(false),
@@ -257,6 +358,22 @@ fn owned_by(pod: &Pod) -> Vec<OwnerReference> {
         uid: pod.metadata.uid.clone().unwrap_or_default(),
         ..Default::default()
     }]
+}
+
+/// The session's token, for its daemon only (the pod waits for it to mount).
+pub(crate) fn session_token(s: &SessionPod, pod: &Pod, token: &str) -> Secret {
+    Secret {
+        metadata: ObjectMeta {
+            name: Some(token_name(s.session)),
+            labels: Some(labels(s.session, s.attempt)),
+            owner_references: Some(owned_by(pod)),
+            ..Default::default()
+        },
+        type_: Some("Opaque".into()),
+        immutable: Some(true),
+        string_data: Some(BTreeMap::from([(TOKEN_KEY.to_owned(), token.to_owned())])),
+        ..Default::default()
+    }
 }
 
 pub(crate) fn session_service(s: &SessionPod, pod: &Pod) -> Service {
@@ -337,7 +454,8 @@ fn pod_state(pod: &Pod) -> Option<PodState> {
     })
 }
 
-/// Whether one more session of `size` fits `quota`'s requests and limits.
+/// Whether one more session of `size` (and its daemon) fits `quota`'s
+/// requests and limits.
 fn fits(quota: &ResourceQuota, size: &SessionSize) -> bool {
     let Some(status) = &quota.status else {
         return true;
@@ -345,22 +463,24 @@ fn fits(quota: &ResourceQuota, size: &SessionSize) -> bool {
     let (Some(hard), used) = (&status.hard, status.used.clone().unwrap_or_default()) else {
         return true;
     };
+    let [(cpu_request, cpu_limit), (memory_request, memory_limit)] = DAEMON_SIZE;
     let needs = [
-        ("requests.cpu", &size.cpu_request),
-        ("cpu", &size.cpu_request),
-        ("limits.cpu", &size.cpu_limit),
-        ("requests.memory", &size.memory_request),
-        ("memory", &size.memory_request),
-        ("limits.memory", &size.memory_limit),
-        ("pods", &"1".to_owned()),
-        ("count/pods", &"1".to_owned()),
+        ("requests.cpu", &size.cpu_request, cpu_request),
+        ("cpu", &size.cpu_request, cpu_request),
+        ("limits.cpu", &size.cpu_limit, cpu_limit),
+        ("requests.memory", &size.memory_request, memory_request),
+        ("memory", &size.memory_request, memory_request),
+        ("limits.memory", &size.memory_limit, memory_limit),
+        ("pods", &"1".to_owned(), "0"),
+        ("count/pods", &"1".to_owned(), "0"),
     ];
-    needs.iter().all(|(key, need)| {
+    needs.iter().all(|(key, need, daemon)| {
         let Some(limit) = hard.get(*key).and_then(|q| quantity(&q.0)) else {
             return true;
         };
         let in_use = used.get(*key).and_then(|q| quantity(&q.0)).unwrap_or(0.0);
-        quantity(need).is_none_or(|need| in_use + need <= limit + 1e-9)
+        let daemon = quantity(daemon).unwrap_or(0.0);
+        quantity(need).is_none_or(|need| in_use + need + daemon <= limit + 1e-9)
     })
 }
 
@@ -401,9 +521,14 @@ impl Sessions {
         Ok(quotas.items.iter().all(|q| fits(q, size)))
     }
 
+    fn secrets(&self) -> Api<Secret> {
+        Api::namespaced(self.client.client.clone(), self.client.namespace())
+    }
+
     /// Make the attempt's volume (unless it exists, of `volume_size`), the
-    /// session's pod, and its Service and route.
-    pub async fn create(&self, s: &SessionPod, volume_size: &str) -> kube::Result<()> {
+    /// session's pod, and its token Secret (holding `token`), Service and
+    /// route.
+    pub async fn create(&self, s: &SessionPod, volume_size: &str, token: &str) -> kube::Result<()> {
         if self.volumes().get_opt(&s.volume).await?.is_none() {
             self.volumes()
                 .create(
@@ -416,6 +541,9 @@ impl Sessions {
             .client
             .pods()
             .create(&PostParams::default(), &session_pod(s))
+            .await?;
+        self.secrets()
+            .create(&PostParams::default(), &session_token(s, &pod, token))
             .await?;
         self.services()
             .create(&PostParams::default(), &session_service(s, &pod))
@@ -462,51 +590,67 @@ mod tests {
             image: "reg:5000/pedagog/assignments/ll:abc-session".into(),
             volume: volume_name(3),
             host: "ll-a1b2.ws.localhost".into(),
-            env: vec![
-                ("PEDAGOG_PARAM_TERMINAL".into(), "false".into()),
-                ("PEDAGOG_API".into(), "http://10.96.0.9:8080".into()),
-            ],
+            env: vec![("PEDAGOG_PARAM_TERMINAL".into(), "false".into())],
             size: SessionSize::default(),
+            daemon_image: "reg:5000/pedagog/daemon:dev".into(),
+            api: "http://10.96.0.9:8080".into(),
         }
     }
 
+    fn env_of(c: &Container) -> Vec<(String, String)> {
+        c.env
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| (e.name, e.value.unwrap()))
+            .collect()
+    }
+
+    fn mounts_of(c: &Container) -> Vec<(String, bool)> {
+        c.volume_mounts
+            .iter()
+            .flatten()
+            .map(|m| (m.mount_path.clone(), m.read_only.unwrap_or(false)))
+            .collect()
+    }
+
     #[test]
-    fn a_session_pod_is_hardened_and_told_the_api() {
+    fn a_session_pod_is_hardened() {
         let pod = session_pod(&request());
         assert_eq!(pod.metadata.name.as_deref(), Some("ws-7"));
         assert_eq!(pod.metadata.labels.as_ref().unwrap()[SESSION_LABEL], "7");
         let spec = pod.spec.unwrap();
         assert_eq!(spec.automount_service_account_token, Some(false));
         assert_eq!(spec.enable_service_links, Some(false));
-        let workspace = &spec.containers[0];
-        assert_eq!(
-            workspace.command, None,
-            "the image's entrypoint: code-server"
-        );
-        let env: Vec<(String, String)> = workspace
-            .env
-            .clone()
-            .unwrap()
-            .into_iter()
-            .map(|e| (e.name, e.value.unwrap()))
+        let inits = spec.init_containers.clone().unwrap();
+        let users: Vec<(&str, Option<i64>)> = inits
+            .iter()
+            .chain(&spec.containers)
+            .map(|c| {
+                let sc = c.security_context.as_ref().unwrap();
+                assert_eq!(
+                    (
+                        sc.run_as_non_root,
+                        sc.allow_privilege_escalation,
+                        sc.capabilities.as_ref().unwrap().drop.as_deref()
+                    ),
+                    (Some(true), Some(false), Some(&["ALL".to_owned()][..])),
+                    "{}",
+                    c.name
+                );
+                (c.name.as_str(), sc.run_as_user)
+            })
             .collect();
-        assert!(env.contains(&("PEDAGOG_API".into(), "http://10.96.0.9:8080".into())));
-        assert!(env.contains(&("PEDAGOG_PARAM_TERMINAL".into(), "false".into())));
-        for c in spec.init_containers.unwrap().iter().chain(&spec.containers) {
-            let sc = c.security_context.as_ref().unwrap();
-            assert_eq!(
-                (
-                    sc.run_as_non_root,
-                    sc.run_as_user,
-                    sc.allow_privilege_escalation
-                ),
-                (Some(true), Some(1000), Some(false)),
-                "{}",
-                c.name
-            );
-            let mounts = c.volume_mounts.as_ref().unwrap();
-            assert_eq!(mounts[0].mount_path, WORKSPACE_DIR);
-        }
+        assert_eq!(
+            users,
+            [
+                ("starter", Some(1000)),
+                ("tools", Some(DAEMON_UID)),
+                ("workspace", Some(1000)),
+                ("daemon", Some(DAEMON_UID)),
+            ],
+            "the daemon runs as its own user"
+        );
         assert_eq!(
             spec.volumes.unwrap()[0]
                 .persistent_volume_claim
@@ -515,8 +659,103 @@ mod tests {
                 .claim_name,
             "ws-attempt-3"
         );
+        let workspace = &spec.containers[0];
         let limits = workspace.resources.clone().unwrap().limits.unwrap();
         assert_eq!(limits["memory"].0, "1536Mi");
+        let daemon = spec.containers[1]
+            .resources
+            .clone()
+            .unwrap()
+            .requests
+            .unwrap();
+        assert_eq!(
+            daemon["cpu"].0, "10m",
+            "the daemon's own, not the session's"
+        );
+    }
+
+    #[test]
+    fn only_the_daemon_holds_the_token_and_knows_the_api() {
+        let pod = session_pod(&request());
+        let spec = pod.spec.unwrap();
+        let (workspace, daemon) = (&spec.containers[0], &spec.containers[1]);
+        assert_eq!(
+            (workspace.name.as_str(), daemon.name.as_str()),
+            ("workspace", "daemon")
+        );
+        assert_eq!(
+            workspace.command, None,
+            "the image's entrypoint: code-server"
+        );
+        assert_eq!(
+            env_of(workspace),
+            [("PEDAGOG_PARAM_TERMINAL".to_owned(), "false".to_owned())],
+            "student code gets its params only"
+        );
+        let told = env_of(daemon);
+        assert!(told.contains(&("PEDAGOG_API".into(), "http://10.96.0.9:8080".into())));
+        assert!(told.contains(&("PEDAGOG_SESSION".into(), "7".into())));
+        assert!(told.contains(&("PEDAGOG_TOKEN_FILE".into(), "/var/run/pedagog/token".into())));
+        assert_eq!(daemon.image.as_deref(), Some("reg:5000/pedagog/daemon:dev"));
+
+        let token = spec
+            .volumes
+            .iter()
+            .flatten()
+            .find(|v| v.secret.is_some())
+            .unwrap();
+        assert_eq!(
+            token.secret.as_ref().unwrap().secret_name.as_deref(),
+            Some("ws-7-token")
+        );
+        let mounting: Vec<&str> = spec
+            .init_containers
+            .iter()
+            .flatten()
+            .chain(&spec.containers)
+            .filter(|c| {
+                c.volume_mounts
+                    .iter()
+                    .flatten()
+                    .any(|m| m.name == token.name)
+            })
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(
+            mounting,
+            ["daemon"],
+            "the token's only in the daemon's container"
+        );
+        assert_eq!(mounts_of(daemon), [(TOKEN_DIR.to_owned(), true)]);
+        assert_eq!(
+            mounts_of(workspace),
+            [
+                (WORKSPACE_DIR.to_owned(), false),
+                (TOOLS_DIR.to_owned(), true)
+            ],
+            "the student may run the command, not change it"
+        );
+        let tools = &spec.init_containers.as_ref().unwrap()[1];
+        assert_eq!(
+            (tools.image.as_deref(), tools.args.clone()),
+            (
+                Some("reg:5000/pedagog/daemon:dev"),
+                Some(vec!["install".to_owned(), TOOLS_DIR.to_owned()])
+            )
+        );
+        assert_eq!(mounts_of(tools), [(TOOLS_DIR.to_owned(), false)]);
+    }
+
+    #[test]
+    fn the_token_secret_goes_with_the_pod() {
+        let mut pod = session_pod(&request());
+        pod.metadata.uid = Some("uid-7".into());
+        let secret = session_token(&request(), &pod, "s3cret");
+        assert_eq!(secret.metadata.name.as_deref(), Some("ws-7-token"));
+        assert_eq!(secret.string_data.unwrap()[TOKEN_KEY], "s3cret");
+        assert_eq!(secret.immutable, Some(true));
+        let owner = &secret.metadata.owner_references.unwrap()[0];
+        assert_eq!((owner.kind.as_str(), owner.uid.as_str()), ("Pod", "uid-7"));
     }
 
     #[test]
@@ -559,10 +798,10 @@ mod tests {
     fn sessions_are_admitted_while_the_quota_has_room() {
         let hard = [("requests.cpu", "2"), ("limits.memory", "12Gi")];
         let size = SessionSize::default();
-        assert!(fits(&quota(&hard, &[("requests.cpu", "1750m")]), &size));
+        assert!(fits(&quota(&hard, &[("requests.cpu", "1740m")]), &size));
         assert!(
-            !fits(&quota(&hard, &[("requests.cpu", "1800m")]), &size),
-            "250m more won't fit"
+            !fits(&quota(&hard, &[("requests.cpu", "1750m")]), &size),
+            "250m and the daemon's 10m more won't fit"
         );
         assert!(
             !fits(&quota(&hard, &[("limits.memory", "11Gi")]), &size),
