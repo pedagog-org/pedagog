@@ -41,6 +41,10 @@ pub enum Command {
     /// Find users and set their global roles (admins only).
     #[command(subcommand)]
     Users(UsersCmd),
+    /// Package registries on the instance (admins only): which the recipes
+    /// define, and turning their interfaces on, up and off.
+    #[command(subcommand)]
+    Registries(RegistriesCmd),
     /// Create, list and inspect courses.
     #[command(subcommand)]
     Courses(CoursesCmd),
@@ -370,6 +374,29 @@ pub enum UsersCmd {
     Role { email: String, role: String },
     /// End every session a user has.
     Signout { email: String },
+}
+
+#[derive(clap::Subcommand)]
+pub enum RegistriesCmd {
+    /// Each registry the recipes define: off, starting, ready or failed (and
+    /// why), and whether the recipes name a newer image.
+    List,
+    /// Run a registry's interface on the instance, from the recipes' image.
+    /// Enabling one that's on replaces its image and variables, and starts it
+    /// again.
+    Enable {
+        id: String,
+        /// Run this image instead of the recipes' (a local build, say).
+        #[arg(long, value_name = "REF")]
+        image: Option<String>,
+        /// A variable for the interface (e.g. OPEN_VSX_URL=…); repeat for more.
+        #[arg(long = "env", value_name = "K=V", value_parser = crate::registries::parse_env)]
+        env: Vec<(String, String)>,
+    },
+    /// Run the recipes' image, keeping the variables.
+    Upgrade { id: String },
+    /// Stop a registry's interface and remove it.
+    Disable { id: String },
 }
 
 #[derive(clap::Subcommand)]
@@ -909,5 +936,36 @@ mod tests {
             parse(&["--for", "a@ufl.edu", "--over-limit", "--not-an-attempt"]).is_err(),
             "not one of their attempts goes over nothing"
         );
+    }
+
+    #[test]
+    fn enable_takes_an_image_and_repeated_variables() {
+        let parse = |args: &[&str]| {
+            let mut all = vec!["hammer", "registries", "enable", "open-vsx"];
+            all.extend_from_slice(args);
+            Cli::try_parse_from(all).map(|c| match c.command {
+                Command::Registries(RegistriesCmd::Enable { id, image, env }) => (id, image, env),
+                _ => unreachable!(),
+            })
+        };
+        let (id, image, env) = parse(&[
+            "--image",
+            "localhost/registry-open-vsx:dev",
+            "--env",
+            "OPEN_VSX_URL=http://replay",
+            "--env",
+            "B=",
+        ])
+        .unwrap();
+        assert_eq!(id, "open-vsx");
+        assert_eq!(image.as_deref(), Some("localhost/registry-open-vsx:dev"));
+        assert_eq!(
+            env,
+            [
+                ("OPEN_VSX_URL".to_owned(), "http://replay".to_owned()),
+                ("B".to_owned(), String::new()),
+            ]
+        );
+        assert!(parse(&["--env", "NOVALUE"]).is_err());
     }
 }
