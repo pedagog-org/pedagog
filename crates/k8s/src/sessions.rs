@@ -64,7 +64,7 @@ pub const WORKSPACE_DIR: &str = "/home/student/workspace";
 /// student (an emptyDir the daemon fills).
 pub const HISTORY_DIR: &str = "/home/student/history";
 /// The most `~/history` holds on the node.
-const HISTORY_SIZE: &str = "2Gi";
+const HISTORY_SIZE: &str = "768Mi";
 /// Marks a final-copy Job (its value, the attempt's id) and its pod.
 const FINAL_LABEL: &str = "pedagog.io/final-copy";
 /// A final-copy Job's tries, and how long it may run.
