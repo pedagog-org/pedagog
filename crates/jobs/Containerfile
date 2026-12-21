@@ -12,14 +12,23 @@
 # Cache mounts keep crates.io downloads and compiled dependencies between
 # builds, so a code change recompiles only the workspace.
 
-FROM docker.io/library/rust:1.97.1-bookworm AS build
+# Rust as pinned in rust-toolchain.toml (the build fails if they differ). The
+# build uses the image's toolchain: following the file, rustup would download
+# its components (rustfmt, clippy, rust-analyzer) on every build, for nothing a
+# release build needs.
+ARG RUST_VERSION=1.97.1
+FROM docker.io/library/rust:${RUST_VERSION}-bookworm AS build
+ARG RUST_VERSION
+ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
 WORKDIR /src
 COPY . .
 ENV SQLX_OFFLINE=true
 # A cache mount isn't part of the image, so the binary is copied out of it.
 RUN --mount=type=cache,id=pedagog-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=pedagog-jobs-target,target=/src/target \
-    cargo build --release --locked -p pedagog-jobs \
+    { grep -qx "channel = \"${RUST_VERSION}\"" rust-toolchain.toml \
+      || { echo "rust-toolchain.toml doesn't pin Rust ${RUST_VERSION}: update RUST_VERSION" >&2; exit 1; }; } \
+    && cargo build --release --locked -p pedagog-jobs \
     && mkdir -p /out && cp target/release/pedagog-jobs /out/
 
 # Built against Debian 12's glibc (rust:*-bookworm), as is this base.

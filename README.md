@@ -21,7 +21,8 @@ cargo xtask install-hooks
 CI (`.github/workflows/ci.yml`) runs the same checks plus `cargo test --workspace` on
 every pull request and push to `main`, with a Postgres service for the database tests, and
 fails if the committed `.sqlx/` query cache is stale (regenerate with `cargo xtask db-prepare`).
-The toolchain is pinned in `rust-toolchain.toml`.
+The toolchain is pinned in `rust-toolchain.toml`; a bump also changes `RUST_VERSION` in the api and
+jobs Containerfiles (their builds fail until it matches).
 
 To keep `git blame` from attributing lines to bulk-formatting commits:
 

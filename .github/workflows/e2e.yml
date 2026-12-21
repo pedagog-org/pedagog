@@ -33,7 +33,7 @@ jobs:
 
       # The api and jobs Containerfiles compile in RUN --mount=type=cache steps
       # (the cargo registry and target/). A fresh runner's docker starts with
-      # them empty, so they're saved with actions/cache and put back into the
+      # them empty, so they (and trunk's tools) are saved with actions/cache and put back into the
       # builder before kind-load builds the images.
       - name: Docker cache mounts (restore)
         id: mounts
@@ -50,7 +50,8 @@ jobs:
             {
               "buildkit-cache/cargo-registry": { "target": "/usr/local/cargo/registry", "id": "pedagog-cargo-registry" },
               "buildkit-cache/api-target": { "target": "/src/target", "id": "pedagog-api-target" },
-              "buildkit-cache/jobs-target": { "target": "/src/target", "id": "pedagog-jobs-target" }
+              "buildkit-cache/jobs-target": { "target": "/src/target", "id": "pedagog-jobs-target" },
+              "buildkit-cache/trunk": { "target": "/root/.cache/trunk", "id": "pedagog-trunk" }
             }
           skip-extraction: ${{ steps.mounts.outputs.cache-hit }}
 
