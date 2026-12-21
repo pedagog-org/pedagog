@@ -571,6 +571,8 @@ The api is the public entry point: people log in with a code sent to their email
    | `PEDAGOG_MAIL_PER_SECOND` | 5 | Notices sent per second per replica (keep under the relay's limit) |
    | `PEDAGOG_JOBS_URL` | `http://pedagog-jobs.pedagog-builds.svc:8080` | Where uploads and submissions go |
    | `PEDAGOG_MAX_UPLOAD_BYTES` | 50 MiB | The largest assignment archive passed on (match `jobs`') |
+   | `PEDAGOG_REGISTRY_URL` | `http://registry-{id}.pedagog-registries.svc:8080` | Where a registry's interface answers (`{id}` is the registry's id) |
+   | `PEDAGOG_INSTANCE_TARGET` | the api's own processor | `linux-arm64` or `linux-x64`: what sessions run on, for lock warnings. Clusters that mix architectures aren't supported yet |
    | `PEDAGOG_WEB_DIR` | `/usr/share/pedagog/web` (in the image) | The web UI's files, served outside `/api`; unset: the api alone |
    | `PEDAGOG_DEV_SIGN_IN` | unset (kind: `1`) | Testing mode: the login page signs in as anyone, no code. Never set it where real people sign in |
 

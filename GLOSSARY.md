@@ -4,6 +4,12 @@ The words for courses, assignments, submissions and grading, as staff, students 
 
 ## Language
 
+### People
+
+**Course staff**:
+A course's instructors and graders.
+_Avoid_: Staff (alone), TAs
+
 ### Builds and grading
 
 **Build**:

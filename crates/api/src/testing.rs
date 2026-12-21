@@ -160,6 +160,65 @@ async fn stub_jobs() -> (String, JobsSeen) {
     (url, seen)
 }
 
+/// The stand-in interfaces' calls: `(registry, operation, request)`.
+pub type RegistriesSeen = Arc<Mutex<Vec<(String, String, serde_json::Value)>>>;
+
+/// Stand-ins for registries' interfaces, at `<url>/<id>/v1/<operation>`:
+/// each answers as a registry would, and `gone`'s fails as a crashed one.
+async fn stub_registries() -> (String, RegistriesSeen) {
+    use axum::extract::Path;
+    use axum::http::StatusCode;
+    use serde_json::json;
+    let seen: RegistriesSeen = Arc::default();
+    let recorded = seen.clone();
+    let app = axum::Router::new().route(
+        "/{registry}/v1/{operation}",
+        axum::routing::post(
+            move |Path((registry, operation)): Path<(String, String)>,
+                  axum::Json(request): axum::Json<serde_json::Value>| {
+                let recorded = recorded.clone();
+                async move {
+                    let answer = match operation.as_str() {
+                        _ if registry == "gone" => {
+                            return (StatusCode::INTERNAL_SERVER_ERROR, "it panicked".to_owned());
+                        }
+                        "versions" if request["id"] == "nobody.nothing" => {
+                            json!({"error": {"kind": "not-found", "what": "nobody.nothing"}})
+                        }
+                        "versions" => json!({"ok": {"versions": [{"version": "2025.6.0"}]}}),
+                        "lock" => json!({"ok": {"locked": [{
+                            "id": request["wanted"][0]["id"],
+                            "version": request["wanted"][0]["version"],
+                            "requested": true,
+                            "files": {},
+                        }]}}),
+                        _ => json!({"ok": {"signals": []}}),
+                    };
+                    recorded
+                        .lock()
+                        .unwrap()
+                        .push((registry, operation, request));
+                    let mut answer = answer;
+                    answer["contract"] = json!(1);
+                    (StatusCode::OK, answer.to_string())
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (url, seen)
+}
+
+/// [`serve`], with registries' interfaces at stand-ins, and their calls.
+pub async fn serve_registries(pool: PgPool) -> (String, Arc<Mutex<Vec<Mail>>>, RegistriesSeen) {
+    let (registries, seen) = stub_registries().await;
+    let (url, outbox, _) =
+        serve_configured(pool, |c| c.registry_url = format!("{registries}/{{id}}")).await;
+    (url, outbox, seen)
+}
+
 /// A running api on a free port, with mail kept in memory.
 pub async fn serve(pool: PgPool) -> (String, Arc<Mutex<Vec<Mail>>>) {
     let (url, outbox, _) = serve_full(pool).await;
@@ -355,6 +414,9 @@ fn config(jobs_url: String) -> Config {
         limits: AuthLimits::default(),
         login_domain: "ufl.edu".into(),
         jobs_url,
+        // Nothing listens there.
+        registry_url: "http://127.0.0.1:9/{id}".into(),
+        instance_target: pedagog_core::recipe::primitives::Target::LinuxArm64,
         max_upload_bytes: 1 << 20,
         mail_per_second: 1000,
         web_dir: None,

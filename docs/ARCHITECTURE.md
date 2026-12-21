@@ -729,9 +729,48 @@ its `Cargo.lock`, so nothing changes in the interface's repo.
     at startup, as test runs' `mode: allow`, so one setting fences both). jobs may
     manage Deployments and Services there, read pods and apply that policy; nothing
     else.
-- **Not yet:** calls through the api (`versions`, `lock`, `signals`), hammer going
-  through the instance, and fencing to only the registry's hosts. `verify` over HTTP
-  waits for builds from locks, since a Deployment can't mount the caller's folders.
+- **Calls through the instance:** `POST /api/registries/<id>/versions` (`{id}`), `…/lock`
+  (`{wanted, context}`) and `…/signals` (`{ids}`) answer `{versions}`, `{locked,
+  instance_targets}` and `{signals}`, for admins and course staff (a course's
+  instructors and graders) of any course; students get 403. The api calls the
+  registry's Service (`PEDAGOG_REGISTRY_URL`, default
+  `http://registry-{id}.pedagog-registries.svc:8080`) through `HttpRunner`, so the
+  interface's own deadline (15 s, then `Unavailable`) answers before `HttpRunner`'s
+  20 s. A registry's errors keep their meaning (not found 404, incompatible 422,
+  invalid 400, unavailable 503); an interface that can't be reached, crashes or speaks
+  another contract is a 502. A registry that's off (409), starting or failed (503) says
+  what to do by role: an admin gets the command (`hammer registries enable <id>`, or
+  `list` while starting), course staff are told to ask an admin.
+  `instance_targets` is the one target the instance runs: `PEDAGOG_INSTANCE_TARGET`
+  (`linux-arm64` or `linux-x64`, checked at startup), or else the api's own processor.
+  Clusters that mix architectures aren't supported yet.
+- **hammer** asks the same way: `hammer registries versions <id> <package>`, `lock <id>
+  <ID[@VERSION]>… [--target T]…` and `signals <id> [<package>…]` call those routes when
+  logged in to an instance, so authors pull no interface images and get the answers the
+  instance's builds use. `--local` (or `--image REF`, an interface being built), or no
+  instance logged in, runs the interface's image here with `Client::container` instead,
+  from the recipes' image (`HAMMER_RECIPES`, `--recipes`). Errors say which was used:
+  `open-vsx on the instance at <host>: …` or `open-vsx run locally (podman,
+  <image>[, since no instance is logged in]): …`.
+- **Locking needs no versions:** the contract's `lock` takes exact versions, so hammer
+  picks them from `versions` first, the same way on both paths. A bare `ID` takes the
+  newest stable version (no pre-releases) that fits the context and has files for each
+  target; `ID@VERSION` pins one, and one that doesn't fit is an error naming the newest
+  that does. The context's `requires` comes from the recipes: the registry recipe's
+  `context.requires` (`vscode: "{platform.vscode}"`) filled from the platform it needs
+  (`provides: { vscode: "1.127.0" }`); platforms that disagree, or no recipes, need
+  `--requires K=V` (advanced, hidden from `-h`, applied over the recipes' values). The
+  targets default to `linux-x64` and `linux-arm64`; `--target` narrows them, and
+  through an instance a lock leaving out the instance's target is warned about. The
+  context is read from the local recipes (`HAMMER_RECIPES`, `--recipes`) on both paths
+  for now; reading the instance's comes with locks (step 5).
+  hammer prints what it chose (`ms-python.python@2026.14.0 (newest that fits VS Code
+  1.127.0)`), then the lock with the dependencies it pulled in.
+- **`verify` stays local:** a Deployment can't mount the caller's folders, so `verify`
+  over HTTP waits for builds from locks. A local build will verify with
+  `Client::container`, so it needs podman or docker (`PEDAGOG_ENGINE`) and pulls each
+  interface's image once.
+- **Not yet:** fencing to only the registry's hosts.
 
 ### Packages in Assignments and Recipes
 

@@ -41,8 +41,9 @@ pub enum Command {
     /// Find users and set their global roles (admins only).
     #[command(subcommand)]
     Users(UsersCmd),
-    /// Package registries on the instance (admins only): which the recipes
-    /// define, and turning their interfaces on, up and off.
+    /// Package registries: which the recipes define and turning their
+    /// interfaces on, up and off on the instance (admins); asking one about
+    /// packages (course staff and admins, or --local).
     #[command(subcommand)]
     Registries(RegistriesCmd),
     /// Create, list and inspect courses.
@@ -397,6 +398,70 @@ pub enum RegistriesCmd {
     Upgrade { id: String },
     /// Stop a registry's interface and remove it.
     Disable { id: String },
+    /// Every version of a package a registry has.
+    Versions {
+        /// The registry (open-vsx).
+        id: String,
+        /// The package (ms-python.debugpy).
+        package: String,
+        #[command(flatten)]
+        via: ViaArgs,
+    },
+    /// The exact files for packages, with every package they need: by
+    /// default the newest stable version that fits the workspace (its VS
+    /// Code, from the recipes), for linux-x64 and linux-arm64.
+    Lock {
+        /// The registry (open-vsx).
+        id: String,
+        /// The packages: ID for the newest stable version that fits, or
+        /// ID@VERSION to pin one (it must fit).
+        #[arg(required = true, value_name = "ID[@VERSION]", value_parser = crate::registry_lock::parse_asked)]
+        packages: Vec<crate::registry_lock::Asked>,
+        /// What the files run on (linux-x64, linux-arm64, any); repeat for
+        /// more [default: linux-x64 and linux-arm64]. Through an instance,
+        /// leaving out the one it runs is warned about.
+        #[arg(long = "target", value_name = "TARGET")]
+        targets: Vec<String>,
+        /// Advanced: what the packages run in, over what the recipes say
+        /// (vscode=1.127.0); repeat for more.
+        #[arg(long = "requires", value_name = "K=V", value_parser = crate::registries::parse_env, hide_short_help = true)]
+        requires: Vec<(String, String)>,
+        #[command(flatten)]
+        via: ViaArgs,
+    },
+    /// What a registry says about packages: deprecated, delisted, a
+    /// replacement.
+    Signals {
+        /// The registry (open-vsx).
+        id: String,
+        /// The packages (none: a call that only checks the registry answers).
+        packages: Vec<String>,
+        #[command(flatten)]
+        via: ViaArgs,
+    },
+}
+
+/// Where a registry's calls go: the logged-in instance, or its interface run
+/// here.
+#[derive(clap::Args)]
+pub struct ViaArgs {
+    /// Run the registry's interface here instead of asking the instance:
+    /// for working on an interface, or recipes the instance doesn't have.
+    /// Needs podman (or PEDAGOG_ENGINE=docker) and pulls the recipes' image
+    /// for the registry. Without an instance logged in, calls run here
+    /// anyway.
+    #[arg(long)]
+    pub local: bool,
+
+    /// Run this image instead of the recipes' (an interface you've built);
+    /// implies --local.
+    #[arg(long, value_name = "REF")]
+    pub image: Option<String>,
+
+    /// Additional recipe directory (for the interface's image, and what
+    /// locked packages run in); repeatable, searched after HAMMER_RECIPES.
+    #[arg(short = 'r', long, value_name = "DIR", action = clap::ArgAction::Append)]
+    pub recipes: Vec<PathBuf>,
 }
 
 #[derive(clap::Subcommand)]

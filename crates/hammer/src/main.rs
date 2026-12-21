@@ -5,6 +5,8 @@ mod course;
 mod download;
 mod manage;
 mod registries;
+mod registry_calls;
+mod registry_lock;
 mod submit;
 mod upload;
 mod vend;
@@ -83,29 +85,7 @@ fn main() -> Result<()> {
 
 fn run_plan(args: PlanArgs) -> Result<()> {
     let dirs = recipe_dirs(&args.recipes, args.quiet)?;
-    let store = RecipeStore::load(&dirs).map_err(|errs| {
-        let messages: Vec<String> = errs
-            .into_iter()
-            .map(|e| {
-                // Use only the filename to keep lines short; the full path is rarely needed
-                // for a parse error since the message identifies the problem.
-                let name = e
-                    .path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| e.path.display().to_string());
-                let mut lines = e.message.lines();
-                let first = lines.next().unwrap_or("");
-                let rest: String = lines.map(|l| format!("\n         {l}")).collect();
-                format!("  · {name}: {first}{rest}")
-            })
-            .collect();
-        miette!(
-            "failed to load {} recipe file(s):\n{}",
-            messages.len(),
-            messages.join("\n")
-        )
-    })?;
+    let store = load_recipes(&dirs)?;
 
     let spec = match (&args.assignment, &args.os) {
         (Some(path), None) => {
@@ -221,12 +201,23 @@ fn resolve_report(err: ResolveError) -> Report {
     Report::from(diag)
 }
 
+/// `HAMMER_RECIPES`, unless unset or empty.
+fn recipes_env() -> Option<PathBuf> {
+    recipes_dir(std::env::var("HAMMER_RECIPES").ok())
+}
+
+fn recipes_dir(value: Option<String>) -> Option<PathBuf> {
+    value
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| expand_tilde(PathBuf::from(v)))
+}
+
 fn recipe_dirs(extra: &[PathBuf], quiet: bool) -> Result<Vec<PathBuf>> {
     let mut dirs: Vec<PathBuf> = Vec::new();
 
-    match std::env::var("HAMMER_RECIPES") {
-        Ok(val) => dirs.push(expand_tilde(PathBuf::from(val))),
-        Err(_) => emit_warning(
+    match recipes_env() {
+        Some(dir) => dirs.push(dir),
+        None => emit_warning(
             "HAMMER_RECIPES environment variable is not set",
             "Set it to the directory containing your os/, platforms/, and toolchains/ recipes. \
              Without it, no default recipe directory is used — pass --recipes <dir> instead.",
@@ -256,6 +247,33 @@ fn recipe_dirs(extra: &[PathBuf], quiet: bool) -> Result<Vec<PathBuf>> {
     }
 
     Ok(dirs)
+}
+
+/// The recipes in `dirs`, or every file that doesn't load.
+fn load_recipes(dirs: &[PathBuf]) -> Result<RecipeStore> {
+    RecipeStore::load(dirs).map_err(|errs| {
+        let messages: Vec<String> = errs
+            .into_iter()
+            .map(|e| {
+                // Use only the filename to keep lines short; the full path is rarely needed
+                // for a parse error since the message identifies the problem.
+                let name = e
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| e.path.display().to_string());
+                let mut lines = e.message.lines();
+                let first = lines.next().unwrap_or("");
+                let rest: String = lines.map(|l| format!("\n         {l}")).collect();
+                format!("  · {name}: {first}{rest}")
+            })
+            .collect();
+        miette!(
+            "failed to load {} recipe file(s):\n{}",
+            messages.len(),
+            messages.join("\n")
+        )
+    })
 }
 
 fn expand_tilde(path: PathBuf) -> PathBuf {
@@ -938,15 +956,111 @@ fn run_users(cmd: UsersCmd) -> Result<()> {
 }
 
 fn run_registries(cmd: RegistriesCmd) -> Result<()> {
-    let api = api()?;
     let lines = match cmd {
-        RegistriesCmd::List => registries::list(&api),
-        RegistriesCmd::Enable { id, image, env } => registries::enable(&api, &id, image, env),
-        RegistriesCmd::Upgrade { id } => registries::upgrade(&api, &id),
-        RegistriesCmd::Disable { id } => registries::disable(&api, &id),
+        RegistriesCmd::List => registries::list(&api()?),
+        RegistriesCmd::Enable { id, image, env } => registries::enable(&api()?, &id, image, env),
+        RegistriesCmd::Upgrade { id } => registries::upgrade(&api()?, &id),
+        RegistriesCmd::Disable { id } => registries::disable(&api()?, &id),
+        RegistriesCmd::Versions { id, package, via } => registry_via(&id, via)?
+            .versions(&id, &package)
+            .map(|v| registry_calls::versions_lines(&v)),
+        RegistriesCmd::Lock {
+            id,
+            packages,
+            targets,
+            requires,
+            via,
+        } => run_lock(&id, &packages, &targets, requires, via),
+        RegistriesCmd::Signals { id, packages, via } => registry_via(&id, via)?
+            .signals(&id, &packages)
+            .map(|s| registry_calls::signals_lines(&s)),
     }
     .map_err(|e| miette!("{e}"))?;
     print_lines(lines)
+}
+
+/// Each package's version picked from `versions` (the newest stable that
+/// fits, or the pinned one), then the lock, through the same way.
+fn run_lock(
+    id: &str,
+    packages: &[registry_lock::Asked],
+    targets: &[String],
+    requires: Vec<(String, String)>,
+    via: cli::ViaArgs,
+) -> Result<Vec<String>, String> {
+    let configured = recipes_env().is_some() || !via.recipes.is_empty();
+    let store = if configured {
+        let dirs = recipe_dirs(&via.recipes, true).map_err(|e| e.to_string())?;
+        Some(load_recipes(&dirs).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
+    let context = pedagog_registry::v1::Context {
+        targets: registry_calls::targets(targets),
+        requires: registry_lock::context_requires(store.as_ref(), id, requires)?,
+    };
+    let via = registry_via(id, via).map_err(|e| e.to_string())?;
+    let mut chosen = Vec::new();
+    for asked in packages {
+        let versions = via.versions(id, &asked.id)?;
+        chosen.push(registry_lock::choose(asked, &versions, &context)?);
+    }
+    let wanted: Vec<_> = chosen.iter().map(|c| c.wanted.clone()).collect();
+    let answer = via.lock(id, &wanted, &context)?;
+    let mut lines: Vec<String> = chosen.iter().map(registry_lock::Chosen::line).collect();
+    lines.extend(registry_calls::target_notes(
+        targets.is_empty(),
+        &context.targets,
+        &answer.instance_targets,
+    ));
+    lines.extend(registry_calls::lock_lines(&answer.locked));
+    Ok(lines)
+}
+
+/// The logged-in instance, unless `--local` or `--image`, or none is logged
+/// in: then the registry's interface run here, from the recipes' image.
+fn registry_via(id: &str, via: cli::ViaArgs) -> Result<registry_calls::Via> {
+    let local = via.local || via.image.is_some();
+    match registry_calls::choose(local, account::load()) {
+        Ok(session) => Ok(registry_calls::Via::Instance {
+            api: manage::Api::new(&session.api, session.token).map_err(|e| miette!("{e}"))?,
+            host: session.api,
+        }),
+        Err(why) => {
+            let image = match via.image {
+                Some(image) => image,
+                None => recipes_image(id, &via.recipes, why)?,
+            };
+            Ok(registry_calls::Via::Local {
+                engine: registry_calls::engine(),
+                image,
+                why,
+            })
+        }
+    }
+}
+
+/// The image the recipes name for registry `id`'s interface.
+fn recipes_image(id: &str, extra: &[PathBuf], why: registry_calls::WhyLocal) -> Result<String> {
+    let dirs = recipe_dirs(extra, true).map_err(|e| match why {
+        registry_calls::WhyLocal::NoInstance => miette!(
+            "no instance is logged in, so {id} runs here, from the recipes' image: {e}\n\
+             Or `hammer login` to ask the instance"
+        ),
+        registry_calls::WhyLocal::Asked => e,
+    })?;
+    let store = load_recipes(&dirs)?;
+    let recipe = store
+        .registries()
+        .into_iter()
+        .find(|r| r.id.as_str() == id)
+        .ok_or_else(|| miette!("the recipes define no registry {id:?}"))?;
+    match &recipe.interface.image {
+        Some(image) => Ok(image.reference.clone()),
+        None => Err(miette!(
+            "the recipes have no image for {id} (building one isn't supported yet): give one with --image"
+        )),
+    }
 }
 
 fn run_courses(cmd: CoursesCmd) -> Result<()> {
@@ -1264,7 +1378,7 @@ fn run_upload(args: UploadArgs) -> Result<()> {
     if let Some(problem) = renamed.chain(files.problems(&assignment)).next() {
         return Err(miette!("{problem}"));
     }
-    let configured = std::env::var_os("HAMMER_RECIPES").is_some() || !args.recipes.is_empty();
+    let configured = recipes_env().is_some() || !args.recipes.is_empty();
     if configured {
         let dirs = recipe_dirs(&args.recipes, args.quiet)?;
         let store = RecipeStore::load(&dirs)
@@ -1479,6 +1593,14 @@ mod tests {
             none.is_err_and(|e| matches!(*e, ResolveError::MissingTarget { .. })),
             "no target has every file"
         );
+    }
+
+    #[test]
+    fn an_empty_hammer_recipes_is_unset() {
+        assert_eq!(recipes_dir(None), None);
+        assert_eq!(recipes_dir(Some(String::new())), None);
+        assert_eq!(recipes_dir(Some("  ".into())), None);
+        assert_eq!(recipes_dir(Some("/r".into())), Some(PathBuf::from("/r")));
     }
 
     fn store_with_a_registry(name: &str) -> RecipeStore {

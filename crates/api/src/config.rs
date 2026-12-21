@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use pedagog_core::recipe::primitives::Target;
+
 pub const DATABASE_URL: &str = "DATABASE_URL";
 pub const LISTEN_ADDR: &str = "PEDAGOG_LISTEN_ADDR";
 pub const INTERNAL_LISTEN_ADDR: &str = "PEDAGOG_INTERNAL_LISTEN_ADDR";
@@ -17,6 +19,8 @@ pub const MAIL_FROM_ADDRESS: &str = "PEDAGOG_MAIL_FROM_ADDRESS";
 pub const MAIL_REPLY_TO: &str = "PEDAGOG_MAIL_REPLY_TO";
 pub const LOGIN_DOMAIN: &str = "PEDAGOG_LOGIN_DOMAIN";
 pub const JOBS_URL: &str = "PEDAGOG_JOBS_URL";
+pub const REGISTRY_URL: &str = "PEDAGOG_REGISTRY_URL";
+pub const INSTANCE_TARGET: &str = "PEDAGOG_INSTANCE_TARGET";
 pub const MAX_UPLOAD_BYTES: &str = "PEDAGOG_MAX_UPLOAD_BYTES";
 pub const MAIL_PER_SECOND: &str = "PEDAGOG_MAIL_PER_SECOND";
 pub const WEB_DIR: &str = "PEDAGOG_WEB_DIR";
@@ -26,6 +30,8 @@ pub const SESSION_DOMAIN: &str = "PEDAGOG_SESSION_DOMAIN";
 const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
 const DEFAULT_INTERNAL_LISTEN: &str = "0.0.0.0:8081";
 const DEFAULT_JOBS_URL: &str = "http://pedagog-jobs.pedagog-builds.svc:8080";
+/// jobs' Service for each enabled registry's interface (`k8s::registries`).
+const DEFAULT_REGISTRY_URL: &str = "http://registry-{id}.pedagog-registries.svc:8080";
 /// jobs' own default limit on an assignment archive.
 const DEFAULT_MAX_UPLOAD: usize = 50 << 20;
 
@@ -45,6 +51,12 @@ pub struct Config {
     pub login_domain: String,
     /// jobs' internal endpoints (uploads, submissions).
     pub jobs_url: String,
+    /// Where a registry's interface listens, `{id}` standing for the
+    /// registry's id.
+    pub registry_url: String,
+    /// What the instance's sessions run on (mixed architectures aren't
+    /// supported yet), for warnings about locks without it.
+    pub instance_target: Target,
     /// The largest assignment archive passed on to jobs.
     pub max_upload_bytes: usize,
     /// How many notices are sent per second, at most.
@@ -219,6 +231,15 @@ impl Config {
                 .unwrap_or_else(|| DEFAULT_JOBS_URL.to_owned())
                 .trim_end_matches('/')
                 .to_owned(),
+            registry_url: {
+                let url = var(REGISTRY_URL).unwrap_or_else(|| DEFAULT_REGISTRY_URL.to_owned());
+                anyhow::ensure!(
+                    url.contains("{id}"),
+                    "{REGISTRY_URL} must say where the registry's id goes, as {{id}}"
+                );
+                url
+            },
+            instance_target: instance_target(var(INSTANCE_TARGET).as_deref())?,
             max_upload_bytes: match var(MAX_UPLOAD_BYTES) {
                 Some(n) => n.parse().map_err(|_| {
                     anyhow::anyhow!("{MAX_UPLOAD_BYTES} must be a number of bytes, got {n:?}")
@@ -244,6 +265,20 @@ impl Config {
                 None
             },
         })
+    }
+}
+
+/// `PEDAGOG_INSTANCE_TARGET`, or the api's own processor: without mixed
+/// clusters, that's the instance's.
+fn instance_target(set: Option<&str>) -> anyhow::Result<Target> {
+    match set.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) => Target::ALL
+            .into_iter()
+            .find(|t| t.as_str() == name)
+            .ok_or_else(|| {
+                anyhow::anyhow!("{INSTANCE_TARGET} must be linux-arm64 or linux-x64, not {name:?}")
+            }),
+        None => Target::host().map_err(|e| anyhow::anyhow!("{e}: set {INSTANCE_TARGET}")),
     }
 }
 
@@ -287,6 +322,11 @@ mod tests {
         assert!(c.cookie_secure);
         assert_eq!(c.smtp.from_name, "Pedagog");
         assert_eq!(c.jobs_url, DEFAULT_JOBS_URL);
+        assert_eq!(
+            c.registry_url,
+            "http://registry-{id}.pedagog-registries.svc:8080"
+        );
+        assert!(config(&[(REGISTRY_URL, "http://registry:8080")]).is_err());
         assert_eq!(c.max_upload_bytes, 50 << 20);
         assert!(config(&[(MAX_UPLOAD_BYTES, "lots")]).is_err());
         assert_eq!(c.mail_per_second, 5);
@@ -295,6 +335,33 @@ mod tests {
         assert_eq!(
             config(&[(WEB_DIR, "/srv/web")]).unwrap().web_dir,
             Some("/srv/web".into())
+        );
+    }
+
+    #[test]
+    fn the_instance_target_is_set_or_the_apis_own() {
+        assert_eq!(
+            config(&[(INSTANCE_TARGET, "linux-x64")])
+                .unwrap()
+                .instance_target,
+            Target::LinuxX64
+        );
+        assert_eq!(
+            config(&[(INSTANCE_TARGET, " linux-arm64 ")])
+                .unwrap()
+                .instance_target,
+            Target::LinuxArm64
+        );
+        let err = config(&[(INSTANCE_TARGET, "arm64")])
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("must be linux-arm64 or linux-x64"), "{err}");
+        let host = Target::host().unwrap();
+        assert_eq!(config(&[]).unwrap().instance_target, host);
+        assert_eq!(
+            config(&[(INSTANCE_TARGET, "")]).unwrap().instance_target,
+            host
         );
     }
 

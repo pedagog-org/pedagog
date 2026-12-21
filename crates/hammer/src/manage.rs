@@ -15,9 +15,14 @@ pub struct Api {
 impl Api {
     pub fn from_session() -> Result<Self, String> {
         let session = account::load().ok_or("not logged in: run `hammer login`")?;
+        Self::new(&session.api, session.token)
+    }
+
+    /// The api at `host` (`https://pedagog.example`), with a session's token.
+    pub fn new(host: &str, token: String) -> Result<Self, String> {
         Ok(Self {
-            base: account::rest(&session.api),
-            token: session.token,
+            base: account::rest(host),
+            token,
             client: reqwest::blocking::Client::builder()
                 .timeout(Duration::from_secs(60))
                 .build()

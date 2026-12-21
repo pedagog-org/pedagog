@@ -21,6 +21,7 @@ mod members;
 mod notices;
 mod policy;
 mod registries;
+mod registry_calls;
 mod results;
 mod roster;
 mod sessions;
