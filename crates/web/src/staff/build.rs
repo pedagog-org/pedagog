@@ -382,7 +382,7 @@ mod browser {
     use wasm_bindgen_test::*;
 
     use super::*;
-    use crate::testing::{all, mount, settle, text};
+    use crate::testing::{all, mount, text, until};
 
     wasm_bindgen_test_configure!(run_in_browser);
 
@@ -438,7 +438,7 @@ mod browser {
     #[wasm_bindgen_test]
     async fn the_uploads_warnings_show_apart_from_validations() {
         let root = page(&[HOST_RULES], &[RAW_ERRORS]);
-        settle(10).await;
+        until("the warnings", || !all(&root, ".alert-warn").is_empty()).await;
         assert_eq!(text(&root, ".alert-warn .strong"), "2 warnings");
         assert_eq!(groups(&root), ["From the upload", "From validation"]);
         let shown = text(&root, ".alert-warn");
@@ -450,12 +450,12 @@ mod browser {
     #[wasm_bindgen_test]
     async fn only_the_uploads_warnings_or_none() {
         let root = page(&[HOST_RULES], &[]);
-        settle(10).await;
+        until("the warning", || !all(&root, ".alert-warn").is_empty()).await;
         assert_eq!(text(&root, ".alert-warn .strong"), "1 warning");
         assert_eq!(groups(&root), ["From the upload"]);
 
         let root = page(&[], &[]);
-        settle(10).await;
+        until("the page", || !text(&root, "h1").is_empty()).await;
         assert!(all(&root, ".alert-warn").is_empty());
     }
 }

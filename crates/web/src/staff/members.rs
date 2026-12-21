@@ -600,7 +600,7 @@ mod browser {
 
     use super::tests::member;
     use super::*;
-    use crate::testing::{all, mount, settle, text};
+    use crate::testing::{all, mount, text, until};
 
     wasm_bindgen_test_configure!(run_in_browser);
 
@@ -639,28 +639,38 @@ mod browser {
     #[wasm_bindgen_test]
     async fn the_list_filters_by_role_and_shows_dropped_on_request() {
         let page = list(true);
-        settle(10).await;
+        until("the list", || names(&page) == ["Mia Brandt", "Linh Nguyen"]).await;
         assert_eq!(
             names(&page),
             ["Mia Brandt", "Linh Nguyen"],
             "by family name, dropped hidden"
         );
         click(&page, "button[aria-label='Show dropped members']");
-        settle(10).await;
+        until("the dropped member", || names(&page).len() == 3).await;
         assert_eq!(names(&page).len(), 3);
         click(&page, "button[aria-label=Role]");
-        settle(10).await;
+        until("the role menu", || {
+            page.query_selector(".pop-menu label:nth-of-type(2) input")
+                .unwrap()
+                .is_some()
+        })
+        .await;
         click(&page, ".pop-menu label:nth-of-type(2) input");
-        settle(10).await;
+        until("graders only", || names(&page) == ["Mia Brandt"]).await;
         assert_eq!(names(&page), ["Mia Brandt"], "graders only");
     }
 
     #[wasm_bindgen_test]
     async fn changes_wait_for_save_and_discard_puts_them_back() {
         let page = list(true);
-        settle(10).await;
+        until("the rows", || all(&page, ".mitem").len() >= 2).await;
         click(&page, ".mitem:nth-of-type(2)");
-        settle(10).await;
+        until("the peek's role", || {
+            page.query_selector(".tri-peek select, .inpeek select")
+                .unwrap()
+                .is_some()
+        })
+        .await;
         let select: web_sys::HtmlSelectElement = page
             .query_selector(".tri-peek select, .inpeek select")
             .unwrap()
@@ -671,10 +681,16 @@ mod browser {
         select
             .dispatch_event(&web_sys::Event::new("change").unwrap())
             .unwrap();
-        settle(10).await;
+        until("discard", || {
+            text(&page, ".tri-peek, .inpeek").contains("Discard")
+        })
+        .await;
         assert!(text(&page, ".tri-peek, .inpeek").contains("Discard"));
         click(&page, ".tri-peek .btn-ghost, .inpeek .btn-ghost");
-        settle(10).await;
+        until("the change put back", || {
+            select.value() == "student" && !text(&page, ".tri-peek, .inpeek").contains("Discard")
+        })
+        .await;
         assert_eq!(
             select.value(),
             "student",
@@ -686,25 +702,35 @@ mod browser {
     #[wasm_bindgen_test]
     async fn instructors_manage_from_the_peek_and_graders_only_drop_themselves() {
         let page = list(true);
-        settle(10).await;
+        until("the rows", || !all(&page, ".mitem").is_empty()).await;
         click(&page, ".mitem");
-        settle(10).await;
+        until("the peek", || {
+            let peek = text(&page, ".tri-peek, .inpeek");
+            peek.contains("Save changes") && peek.contains("Role")
+        })
+        .await;
         let peek = text(&page, ".tri-peek, .inpeek");
         assert!(
             peek.contains("Save changes") && peek.contains("Role"),
             "{peek}"
         );
         let grader = list(false);
-        settle(10).await;
+        until("the rows", || all(&grader, ".mitem").len() >= 2).await;
         let rows = all(&grader, ".mitem");
         rows[1].unchecked_ref::<web_sys::HtmlElement>().click();
-        settle(10).await;
+        until("Linh's peek", || {
+            text(&grader, ".tri-peek, .inpeek").contains("l.nguyen@ufl.edu")
+        })
+        .await;
         assert!(
             !text(&grader, ".tri-peek, .inpeek").contains("Drop"),
             "not their own row"
         );
         rows[0].unchecked_ref::<web_sys::HtmlElement>().click();
-        settle(10).await;
+        until("drop myself", || {
+            text(&grader, ".tri-peek, .inpeek").contains("Drop myself")
+        })
+        .await;
         assert!(text(&grader, ".tri-peek, .inpeek").contains("Drop myself"));
     }
 }
