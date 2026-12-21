@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 
 use pedagog_e2e::schedule::{Outcome, Scheduler};
 use pedagog_e2e::{
-    Forward, Persona, Result, flat, kubectl, latest_mail, made_since, mail_after, ok, root, run,
-    sql, wait_for,
+    Forward, Persona, Result, answers, flat, kubectl, latest_mail, made_since, mail_after, ok,
+    root, run, sql, wait_for,
 };
 
 const D: &str = "kind.local";
@@ -816,9 +816,79 @@ fn rfc3339(v: &serde_json::Value) -> Result<time::OffsetDateTime> {
         .map_err(|x| format!("{text}: {x}"))
 }
 
+/// A port-forward to a session pod's daemon (its localhost API), stopped
+/// when dropped.
+struct DaemonForward(std::process::Child, String);
+
+impl Drop for DaemonForward {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl DaemonForward {
+    fn open(session: i64) -> Result<Self> {
+        const LOCAL: u16 = 17417;
+        for _ in 0..10 {
+            let child = kubectl(&[
+                "-n",
+                SESSIONS_NS,
+                "port-forward",
+                &format!("pod/ws-{session}"),
+                &format!("{LOCAL}:7417"),
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|x| format!("kubectl port-forward: {x}"))?;
+            let forward = DaemonForward(child, format!("http://localhost:{LOCAL}"));
+            if wait_for(Duration::from_secs(5), || answers(LOCAL)) {
+                return Ok(forward);
+            }
+        }
+        Err(format!("the daemon of ws-{session} never answered"))
+    }
+
+    /// `GET /v1/state` on the daemon.
+    fn state(&self) -> Result<serde_json::Value> {
+        let text = reqwest::blocking::get(format!("{}/v1/state", self.1))
+            .and_then(|r| r.text())
+            .map_err(|x| x.to_string())?;
+        serde_json::from_str(&text).map_err(|x| format!("{x}: {text}"))
+    }
+
+    /// Wait (up to `secs`) for the daemon's state to satisfy `want`: the last
+    /// state seen, and whether it did.
+    fn until(
+        &self,
+        secs: u64,
+        want: impl Fn(&serde_json::Value) -> bool,
+    ) -> (serde_json::Value, bool) {
+        let mut seen = serde_json::Value::Null;
+        let done = wait_for(Duration::from_secs(secs), || match self.state() {
+            Ok(s) => {
+                seen = s;
+                want(&seen)
+            }
+            Err(x) => {
+                seen = serde_json::Value::String(x);
+                false
+            }
+        });
+        (seen, done)
+    }
+}
+
+/// The daemon's end is `at` (its text may differ from the api's).
+fn daemon_ends(state: &serde_json::Value, at: time::OffsetDateTime) -> bool {
+    rfc3339(&state["clock"]["ends_at"]).is_ok_and(|e| e == at)
+}
+
 /// A student's workspace session: started → ready, its clock running from
-/// then; a one-time link opens it (ForwardAuth's cookie); a grader adds a
-/// minute; at its end the controller stops its pod.
+/// then; its daemon follows it on the api; a one-time link opens it
+/// (ForwardAuth's cookie); a grader adds a minute, which the daemon hears;
+/// at its end the controller stops its pod.
 fn session_runs_out(e: &Env) -> Result<String> {
     let me = student("session");
     let (set, text) = e.prof.says(&[
@@ -862,6 +932,15 @@ fn session_runs_out(e: &Env) -> Result<String> {
         left > time::Duration::ZERO && left <= time::Duration::minutes(1),
         || format!("a 1m limit from ready ends in {left}: {mine}"),
     )?;
+    // The daemon beside code-server connects with its token and mirrors the
+    // server's end.
+    let daemon = DaemonForward::open(id)?;
+    let (said, mirrored) = daemon.until(20, |s| {
+        s["connected"] == true && s["session"]["id"] == id && daemon_ends(s, ends)
+    });
+    require(mirrored, || {
+        format!("the daemon never showed the server's end {ends}: {said}")
+    })?;
 
     let client = ws_client_for(&[&host])?;
     let (status, link) = api(
@@ -925,6 +1004,16 @@ fn session_runs_out(e: &Env) -> Result<String> {
     require(later - ends == time::Duration::minutes(1), || {
         format!("+1 minute moved the end from {ends} to {later}")
     })?;
+    let (said, heard) = daemon.until(15, |s| {
+        daemon_ends(s, later)
+            && s["notices"]
+                .as_array()
+                .is_some_and(|n| n.iter().any(|n| n["what"] == "time_added"))
+    });
+    require(heard, || {
+        format!("the daemon never heard of the new end {later}: {said}")
+    })?;
+    drop(daemon);
 
     let label = format!("pedagog.io/session={id}");
     let gone = wait_for(Duration::from_secs(240), || {
@@ -951,9 +1040,9 @@ fn session_runs_out(e: &Env) -> Result<String> {
         "the ended session's host still answers".into()
     })?;
     Ok(format!(
-        "{host}: ready with a 1m clock, opened by its link (302 + cookie, then 200), \
-         ForwardAuth refused on the api's public port, +1 minute from the grader, \
-         its pod stopped at the end"
+        "{host}: ready with a 1m clock, its daemon connected with the server's end, \
+         opened by its link (302 + cookie, then 200), ForwardAuth refused on the api's \
+         public port, +1 minute from the grader (the daemon heard), its pod stopped at the end"
     ))
 }
 
@@ -964,6 +1053,7 @@ fn session_namespace_closed(_: &Env) -> Result<String> {
         ("create", "persistentvolumeclaims", SESSIONS_NS, "yes"),
         ("create", "ingressroutes.traefik.io", SESSIONS_NS, "yes"),
         ("create", "jobs.batch", SESSIONS_NS, "yes"),
+        ("create", "secrets", SESSIONS_NS, "yes"),
         ("get", "secrets", SESSIONS_NS, "no"),
         ("create", "pods", "pedagog-system", "no"),
     ] {
@@ -1044,8 +1134,9 @@ nc -z -w 5 1.1.1.1 80 && echo internet-open || echo internet-blocked"
         || format!("from a session pod: {inside}"),
     )?;
     Ok(
-        "jobs may manage session pods, volumes, routes and Jobs there, not Secrets or \
-        other namespaces; in: only Traefik; out: the api only (no DNS, jobs or internet)"
+        "jobs may manage session pods, volumes, routes and Jobs there, and make Secrets \
+        but not read them, nor touch other namespaces; in: only Traefik; out: the api \
+        only (no DNS, jobs or internet)"
             .into(),
     )
 }
