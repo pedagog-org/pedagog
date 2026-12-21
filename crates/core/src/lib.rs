@@ -6,5 +6,6 @@ pub mod env;
 pub mod names;
 pub mod recipe;
 pub mod results;
+pub mod snapshot;
 pub mod text;
 pub mod view;
