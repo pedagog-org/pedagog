@@ -319,9 +319,9 @@ kubectl create secret generic garage-secrets \
   --namespace=pedagog-data
 
 # The platform's S3 key (Garage format: GK + 24 hex chars, 64-hex secret). The
-# bootstrap Job imports it; jobs reads it from its own namespace.
+# bootstrap Job imports it; jobs and the api read it from their own namespaces.
 GARAGE_KEY_ID="GK$(openssl rand -hex 12)"; GARAGE_KEY_SECRET="$(openssl rand -hex 32)"
-for ns in pedagog-data pedagog-builds; do
+for ns in pedagog-data pedagog-builds pedagog-system; do
   kubectl create secret generic garage-s3-key \
     --from-literal=access-key-id="$GARAGE_KEY_ID" \
     --from-literal=secret-access-key="$GARAGE_KEY_SECRET" \
