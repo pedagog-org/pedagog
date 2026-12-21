@@ -2,7 +2,10 @@
 //! the logged-in instance (so they're the ones its builds use), or from the
 //! registry's interface run here (`--local`, or no instance logged in).
 
-use pedagog_registry::v1::{Client, ContainerRunner, Context, Locked, Signal, Version, Wanted};
+use pedagog_registry::v1::{
+    Client, ContainerRunner, Context, Locked, Signal, Target, Version, Wanted,
+};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::manage::Api;
@@ -58,12 +61,17 @@ impl Via {
     }
 
     pub fn versions(&self, registry: &str, id: &str) -> Result<Vec<Version>, String> {
-        self.call(
+        let answer: VersionsAnswer = self.call(
             registry,
             "versions",
             serde_json::json!({ "id": id }),
-            |client| async move { client.versions(id).await },
-        )
+            |client| async move {
+                Ok(VersionsAnswer {
+                    versions: client.versions(id).await?,
+                })
+            },
+        )?;
+        Ok(answer.versions)
     }
 
     pub fn lock(
@@ -71,26 +79,36 @@ impl Via {
         registry: &str,
         wanted: &[Wanted],
         context: &Context,
-    ) -> Result<Vec<Locked>, String> {
+    ) -> Result<LockAnswer, String> {
         self.call(
             registry,
             "lock",
             serde_json::json!({ "wanted": wanted, "context": context }),
-            |client| async move { client.lock(wanted, context).await },
+            |client| async move {
+                Ok(LockAnswer {
+                    locked: client.lock(wanted, context).await?,
+                    instance_targets: Vec::new(),
+                })
+            },
         )
     }
 
     pub fn signals(&self, registry: &str, ids: &[String]) -> Result<Vec<Signal>, String> {
-        self.call(
+        let answer: SignalsAnswer = self.call(
             registry,
             "signals",
             serde_json::json!({ "ids": ids }),
-            |client| async move { client.signals(ids).await },
-        )
+            |client| async move {
+                Ok(SignalsAnswer {
+                    signals: client.signals(ids).await?,
+                })
+            },
+        )?;
+        Ok(answer.signals)
     }
 
-    /// `operation` through the api (`body`, answered as `{<operation>: …}`),
-    /// or `local` on the interface run here; errors name which.
+    /// `operation` through the api (`body`), or `local` on the interface run
+    /// here; errors name which.
     fn call<T, F>(
         &self,
         registry: &str,
@@ -108,13 +126,8 @@ impl Via {
                     &format!("/registries/{}/{operation}", segment(registry)),
                     &body,
                 )
-                .and_then(|mut answer| {
-                    let key = if operation == "lock" {
-                        "locked"
-                    } else {
-                        operation
-                    };
-                    serde_json::from_value(answer[key].take())
+                .and_then(|answer| {
+                    serde_json::from_value(answer)
                         .map_err(|e| format!("the api's answer doesn't read: {e}"))
                 }),
             Via::Local { engine, image, .. } => {
@@ -128,6 +141,53 @@ impl Via {
         };
         answer.map_err(|e| format!("{}: {e}", self.named(registry)))
     }
+}
+
+#[derive(Deserialize)]
+struct VersionsAnswer {
+    versions: Vec<Version>,
+}
+
+/// A lock, and the targets the instance builds for (none when run here).
+#[derive(Deserialize)]
+pub struct LockAnswer {
+    pub locked: Vec<Locked>,
+    #[serde(default)]
+    pub instance_targets: Vec<Target>,
+}
+
+#[derive(Deserialize)]
+struct SignalsAnswer {
+    signals: Vec<Signal>,
+}
+
+/// Both, when `--target` names none.
+pub const DEFAULT_TARGETS: [Target; 2] = [Target::LinuxX64, Target::LinuxArm64];
+
+/// The targets to lock for: those asked for, or both.
+pub fn targets(asked: &[String]) -> Vec<Target> {
+    if asked.is_empty() {
+        DEFAULT_TARGETS.to_vec()
+    } else {
+        asked.iter().map(|t| t.as_str().into()).collect()
+    }
+}
+
+/// What to say about the targets a lock was for: both when none were asked
+/// for, and each the instance's nodes run that it leaves out.
+pub fn target_notes(defaulted: bool, locked_for: &[Target], instance: &[Target]) -> Vec<String> {
+    let mut notes = Vec::new();
+    if defaulted {
+        let names: Vec<&str> = locked_for.iter().map(|t| t.as_str()).collect();
+        notes.push(format!("locking for {}", names.join(" and ")));
+    }
+    notes.extend(
+        instance
+            .iter()
+            .filter(|t| !locked_for.contains(t))
+            .map(|t| format!("warning: this instance runs {t}; this lock has no files for it")),
+    );
+    notes
 }
 
 /// `ID@VERSION`.
@@ -216,8 +276,6 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::mpsc;
 
-    use pedagog_registry::v1::Target;
-
     use super::*;
 
     #[test]
@@ -290,15 +348,17 @@ mod tests {
     fn logged_in_calls_go_to_the_instances_route() {
         let (host, seen) = one_answer(
             "200 OK",
-            r#"{"locked": [{"id": "a.b", "version": "1", "requested": true, "files": {}}]}"#,
+            r#"{"locked": [{"id": "a.b", "version": "1", "requested": true, "files": {}}],
+                "instance_targets": ["linux-arm64"]}"#,
         );
         let wanted = [parse_wanted("a.b@1").unwrap()];
         let context = Context {
             targets: vec![Target::LinuxArm64],
             requires: [("vscode".into(), "1.127.0".into())].into(),
         };
-        let locked = instance(&host).lock("open-vsx", &wanted, &context).unwrap();
-        assert_eq!(locked[0].id, "a.b");
+        let answer = instance(&host).lock("open-vsx", &wanted, &context).unwrap();
+        assert_eq!(answer.locked[0].id, "a.b");
+        assert_eq!(answer.instance_targets, [Target::LinuxArm64]);
         let (line, body) = seen.recv().unwrap();
         assert_eq!(line, "POST /api/registries/open-vsx/lock HTTP/1.1");
         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -370,6 +430,27 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(args).unwrap().trim(),
             "run --rm -i localhost/registry-open-vsx:dev signals"
+        );
+    }
+
+    #[test]
+    fn both_targets_by_default_and_a_warning_for_one_the_instance_runs() {
+        let both = targets(&[]);
+        assert_eq!(both, [Target::LinuxX64, Target::LinuxArm64]);
+        assert_eq!(
+            target_notes(true, &both, &[Target::LinuxArm64]),
+            ["locking for linux-x64 and linux-arm64"]
+        );
+        let x64 = targets(&["linux-x64".into()]);
+        assert_eq!(x64, [Target::LinuxX64]);
+        assert_eq!(
+            target_notes(false, &x64, &[Target::LinuxArm64]),
+            ["warning: this instance runs linux-arm64; this lock has no files for it"]
+        );
+        assert!(target_notes(false, &x64, &[Target::LinuxX64]).is_empty());
+        assert!(
+            target_notes(false, &x64, &[]).is_empty(),
+            "run here, or the instance can't say: nothing to compare with"
         );
     }
 

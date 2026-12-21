@@ -960,12 +960,20 @@ fn run_registries(cmd: RegistriesCmd) -> Result<()> {
             via,
         } => {
             let context = pedagog_registry::v1::Context {
-                targets: targets.iter().map(|t| t.as_str().into()).collect(),
+                targets: registry_calls::targets(&targets),
                 requires: requires.into_iter().collect(),
             };
             registry_via(&id, via)?
                 .lock(&id, &packages, &context)
-                .map(|l| registry_calls::lock_lines(&l))
+                .map(|answer| {
+                    let mut lines = registry_calls::target_notes(
+                        targets.is_empty(),
+                        &context.targets,
+                        &answer.instance_targets,
+                    );
+                    lines.extend(registry_calls::lock_lines(&answer.locked));
+                    lines
+                })
         }
         RegistriesCmd::Signals { id, packages, via } => registry_via(&id, via)?
             .signals(&id, &packages)

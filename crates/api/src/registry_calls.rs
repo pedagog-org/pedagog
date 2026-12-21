@@ -1,4 +1,4 @@
-//! Calls to this instance's registries (instructors and admins): `versions`,
+//! Calls to this instance's registries (course staff and admins): `versions`,
 //! `lock` and `signals`, through each interface's Service with `HttpRunner`.
 //! `verify` isn't here: it reads files shared with the interface.
 
@@ -6,8 +6,9 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use pedagog_core::api::registries::InstanceTargets;
 use pedagog_registry::v1::{
-    CallError, Client, Context, Error, HttpRunner, Locked, Signal, Version, Wanted,
+    CallError, Client, Context, Error, HttpRunner, Locked, Signal, Target, Version, Wanted,
 };
 use pedagog_store::CourseRole;
 use pedagog_store::db::accounts;
@@ -23,7 +24,8 @@ use crate::users::forbidden;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Caller {
     Admin,
-    Instructor,
+    /// An instructor or grader of a course.
+    CourseStaff,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +53,9 @@ pub struct Versions {
 #[derive(Serialize)]
 pub struct Lock {
     locked: Vec<Locked>,
+    /// What the instance's nodes run, so a lock without one can be warned
+    /// about; empty when they can't be read.
+    instance_targets: Vec<Target>,
 }
 
 #[derive(Serialize)]
@@ -87,7 +92,10 @@ pub async fn lock(
         .lock(&body.wanted, &body.context)
         .await
         .map_err(|e| failed(&registry, e))?;
-    Ok(Json(Lock { locked }))
+    Ok(Json(Lock {
+        locked,
+        instance_targets: instance_targets(&state).await,
+    }))
 }
 
 /// `POST /api/registries/{id}/signals` `{ids}`: what the registry says
@@ -128,7 +136,28 @@ async fn ready(
     Ok(Client::http(state.config.registry_url.replace("{id}", id)))
 }
 
-/// Admins, and instructors of any course; not graders or students.
+/// What jobs says the instance's nodes run; none when it can't say.
+async fn instance_targets(state: &AppState) -> Vec<Target> {
+    let url = format!("{}/internal/targets", state.config.jobs_url);
+    let answer = match state.jobs.get(url).send().await {
+        Ok(reply) if reply.status().is_success() => reply.json::<InstanceTargets>().await,
+        Ok(reply) => {
+            tracing::warn!(status = %reply.status(), "jobs can't say the instance's targets");
+            return Vec::new();
+        }
+        Err(e) => Err(e),
+    };
+    match answer {
+        Ok(answer) => answer.targets.iter().map(|t| t.as_str().into()).collect(),
+        Err(e) => {
+            tracing::warn!(error = %e, "reading the instance's targets failed");
+            Vec::new()
+        }
+    }
+}
+
+/// Admins, and course staff (instructors and graders) of any course; not
+/// students.
 async fn caller(state: &AppState, current: &CurrentUser) -> Result<Caller, ApiError> {
     if current.user.is_admin() {
         return Ok(Caller::Admin);
@@ -138,16 +167,16 @@ async fn caller(state: &AppState, current: &CurrentUser) -> Result<Caller, ApiEr
         .map_err(|e| internal("reading your courses", e))?;
     if courses
         .iter()
-        .any(|(_, role)| *role == CourseRole::Instructor)
+        .any(|(_, role)| matches!(role, CourseRole::Instructor | CourseRole::Grader))
     {
-        Ok(Caller::Instructor)
+        Ok(Caller::CourseStaff)
     } else {
-        Err(forbidden("instructors and admins"))
+        Err(forbidden("course staff and admins"))
     }
 }
 
 /// Why `id` can't be called yet, in words for who's asking: an admin can
-/// act, an instructor asks one.
+/// act, course staff ask one.
 fn not_ready(id: &str, row: Option<&RegistryRow>, caller: Caller) -> Option<ApiError> {
     let (status, error) = match (row.map(|r| (r.state, r.reason.as_deref())), caller) {
         (Some((RegistryState::Ready, _)), _) => return None,
@@ -155,7 +184,7 @@ fn not_ready(id: &str, row: Option<&RegistryRow>, caller: Caller) -> Option<ApiE
             StatusCode::CONFLICT,
             format!("{id} is off on this instance: `hammer registries enable {id}` turns it on"),
         ),
-        (None, Caller::Instructor) => (
+        (None, Caller::CourseStaff) => (
             StatusCode::CONFLICT,
             format!("{id} is off on this instance: ask an admin to turn it on"),
         ),
@@ -163,7 +192,7 @@ fn not_ready(id: &str, row: Option<&RegistryRow>, caller: Caller) -> Option<ApiE
             StatusCode::SERVICE_UNAVAILABLE,
             format!("{id} is still starting: `hammer registries list` shows when it's ready"),
         ),
-        (Some((RegistryState::Starting, _)), Caller::Instructor) => (
+        (Some((RegistryState::Starting, _)), Caller::CourseStaff) => (
             StatusCode::SERVICE_UNAVAILABLE,
             format!("{id} is still starting on this instance: try again in a minute"),
         ),
@@ -174,7 +203,7 @@ fn not_ready(id: &str, row: Option<&RegistryRow>, caller: Caller) -> Option<ApiE
                 reason.map(|r| format!(" ({r})")).unwrap_or_default()
             ),
         ),
-        (Some((RegistryState::Failed, _)), Caller::Instructor) => (
+        (Some((RegistryState::Failed, _)), Caller::CourseStaff) => (
             StatusCode::SERVICE_UNAVAILABLE,
             format!("{id} isn't working on this instance: ask an admin to look at it"),
         ),
@@ -226,7 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn admins_are_told_the_command_and_instructors_to_ask() {
+    fn admins_are_told_the_command_and_course_staff_to_ask() {
         let refusal = |row: Option<RegistryRow>, caller| {
             let e = not_ready("open-vsx", row.as_ref(), caller).unwrap();
             (e.status, e.error)
@@ -240,7 +269,7 @@ mod tests {
             )
         );
         assert_eq!(
-            refusal(None, Caller::Instructor),
+            refusal(None, Caller::CourseStaff),
             (
                 StatusCode::CONFLICT,
                 "open-vsx is off on this instance: ask an admin to turn it on".into()
@@ -258,7 +287,7 @@ mod tests {
              `hammer registries enable open-vsx` starts it again"
         );
         assert_eq!(
-            refusal(failed(), Caller::Instructor).1,
+            refusal(failed(), Caller::CourseStaff).1,
             "open-vsx isn't working on this instance: ask an admin to look at it"
         );
         let starting = || Some(row(RegistryState::Starting, None));
@@ -270,11 +299,11 @@ mod tests {
             )
         );
         assert!(
-            refusal(starting(), Caller::Instructor)
+            refusal(starting(), Caller::CourseStaff)
                 .1
                 .contains("try again")
         );
-        for caller in [Caller::Admin, Caller::Instructor] {
+        for caller in [Caller::Admin, Caller::CourseStaff] {
             assert!(
                 not_ready("open-vsx", Some(&row(RegistryState::Ready, None)), caller).is_none()
             );
@@ -345,25 +374,31 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../store/migrations")]
-    async fn graders_and_students_are_refused(pool: PgPool) {
+    async fn students_are_refused_and_graders_allowed(pool: PgPool) {
         let (url, seen, [_, ta, alice, _]) = people(&pool).await;
         ready_registry(&pool, "open-vsx").await;
-        for token in [&ta, &alice] {
-            for operation in ["versions", "lock", "signals"] {
-                let r = post(
-                    &format!("{url}/registries/open-vsx/{operation}"),
-                    serde_json::json!({}),
-                    Some(token),
-                )
-                .await;
-                assert_eq!(r.status(), 403, "{operation}");
-                assert_eq!(
-                    json(r).await["error"],
-                    "only instructors and admins can do that"
-                );
-            }
+        for operation in ["versions", "lock", "signals"] {
+            let r = post(
+                &format!("{url}/registries/open-vsx/{operation}"),
+                serde_json::json!({}),
+                Some(&alice),
+            )
+            .await;
+            assert_eq!(r.status(), 403, "{operation}");
+            assert_eq!(
+                json(r).await["error"],
+                "only course staff and admins can do that"
+            );
         }
         assert!(seen.lock().unwrap().is_empty());
+        let r = post(
+            &format!("{url}/registries/open-vsx/signals"),
+            serde_json::json!({"ids": []}),
+            Some(&ta),
+        )
+        .await;
+        assert_eq!(r.status(), 200, "a grader");
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[sqlx::test(migrations = "../store/migrations")]
@@ -394,7 +429,13 @@ mod tests {
         )
         .await;
         assert_eq!(r.status(), 200);
-        assert_eq!(json(r).await["locked"][0]["id"], "numpy", "an admin");
+        let answer = json(r).await;
+        assert_eq!(answer["locked"][0]["id"], "numpy", "an admin");
+        assert_eq!(
+            answer["instance_targets"],
+            serde_json::json!(["linux-arm64"]),
+            "from jobs"
+        );
         let r = post(
             &format!("{url}/registries/open-vsx/signals"),
             serde_json::json!({"ids": []}),

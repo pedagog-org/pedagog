@@ -145,6 +145,14 @@ async fn stub_jobs() -> (String, JobsSeen) {
             axum::routing::post(|body: String| async move { body.into_bytes() }),
         )
         .route(
+            "/internal/targets",
+            axum::routing::get(|| async {
+                axum::Json(pedagog_core::api::registries::InstanceTargets {
+                    targets: vec![pedagog_core::recipe::primitives::Target::LinuxArm64],
+                })
+            }),
+        )
+        .route(
             "/internal/registries",
             axum::routing::get(|| async {
                 axum::Json(vec![pedagog_core::api::registries::RecipeRegistry {

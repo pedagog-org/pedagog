@@ -43,7 +43,7 @@ pub enum Command {
     Users(UsersCmd),
     /// Package registries: which the recipes define and turning their
     /// interfaces on, up and off on the instance (admins); asking one about
-    /// packages (instructors and admins, or --local).
+    /// packages (course staff and admins, or --local).
     #[command(subcommand)]
     Registries(RegistriesCmd),
     /// Create, list and inspect courses.
@@ -415,8 +415,10 @@ pub enum RegistriesCmd {
         /// The packages wanted.
         #[arg(required = true, value_name = "ID@VERSION", value_parser = crate::registry_calls::parse_wanted)]
         packages: Vec<pedagog_registry::v1::Wanted>,
-        /// What the files run on (linux-arm64, linux-x64, any); repeat for more.
-        #[arg(long = "target", required = true, value_name = "TARGET")]
+        /// What the files run on (linux-x64, linux-arm64, any); repeat for
+        /// more [default: linux-x64 and linux-arm64]. Through an instance,
+        /// leaving out one its nodes run is warned about.
+        #[arg(long = "target", value_name = "TARGET")]
         targets: Vec<String>,
         /// What they run in or with (vscode=1.127.0); repeat for more.
         #[arg(long = "requires", value_name = "K=V", value_parser = crate::registries::parse_env)]

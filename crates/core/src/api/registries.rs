@@ -1,4 +1,5 @@
-//! `/api/registries` (admins), and jobs' `/internal/registries` behind it.
+//! `/api/registries` (admins), and jobs' `/internal/registries` behind it;
+//! jobs' `/internal/targets` for registry calls' locks.
 
 use std::collections::BTreeMap;
 
@@ -14,6 +15,12 @@ pub struct RecipeRegistry {
     /// The hosts its interface reaches (host rules), not enforced yet.
     #[serde(default)]
     pub network: Vec<String>,
+}
+
+/// jobs' `/internal/targets`: what the instance's nodes run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceTargets {
+    pub targets: Vec<crate::recipe::primitives::Target>,
 }
 
 /// Where a registry is on this instance.

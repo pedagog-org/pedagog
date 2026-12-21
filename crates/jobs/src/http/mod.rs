@@ -9,6 +9,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json};
 use axum::routing::{get, post};
+use pedagog_core::api::registries::InstanceTargets;
 use serde::Deserialize;
 
 use crate::dispatch::{Pass, dispatch};
@@ -28,6 +29,7 @@ pub fn router(state: AppState) -> Router {
         .route("/internal/recipes/rebuild", post(rebuild))
         .route("/internal/registry/cleanup", post(registry_cleanup))
         .route("/internal/registries", get(recipe_registries))
+        .route("/internal/targets", get(targets))
         .route(
             "/internal/courses/{course}/assignments",
             post(intake::upload).layer(DefaultBodyLimit::max(max_upload)),
@@ -76,6 +78,21 @@ async fn recipe_registries(State(state): State<AppState>) -> impl IntoResponse {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": "the recipes can't be read" })),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// What the cluster's nodes run, for the api's lock warnings.
+async fn targets(State(state): State<AppState>) -> impl IntoResponse {
+    match state.registries.node_targets().await {
+        Ok(targets) => Json(InstanceTargets { targets }).into_response(),
+        Err(e) => {
+            tracing::error!(error = %e, "listing the nodes failed");
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "error": "the nodes can't be listed" })),
             )
                 .into_response()
         }
