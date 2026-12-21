@@ -35,6 +35,8 @@ pub struct Files {
     /// The workspace's files before the last restore (kept in `~/history/undo`).
     undo: Option<Vec<FileEntry>>,
     final_done: bool,
+    /// The last checkpoint, after a stop for idle, is sent or refused.
+    stop_done: bool,
 }
 
 pub type SharedFiles = Arc<Mutex<Files>>;
@@ -72,6 +74,7 @@ impl Files {
             last: None,
             undo: None,
             final_done: false,
+            stop_done: false,
         }
     }
 
@@ -95,11 +98,24 @@ impl Files {
 
     /// Store a checkpoint, if anything changed since the last.
     pub fn checkpoint(&mut self, shared: &Shared) {
+        self.send_checkpoint(shared, false);
+    }
+
+    /// After a stop for idle, the last checkpoint, once: sent even if
+    /// nothing changed, so the controller stops waiting for it.
+    pub fn last_checkpoint(&mut self, shared: &Shared) {
+        if !self.stop_done {
+            self.stop_done = self.send_checkpoint(shared, true);
+        }
+    }
+
+    /// Whether it's done with: stored, or refused.
+    fn send_checkpoint(&mut self, shared: &Shared, always: bool) -> bool {
         let kind = SnapshotKind::Checkpoint;
         let walked = self.walk(shared, kind);
         let hash = manifest_hash(&walked.manifest);
-        if self.last.as_ref() == Some(&hash) {
-            return;
+        if !always && self.last.as_ref() == Some(&hash) {
+            return true;
         }
         match self.api.send(kind, self.walker.root(), &walked.manifest) {
             Ok(info) => {
@@ -107,13 +123,22 @@ impl Files {
                 if let Ok(mut m) = shared.lock() {
                     m.set_checkpoint(copy_of(&info));
                 }
+                true
             }
             Err(CopyError::Over(over)) => {
                 self.last = Some(hash);
                 let message = format!("no checkpoint saved: {}", over.error);
                 warn(shared, kind, message, Some(over));
+                true
             }
-            Err(e) => warn(shared, kind, format!("no checkpoint saved: {e}"), None),
+            Err(e @ CopyError::Refused(..)) => {
+                warn(shared, kind, format!("no checkpoint saved: {e}"), None);
+                true
+            }
+            Err(e) => {
+                warn(shared, kind, format!("no checkpoint saved: {e}"), None);
+                false
+            }
         }
     }
 
@@ -256,6 +281,10 @@ pub fn keep(files: SharedFiles, shared: Shared, every: Duration) {
         };
         if view.state == "ended" {
             f.final_copy(&shared);
+            continue;
+        }
+        if view.session == "stopped" && view.stop_reason.as_deref() == Some("idle") {
+            f.last_checkpoint(&shared);
             continue;
         }
         if view.session != "ready" {
@@ -650,6 +679,22 @@ pub(crate) mod tests {
         let state = shared.lock().unwrap().state(0);
         assert_eq!(state.files.checkpoint.unwrap().files, 3);
         assert!(state.files.warnings.is_empty());
+    }
+
+    #[test]
+    fn an_idle_stop_sends_one_last_checkpoint_even_unchanged() {
+        let t = Temp::new("keeper-idle");
+        let store = Fake::default();
+        let mut f = files(&t, &fake_api(store.clone()), Rules::default());
+        let shared = running();
+        t.write("ws/a.py", b"a");
+        f.checkpoint(&shared);
+        f.last_checkpoint(&shared);
+        f.last_checkpoint(&shared);
+        let s = store.lock().unwrap();
+        let stored: Vec<_> = s.copies.iter().map(|c| c.snapshot.id).collect();
+        assert_eq!(stored, [2], "sent again though unchanged, then not again");
+        assert_eq!(s.puts.len(), 1, "its contents were stored already");
     }
 
     #[test]
