@@ -20,8 +20,7 @@ use crate::error::{ApiError, internal, refused, unauthorized};
 use crate::state::AppState;
 use crate::{
     assignments, courses, files, members, notices, policy, registries, registry_calls, results,
-    sessions,
-    submissions, users,
+    sessions, submissions, users,
 };
 use pedagog_core::api::{Me, MyCourse};
 
