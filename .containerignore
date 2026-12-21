@@ -3,6 +3,8 @@ target/
 .git/
 # The jobs image vends ingredients itself, from the pinned recipes.
 recipes/ingredients/
+# Registry interfaces build their own images; registry-dev leaves a target/ in each.
+registries/
 **/.DS_Store
 # Agent worktrees and local tool state.
 .claude/
