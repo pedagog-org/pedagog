@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE workspace_sessions SET token_hash = $2 WHERE id = $1 AND stopped_at IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ab2709cacfbec663e9f7120c2578aee07f12703461a874ed1a5875053a46e546"
+}

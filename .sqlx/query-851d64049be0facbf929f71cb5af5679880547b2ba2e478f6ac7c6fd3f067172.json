@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT h AS \"h!\" FROM unnest($1::text[]) AS h\n            WHERE NOT EXISTS (SELECT 1 FROM workspace_blobs b WHERE b.sha256 = h)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "h!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "851d64049be0facbf929f71cb5af5679880547b2ba2e478f6ac7c6fd3f067172"
+}
