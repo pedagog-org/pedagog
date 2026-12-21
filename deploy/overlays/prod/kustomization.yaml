@@ -10,11 +10,34 @@ patches:
   - path: patches/registry-storage.yaml
   - path: patches/jobs-prod.yaml
 
-# Set to your pushed jobs image (registry ref the nodes can pull); see docs/SETUP.md.
+# The pushed images (a registry ref the nodes can pull), tagged by release: the
+# release's commit (`git rev-parse --short=12 HEAD`), never a reused tag, so
+# nodes pull each release and a rollback can deploy the previous one. See
+# docs/SETUP.md (Upgrades and Rollback).
 images:
   - name: pedagog-jobs
     newName: REPLACE-WITH-REGISTRY-IP:5000/pedagog/jobs
-    newTag: prod
+    newTag: REPLACE-WITH-RELEASE
   - name: pedagog-api
     newName: REPLACE-WITH-REGISTRY-IP:5000/pedagog/api
-    newTag: prod
+    newTag: REPLACE-WITH-RELEASE
+
+# jobs-init is the same release as jobs: its tag follows the jobs image's (the
+# third ":"-separated part, after the registry's port).
+replacements:
+  - source:
+      kind: Deployment
+      name: pedagog-jobs
+      fieldPath: spec.template.spec.containers.[name=jobs].image
+      options:
+        delimiter: ":"
+        index: 2
+    targets:
+      - select:
+          kind: Deployment
+          name: pedagog-jobs
+        fieldPaths:
+          - spec.template.spec.containers.[name=jobs].env.[name=PEDAGOG_JOBS_INIT_IMAGE].value
+        options:
+          delimiter: ":"
+          index: 2
