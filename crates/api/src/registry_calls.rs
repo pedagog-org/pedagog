@@ -7,7 +7,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use pedagog_registry::v1::{
-    CallError, Client, Context, Error, HttpRunner, Locked, Signal, Target, Version, Wanted,
+    self, CallError, Client, Context, Error, HttpRunner, Signal, Target, Version, Wanted,
 };
 use pedagog_store::CourseRole;
 use pedagog_store::db::accounts;
@@ -51,7 +51,9 @@ pub struct Versions {
 
 #[derive(Serialize)]
 pub struct Lock {
-    locked: Vec<Locked>,
+    /// `locked`, and the interface's `notes` for hammer to show.
+    #[serde(flatten)]
+    lock: v1::Lock,
     /// What the instance runs (one: mixed architectures aren't supported
     /// yet), so a lock without it can be warned about.
     instance_targets: Vec<Target>,
@@ -78,7 +80,8 @@ pub async fn versions(
     Ok(Json(Versions { versions }))
 }
 
-/// `POST /api/registries/{id}/lock` `{wanted, context}`: the exact files.
+/// `POST /api/registries/{id}/lock` `{wanted, context}`: the exact files,
+/// and the interface's notes on them.
 pub async fn lock(
     State(state): State<AppState>,
     current: CurrentUser,
@@ -87,12 +90,12 @@ pub async fn lock(
 ) -> Result<Json<Lock>, ApiError> {
     let client = ready(&state, &current, &registry).await?;
     let body: LockOf = read(&body)?;
-    let locked = client
+    let lock = client
         .lock(&body.wanted, &body.context)
         .await
         .map_err(|e| failed(&registry, e))?;
     Ok(Json(Lock {
-        locked,
+        lock,
         instance_targets: vec![state.config.instance_target.as_str().into()],
     }))
 }
@@ -410,6 +413,11 @@ mod tests {
         assert_eq!(r.status(), 200);
         let answer = json(r).await;
         assert_eq!(answer["locked"][0]["id"], "numpy", "an admin");
+        assert_eq!(
+            answer["notes"],
+            serde_json::json!([{"id": "numpy", "text": "the stand-in left something out"}]),
+            "the interface's notes come through"
+        );
         assert_eq!(
             answer["instance_targets"],
             serde_json::json!(["linux-arm64"]),

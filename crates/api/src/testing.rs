@@ -186,12 +186,18 @@ async fn stub_registries() -> (String, RegistriesSeen) {
                             json!({"error": {"kind": "not-found", "what": "nobody.nothing"}})
                         }
                         "versions" => json!({"ok": {"versions": [{"version": "2025.6.0"}]}}),
-                        "lock" => json!({"ok": {"locked": [{
-                            "id": request["wanted"][0]["id"],
-                            "version": request["wanted"][0]["version"],
-                            "requested": true,
-                            "files": {},
-                        }]}}),
+                        "lock" => json!({"ok": {
+                            "locked": [{
+                                "id": request["wanted"][0]["id"],
+                                "version": request["wanted"][0]["version"],
+                                "requested": true,
+                                "files": {},
+                            }],
+                            "notes": [{
+                                "id": request["wanted"][0]["id"],
+                                "text": "the stand-in left something out",
+                            }],
+                        }}),
                         _ => json!({"ok": {"signals": []}}),
                     };
                     recorded
