@@ -1,7 +1,9 @@
 //! Package registries' interfaces: runs each enabled registry's interface in
 //! its namespace (`pedagog_k8s::registries`) and settles its state.
 //!
-//! Every tick (or sooner, when a registry is enabled, changed or disabled),
+//! It first installs the namespace's internet egress policy, with
+//! `PEDAGOG_BLOCKED_CIDRS` (retried each tick until it's in). Then every tick
+//! (or sooner, when a registry is enabled, changed or disabled),
 //! under an advisory lock (one replica at a time), it:
 //! - deletes the Deployment of every registry that's off (its Service and
 //!   pods go with it);
@@ -35,9 +37,22 @@ const TEST_PAUSE: Duration = Duration::from_secs(2);
 /// The controller's loop; runs for the life of the service.
 pub async fn run(state: AppState) {
     let mut wakes = None;
+    let mut fenced = false;
     loop {
         if wakes.is_none() {
             wakes = listen(&state).await;
+        }
+        if !fenced {
+            match state
+                .registries
+                .apply_fence(&state.config.blocked_cidrs)
+                .await
+            {
+                Ok(()) => fenced = true,
+                Err(e) => {
+                    tracing::error!(error = %e, "installing the registries' egress policy failed")
+                }
+            }
         }
         if let Err(e) = tick(&state, &state.registries).await {
             tracing::warn!(error = %e, "registries tick failed");

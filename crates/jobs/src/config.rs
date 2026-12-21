@@ -109,8 +109,8 @@ pub struct Config {
     pub grading: ValidationConfig,
     /// Optional ceiling on test runs at once, on top of the cluster's capacity.
     pub max_running: Option<usize>,
-    /// Ranges excluded from `mode: allow` egress beyond the private ones (e.g. a
-    /// cluster on public addresses).
+    /// Ranges excluded from `mode: allow` egress and registry interfaces'
+    /// egress, beyond the private ones (e.g. a cluster on public addresses).
     pub blocked_cidrs: Vec<String>,
     /// Kaniko's layer cache in the registry (`PEDAGOG_BUILD_CACHE=false` turns it off).
     pub build_cache: bool,
