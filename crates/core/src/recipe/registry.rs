@@ -107,6 +107,19 @@ pub struct Needs {
 pub struct RegistryContext {
     #[serde(default)]
     pub requires: BTreeMap<String, String>,
+    /// Packages the registry lacks, by id, with why and what to do instead,
+    /// for the interface's notes on anything it leaves out.
+    #[serde(default)]
+    pub missing: BTreeMap<String, MissingPackage>,
+}
+
+/// Why a registry lacks a package, and what to do instead: a sentence each.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MissingPackage {
+    pub why: String,
+    #[serde(default)]
+    pub remedy: Option<String>,
 }
 
 /// The commands installing a package's files, at build and at session start.
@@ -132,6 +145,16 @@ impl RegistryRecipe {
         }
         for (key, template) in &self.context.requires {
             problems.extend(self.check_template(&format!("context.requires.{key}"), template, &[]));
+        }
+        for (id, missing) in &self.context.missing {
+            if missing.why.trim().is_empty() {
+                problems.push(format!("context.missing.{id}: `why` is empty"));
+            }
+            if missing.remedy.as_ref().is_some_and(|r| r.trim().is_empty()) {
+                problems.push(format!(
+                    "context.missing.{id}: `remedy` is empty: leave it out instead"
+                ));
+            }
         }
         for (name, template) in [
             ("install.build", &self.install.build),
@@ -286,6 +309,34 @@ install:
             .requires(&BTreeMap::new(), None)
             .unwrap_err();
         assert!(err.contains("vscode"), "{err}");
+    }
+
+    #[test]
+    fn what_the_registry_lacks_reads_and_needs_a_reason() {
+        let yaml = open_vsx().replace(
+            "context: { requires: { vscode: \"{platform.vscode}\" } }\n",
+            "context:\n  requires: { vscode: \"{platform.vscode}\" }\n  missing:\n    ms-python.vscode-pylance:\n      why: Microsoft licenses Pylance only for its own VS Code.\n      remedy: For the same features, add detachhead.basedpyright.\n    ms-vsliveshare.vsliveshare: { why: \"\", remedy: \" \" }\n",
+        );
+        let r = recipe(&yaml);
+        let pylance = &r.context.missing["ms-python.vscode-pylance"];
+        assert_eq!(
+            pylance.why,
+            "Microsoft licenses Pylance only for its own VS Code."
+        );
+        assert_eq!(
+            pylance.remedy.as_deref(),
+            Some("For the same features, add detachhead.basedpyright.")
+        );
+        assert_eq!(
+            r.problems(),
+            [
+                "context.missing.ms-vsliveshare.vsliveshare: `why` is empty",
+                "context.missing.ms-vsliveshare.vsliveshare: `remedy` is empty: leave it out instead",
+            ]
+        );
+        assert!(recipe(&open_vsx()).context.missing.is_empty());
+        let unknown = yaml.replace("remedy: For", "instead: For");
+        assert!(serde_yaml::from_str::<RegistryRecipe>(&unknown).is_err());
     }
 
     #[test]
