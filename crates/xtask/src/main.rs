@@ -994,9 +994,11 @@ fn kind_deploy(dir: &Path) -> Result<()> {
         "deploy/cert-manager-webhook",
         "--timeout=300s",
     ]))?;
+    let manifests = ok(kubectl(&["kustomize", "deploy/overlays/kind"]).current_dir(dir))?;
+    recreate_setup_jobs(&manifests)?;
     // A webhook that just turned ready can refuse for a few seconds while its CA is injected.
     let mut tries = 0;
-    while let Err(why) = shown(kubectl(&["apply", "-k", "deploy/overlays/kind"]).current_dir(dir)) {
+    while let Err(why) = apply(&manifests) {
         tries += 1;
         if tries == 6 {
             return Err(why);
@@ -1014,6 +1016,106 @@ fn kind_deploy(dir: &Path) -> Result<()> {
         &stamp,
     ]))
     .map(drop)
+}
+
+/// `kubectl apply` the rendered `manifests`.
+fn apply(manifests: &str) -> Result<()> {
+    let mut child = kubectl(&["apply", "-f", "-"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("couldn't run kubectl: {e}"))?;
+    std::io::Write::write_all(
+        child.stdin.as_mut().ok_or("no stdin")?,
+        manifests.as_bytes(),
+    )
+    .map_err(|e| e.to_string())?;
+    drop(child.stdin.take());
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("kubectl apply failed ({status})"))
+    }
+}
+
+/// The (namespace, name) of every Job in the rendered `manifests`: the one-off
+/// setup Jobs, such as `garage-bootstrap`.
+fn setup_jobs(manifests: &str) -> Vec<(String, String)> {
+    let mut jobs = Vec::new();
+    for doc in manifests.split("\n---\n") {
+        let top = |key: &str| {
+            doc.lines()
+                .find_map(|l| l.strip_prefix(key)?.strip_prefix(": "))
+                .map(str::trim)
+        };
+        if top("kind") != Some("Job") || top("apiVersion") != Some("batch/v1") {
+            continue;
+        }
+        let meta = doc
+            .lines()
+            .skip_while(|l| *l != "metadata:")
+            .skip(1)
+            .take_while(|l| l.starts_with(' '));
+        let (mut name, mut namespace) = (None, None);
+        for l in meta {
+            let field = |key: &str| {
+                let v = l
+                    .strip_prefix("  ")?
+                    .strip_prefix(key)?
+                    .strip_prefix(": ")?;
+                Some(v.trim().trim_matches(['"', '\'']).to_owned())
+            };
+            name = name.or_else(|| field("name"));
+            namespace = namespace.or_else(|| field("namespace"));
+        }
+        if let (Some(name), Some(namespace)) = (name, namespace) {
+            jobs.push((namespace, name));
+        }
+    }
+    jobs
+}
+
+/// Whether the live Job `job` (`kubectl get -o json`) has succeeded.
+fn succeeded(job: &serde_json::Value) -> bool {
+    job["status"]["conditions"].as_array().is_some_and(|cs| {
+        cs.iter()
+            .any(|c| c["type"] == "Complete" && c["status"] == "True")
+    })
+}
+
+/// A Job's pod template can't change, so applying a changed setup Job over the
+/// finished one fails. Delete the ones that succeeded (their scripts are
+/// re-runnable) so the apply creates them again; leave running or failed ones.
+fn recreate_setup_jobs(manifests: &str) -> Result<()> {
+    for (namespace, name) in setup_jobs(manifests) {
+        let live = ok(&mut kubectl(&[
+            "-n",
+            &namespace,
+            "get",
+            "job",
+            &name,
+            "-o",
+            "json",
+            "--ignore-not-found",
+        ]))?;
+        if live.trim().is_empty() {
+            continue;
+        }
+        let job: serde_json::Value =
+            serde_json::from_str(&live).map_err(|e| format!("job {namespace}/{name}: {e}"))?;
+        if succeeded(&job) {
+            println!("recreating the finished job {namespace}/{name}");
+            shown(&mut kubectl(&[
+                "-n",
+                &namespace,
+                "delete",
+                "job",
+                &name,
+                "--ignore-not-found",
+            ]))?;
+        }
+    }
+    Ok(())
 }
 
 /// What jobs' log says of the ingredients the recipes pin.
@@ -1388,6 +1490,79 @@ mod tests {
         }
         assert!(!files.iter().any(|f| f.starts_with("deploy/overlays/prod")));
         assert_eq!(deploy_key(&root()).unwrap(), deploy_key(&root()).unwrap());
+    }
+
+    #[test]
+    fn setup_jobs_are_the_top_level_jobs_in_the_manifests() {
+        let manifests = "\
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pedagog-jobs
+  namespace: pedagog-builds
+spec:
+  template:
+    metadata:
+      name: inner
+      namespace: inner
+    spec:
+      containers:
+      - env:
+        - name: KIND
+          value: Job
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  labels:
+    name: not-this
+  name: \"garage-bootstrap\"
+  namespace: pedagog-data
+spec:
+  template:
+    metadata:
+      name: inner
+---
+apiVersion: example.io/v1
+kind: Job
+metadata:
+  name: not-a-batch-job
+  namespace: pedagog-data
+";
+        assert_eq!(
+            setup_jobs(manifests),
+            [("pedagog-data".to_owned(), "garage-bootstrap".to_owned())]
+        );
+    }
+
+    #[test]
+    fn the_kind_overlays_setup_jobs_are_found() {
+        let manifests = ["garage", "glitchtip"]
+            .map(|s| {
+                std::fs::read_to_string(root().join(format!("deploy/base/{s}/bootstrap-job.yaml")))
+                    .unwrap()
+            })
+            .join("\n---\n");
+        assert_eq!(
+            setup_jobs(&manifests),
+            [
+                ("pedagog-data".to_owned(), "garage-bootstrap".to_owned()),
+                ("pedagog-data".to_owned(), "glitchtip-bootstrap".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_succeeded_job_is_recreated() {
+        let job = |status: serde_json::Value| serde_json::json!({ "status": status });
+        let condition = |kind: &str, status: &str| {
+            job(serde_json::json!({ "conditions": [{ "type": kind, "status": status }] }))
+        };
+        assert!(succeeded(&condition("Complete", "True")));
+        assert!(!succeeded(&condition("Complete", "False")));
+        assert!(!succeeded(&condition("Failed", "True")));
+        assert!(!succeeded(&job(serde_json::json!({ "active": 1 }))));
+        assert!(!succeeded(&job(serde_json::json!({}))));
     }
 
     #[test]
