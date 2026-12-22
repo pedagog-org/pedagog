@@ -1,10 +1,11 @@
 use std::fmt::Write;
 
 use super::{
-    AssignmentFiles, BuildPhase, BuildPlan, FromSource, GRADER_USER, ImageSpec, Layer, LayerSource,
-    Render, RenderOptions, ResolvedStep, Runtime, SESSION_ARG, SESSION_STAGE, SOLUTION_DIR,
-    STARTER_DIR, TESTS_DIR,
+    AssignmentFiles, BuildPhase, BuildPlan, FRAMEWORK_OPTIONS, FromSource, GRADER_USER, ImageSpec,
+    Layer, LayerSource, Render, RenderOptions, ResolvedStep, Runtime, SESSION_ARG, SESSION_STAGE,
+    SOLUTION_DIR, STARTER_DIR, TESTS_DIR,
 };
+use crate::recipe::assignment::Testing;
 
 pub struct Containerfile(String);
 
@@ -22,7 +23,8 @@ impl Render for Containerfile {
     //   3. toolchain    — each requested toolchain, in listed order
     //   4. assignment   — the assignment's own build steps
     //   5. os_cleanup   — OS build cleanup
-    //   6. files        — archive starter/tests/solution; last, so editing tests
+    //   6. framework options — `/pedagog/framework.yaml`, when the assignment sets any
+    //   7. files        — archive starter/tests/solution; last, so editing tests
     //                     only rebuilds this layer
     // Then runtime metadata: EXPOSE ports, then USER + ENTRYPOINT (see render_runtime).
     //
@@ -43,6 +45,7 @@ impl Render for Containerfile {
                 ports,
                 files,
                 session,
+                testing,
                 ..
             } => {
                 let from = opts.full_from(upstream, base_image);
@@ -53,6 +56,7 @@ impl Render for Containerfile {
                     render_from(&mut to, &from);
                 }
                 render_phases(&mut to, plan, opts.from);
+                render_framework_options(&mut to, testing.as_ref());
                 if session.is_some() {
                     render_files(
                         &mut to,
@@ -93,6 +97,29 @@ fn render_phases(to: &mut String, plan: &BuildPlan, from: FromSource) {
     );
     render_phase(to, BuildPhase::Assignment, &[&plan.assignment]);
     render_phase(to, BuildPhase::OsCleanup, &[&plan.os_cleanup]);
+}
+
+/// Writes the framework's options, unread, where its `run-tests` finds them.
+/// In the session stage on a workspace, so the grading image has them too.
+fn render_framework_options(to: &mut String, testing: Option<&Testing>) {
+    let Some(yaml) = testing.and_then(|t| t.options.as_deref()) else {
+        return;
+    };
+    let _ = writeln!(
+        to,
+        "\n# ===== PHASE: {} =====",
+        BuildPhase::FrameworkOptions
+    );
+    for line in yaml.lines() {
+        let _ = writeln!(to, "#   {line}");
+    }
+    render_run(
+        to,
+        &format!(
+            "mkdir -p /pedagog && echo '{}' | base64 -d > {FRAMEWORK_OPTIONS} && chmod 0644 {FRAMEWORK_OPTIONS}",
+            base64(yaml.as_bytes())
+        ),
+    );
 }
 
 /// COPY the archive's directories from the build context. Tests and solution go
@@ -733,6 +760,94 @@ mod tests {
              RUN chmod 0700 /pedagog/tests /pedagog/solution\n\
              USER student\n"
         );
+    }
+
+    fn with_options(session: bool, framework: &str) -> String {
+        let mut spec =
+            full_spec(&["code-server"], vec![], NetworkSpec::Allow).with_files(all_files());
+        if let ImageSpec::Full {
+            session: s,
+            testing,
+            ..
+        } = &mut spec
+        {
+            *s = session.then(crate::recipe::render::SessionSettings::default);
+            *testing = assignment(&format!("testing:\n  framework: {framework}\n")).testing;
+        }
+        Containerfile::render(&spec, &opts(None, FromSource::PrebuiltBase)).to_string()
+    }
+
+    /// Runs the rendered RUN that writes the options, into a scratch folder
+    /// standing in for `/`, and reads back what it wrote.
+    fn written_options(out: &str) -> String {
+        let run = out
+            .lines()
+            .find(|l| l.contains(FRAMEWORK_OPTIONS))
+            .and_then(|l| l.strip_prefix("RUN "))
+            .expect(out);
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "pedagog-options-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let run = run.replace("/pedagog", &root.join("pedagog").display().to_string());
+        let status = std::process::Command::new("sh")
+            .args(["-c", &run])
+            .status()
+            .unwrap();
+        assert!(status.success(), "{run}");
+        let written = std::fs::read_to_string(root.join("pedagog/framework.yaml")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        written
+    }
+
+    #[test]
+    fn framework_options_are_written_unread_in_the_session_image() {
+        let out = with_options(
+            true,
+            "\n    id: c-cpp:1\n    options:\n      language: c++20\n      sources: ['*.cpp']\n      note: \"it's 'quoted'\"\n",
+        );
+        let session = session_stage(&out);
+        assert!(
+            session.contains(
+                "\n# ===== PHASE: FRAMEWORK OPTIONS =====\n#   language: c++20\n#   sources:\n#   - '*.cpp'\n"
+            ),
+            "{session}"
+        );
+        assert!(
+            session.find("FRAMEWORK OPTIONS") < session.find("ASSIGNMENT FILES"),
+            "before the files, which change more often: {session}"
+        );
+        assert_eq!(
+            out.lines()
+                .filter(|l| l.contains(FRAMEWORK_OPTIONS))
+                .count(),
+            1,
+            "the grading image inherits it"
+        );
+        assert_eq!(
+            written_options(&out),
+            "language: c++20\nsources:\n- '*.cpp'\nnote: it's 'quoted'\n"
+        );
+    }
+
+    #[test]
+    fn an_upload_gets_framework_options_and_no_options_means_no_file() {
+        let out = with_options(
+            false,
+            "{ id: c-cpp:1, options: { defaults: { stack_mb: 64 } } }",
+        );
+        assert_eq!(written_options(&out), "defaults:\n  stack_mb: 64\n");
+        assert_eq!(
+            written_options(&with_options(false, "{ id: c-cpp:1, options: {} }")),
+            "{}\n"
+        );
+        for absent in ["c-cpp:1", "{ id: c-cpp:1 }"] {
+            let out = with_options(true, absent);
+            assert!(!out.contains("FRAMEWORK OPTIONS"), "{absent}: {out}");
+            assert!(!out.contains(FRAMEWORK_OPTIONS), "{absent}: {out}");
+        }
     }
 
     #[test]

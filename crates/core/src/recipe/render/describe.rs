@@ -1,8 +1,9 @@
 use anstyle::{AnsiColor, Style};
 
 use super::{
-    AssignmentFiles, BuildPhase, BuildPlan, FromSource, ImageSpec, Layer, LayerSource, Render,
-    RenderOptions, Runtime, SOLUTION_DIR, STARTER_DIR, SessionSettings, TESTS_DIR,
+    AssignmentFiles, BuildPhase, BuildPlan, FRAMEWORK_OPTIONS, FromSource, ImageSpec, Layer,
+    LayerSource, Render, RenderOptions, Runtime, SOLUTION_DIR, STARTER_DIR, SessionSettings,
+    TESTS_DIR,
 };
 use crate::recipe::assignment::Testing;
 use crate::recipe::network::NetworkSpec;
@@ -178,9 +179,13 @@ fn runtime_node(
     }
     node.push(field("network", &network.to_string()));
     if let Some(t) = testing {
+        let options = match t.options {
+            Some(_) => format!("; options in {FRAMEWORK_OPTIONS}"),
+            None => String::new(),
+        };
         node.push(field(
             "testing",
-            &format!("{} (isolation: {})", t.framework, t.isolation),
+            &format!("{} (isolation: {}{options})", t.framework, t.isolation),
         ));
     }
     node
@@ -578,6 +583,22 @@ Assignment: hw1
         );
         assert!(
             out.contains("testing: pytest:1 (isolation: process)"),
+            "{out}"
+        );
+        if let ImageSpec::Full { testing, .. } = &mut spec {
+            *testing = Some(
+                serde_yaml::from_str("framework: { id: c-cpp:1, options: { language: c } }\n")
+                    .unwrap(),
+            );
+        }
+        let out = plain(Describe::render(
+            &spec,
+            &opts(None, FromSource::PrebuiltBase),
+        ));
+        assert!(
+            out.contains(
+                "testing: c-cpp:1 (isolation: process; options in /pedagog/framework.yaml)"
+            ),
             "{out}"
         );
 
