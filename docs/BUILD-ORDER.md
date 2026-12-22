@@ -12,7 +12,7 @@ Every assignment image is built in this order. Each phase is one or more `RUN` l
 | --- | --- | --- | --- |
 | 1 | **BASE** | OS package-manager init, `student` user, `vend` helper | OS recipe `hooks.build.init` |
 | 2 | **PLATFORM** | Platform install (`workspace`: code-server, extensions, policy; `upload`: nothing) | Platform recipe `hooks.build.steps` |
-| 3 | **TOOLCHAIN** | Each toolchain in the order listed, each followed by its addons | Toolchain recipes `steps` |
+| 3 | **TOOLCHAIN** | Each toolchain in the order listed, each followed by its addons; what a toolchain requires comes before it | Toolchain recipes `steps` |
 | 4 | **ASSIGNMENT** | The assignment's own build steps | Assignment `environment.steps` |
 | 5 | **OS CLEANUP** | Package caches and other build leftovers removed | OS recipe `hooks.build.cleanup` |
 | 6 | **ASSIGNMENT FILES** | `starter/` → `/pedagog/starter` (root, read-only); on `upload`, also `tests/` and `solution/` → `/pedagog/tests`, `/pedagog/solution` (`grader:grader`, `0700`) | The archive's directories (`files:` in `assignment.yml` names them) |
@@ -56,6 +56,9 @@ USER student
   on a toolchain. Toolchains can rely on the platform being installed.
 - **Addons right after their parent:** an addon (e.g. `gdb` for `gcc`) may assume its
   parent is already installed.
+- **Required toolchains before their requirer:** a toolchain whose recipe `requires`
+  another (e.g. `pedagog-c-cpp` requires `python`) may assume it's installed. The
+  required one moves up, bringing its parent along if it's an addon.
 - **ASSIGNMENT after toolchains:** assignment steps can use every compiler and tool the
   assignment selected.
 - **OS CLEANUP after the installs:** it sweeps up after every earlier phase, so caches
@@ -109,6 +112,18 @@ toolchains:
 
 - The same toolchain at the same version, requested in several places (top level, or
   as an addon of more than one parent), is installed once, at its first position.
+- A recipe's `requires:` lists the toolchains it needs, with the versions it accepts:
+
+  ```yaml
+  # toolchains/ubuntu-22/pedagog-c-cpp/1.yaml
+  requires:
+    python: ["3.11", "3.12", "3.13"]
+    pedagog-pytest: ["3"]
+  ```
+
+  The assignment's pick is used if it's accepted; otherwise it's refused. One the
+  assignment doesn't pick is added at the newest version every requirer accepts, and
+  shows as `Toolchain: python:3.12 (required by pedagog-c-cpp:1) (newest it accepts)`.
 
 ### Several versions of one toolchain
 
