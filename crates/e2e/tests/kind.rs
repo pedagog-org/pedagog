@@ -1647,19 +1647,48 @@ fn terminals_are_recorded(e: &Env) -> Result<String> {
     ))
 }
 
+/// The daemon's peak memory (`VmHWM`, kB) in session `id`, read through the
+/// pod's shared process list.
+fn daemon_peak_kb(id: i64) -> Result<u64> {
+    let said = in_workspace(
+        id,
+        "for p in /proc/[0-9]*; do \
+           if [ \"$(tr '\\0' ' ' < $p/cmdline 2>/dev/null)\" = '/usr/local/bin/pedagog-daemon ' ]; \
+           then grep VmHWM $p/status; fi; \
+         done",
+    )?;
+    first_number_after(&said, "VmHWM:")
+        .and_then(|n| n.parse().ok())
+        .ok_or_else(|| format!("the daemon's peak memory: {said:?}"))
+}
+
+/// The daemon's memory limit (128Mi), in kB.
+const DAEMON_LIMIT_KB: u64 = 128 * 1024;
+
 /// A session pod killed mid-session keeps the record it had checkpointed:
 /// the next pod carries on from it, and both pods' terminals are in it.
+/// The record is near the 10MB cap, so each daemon's peak memory through
+/// its saves (and the second's reading it back) is reported.
 fn terminal_record_survives_a_killed_pod(e: &Env) -> Result<String> {
     let me = student("killed");
     own_session_policy(e, &me, serde_json::json!({}))?;
     let base = format!("/courses/{}/assignments/{EXAMPLE_ID}/sessions", e.course);
     let (id, _) = start_ready(&me, &base)?;
     let since = time::OffsetDateTime::now_utc() - time::Duration::seconds(1);
-    closed(terminal(id, &["-c", "echo e2e-before-kill"], "")?)?;
+    // About 9.7MB with the terminal's line ends: just under the cap.
+    closed(terminal(
+        id,
+        &[
+            "-c",
+            "echo e2e-before-kill; head -c 9500000 /dev/zero | tr '\\0' x | fold -w 100",
+        ],
+        "",
+    )?)?;
     in_workspace(id, "date > /home/student/workspace/e2e-killed.txt")?;
     let daemon = DaemonForward::open(id)?;
     record_saved(id, &daemon, since, 1)?;
     drop(daemon);
+    let first_peak = daemon_peak_kb(id)?;
     // Typed after the checkpoint, so lost with the pod.
     closed(terminal(id, &["-c", "echo e2e-lost-with-the-pod"], "")?)?;
 
@@ -1686,14 +1715,27 @@ fn terminal_record_survives_a_killed_pod(e: &Env) -> Result<String> {
     let daemon = DaemonForward::open(again)?;
     let text = record_saved(again, &daemon, since, 2)?;
     drop(daemon);
+    let second_peak = daemon_peak_kb(again)?;
+    require(first_peak.max(second_peak) < DAEMON_LIMIT_KB, || {
+        format!(
+            "the daemon's peak {first_peak} kB, then {second_peak} kB, against {DAEMON_LIMIT_KB} kB"
+        )
+    })?;
     let output = section(&text, "Output");
     require(
         output.contains("e2e-before-kill") && output.contains("e2e-after-kill"),
-        || format!("the record after the kill: {text}"),
+        || {
+            format!(
+                "the record after the kill: {}",
+                text.chars().take(4000).collect::<String>()
+            )
+        },
     )?;
     Ok(format!(
         "session {id}'s checkpointed terminal survived its killed pod; session {again} \
-         carried on from it ({} bytes, both terminals){}",
+         carried on from it ({} bytes, both terminals); the daemon's peak memory with a \
+         record near the cap: {first_peak} kB saving it, {second_peak} kB reading it back \
+         and saving it (limit {DAEMON_LIMIT_KB} kB){}",
         text.len(),
         if output.contains("e2e-lost-with-the-pod") {
             ""
