@@ -379,6 +379,10 @@ pub async fn build(
         validation_problems: b.validation_problems.clone(),
         upload_warnings: b.upload_warnings.clone(),
         validation_warnings: results.as_ref().map(Results::warnings).unwrap_or_default(),
+        validation_notes: results
+            .as_ref()
+            .map(|r| r.notes().to_vec())
+            .unwrap_or_default(),
         build_ms: b.build_ms,
         validation_ms: b.validation_ms,
         build_log_lines: b.build_log_lines,
@@ -752,7 +756,9 @@ mod tests {
             uploaded_by: Some(prof.id),
             rebuild_of: None,
         };
-        let results = r#"{"summary": {"score": 2, "total": 2}, "tests": [
+        let results = r#"{"run": {"status": "complete", "output": "",
+              "notes": ["Your module _golden was ignored because a test helper has that name."]},
+            "summary": {"score": 2, "total": 2}, "tests": [
             {"node": "t::a", "name": "append", "status": "pass", "score": 2, "max": 2,
              "visibility": {"score": "visible", "feedback": "visible", "stdout": "visible", "error": "visible", "name": "hidden"}}]}"#;
         let mut ids = vec![];
@@ -834,6 +840,11 @@ mod tests {
             build.validation_warnings
         );
         assert!(build.tests[0].as_expected);
+        assert_eq!(
+            build.validation_notes,
+            ["Your module _golden was ignored because a test helper has that name."],
+            "apart from the warnings"
+        );
         let log = get(
             &format!("{base}/builds/{}/log?phase=build&tail=200", ids[2]),
             &ta,
