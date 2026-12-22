@@ -13,6 +13,7 @@ use axum::body::Bytes;
 use axum::extract::{FromRequest, Multipart, Path as UrlPath, Query, Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
+use pedagog_core::python::module_name_warnings;
 use pedagog_core::recipe::assignment::{AssignmentYaml, Isolation};
 use pedagog_core::recipe::render::containerfile::Containerfile;
 use pedagog_core::recipe::render::{AssignmentFiles, FromSource, Needed, Render, RenderOptions};
@@ -31,6 +32,9 @@ use crate::http::error::{Refused, internal, refused};
 use crate::settings::RunSettings;
 use crate::state::AppState;
 use crate::submissions::{Part, SubmissionLimits, read_parts, untar, unzip, wrapping_folder};
+
+/// The framework whose uploads are checked for Python module names.
+const PYTEST: &str = "pytest";
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Uploaded {
@@ -260,6 +264,7 @@ fn check(
             "testing.isolation is in-process: graded student code runs inside the test harness, so it can read the tests and alter its own results".to_owned(),
         );
     }
+    warnings.extend(name_warnings(&assignment, &files, &inspected.files));
     Ok(Checked {
         assignment,
         tree_hash: inspected.tree_hash,
@@ -269,6 +274,23 @@ fn check(
         runtime_params,
         warnings,
     })
+}
+
+/// A pytest assignment's module names that clash (other frameworks: none).
+fn name_warnings(
+    assignment: &AssignmentYaml,
+    files: &AssignmentFiles,
+    paths: &[String],
+) -> Vec<String> {
+    if !assignment
+        .testing
+        .as_ref()
+        .is_some_and(|t| t.framework.id.as_str() == PYTEST)
+    {
+        return Vec::new();
+    }
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    module_name_warnings(files, &paths)
 }
 
 /// The course's assignment named by a URL, or 404.
@@ -1007,5 +1029,44 @@ mod tests {
             "{:?}",
             checked.warnings
         );
+    }
+    #[test]
+    fn pytest_module_names_that_clash_are_warnings() {
+        let checked = check_upload(
+            &example(
+                &[
+                    ("tests/linked_list.py", b"" as &[u8]),
+                    ("starter/queue.py", b""),
+                ],
+                None,
+            ),
+            &LIMITS,
+            &recipes(),
+            REGISTRY,
+        )
+        .unwrap();
+        assert_eq!(checked.warnings.len(), 2, "{:?}", checked.warnings);
+        assert!(checked.warnings[0].starts_with(
+            "tests/linked_list.py has the same module name as starter/linked_list.py and solution/linked_list.py"
+        ));
+        assert!(
+            checked.warnings[1]
+                .starts_with("starter/queue.py is named like Python's standard queue module")
+        );
+
+        let original =
+            std::fs::read_to_string(recipes().join("examples/linked-list-python/assignment.yml"))
+                .unwrap();
+        let other = original.replace("framework: pytest:2", "framework: catch2:3");
+        assert_ne!(other, original);
+        let paths = ["starter/queue.py".to_owned(), "tests/queue.py".to_owned()];
+        let files = AssignmentFiles {
+            starter: Some("starter".into()),
+            tests: Some("tests".into()),
+            solution: None,
+        };
+        let said = |yml: &str| name_warnings(&serde_yaml::from_str(yml).unwrap(), &files, &paths);
+        assert_eq!(said(&original).len(), 2);
+        assert!(said(&other).is_empty(), "pytest assignments only");
     }
 }
