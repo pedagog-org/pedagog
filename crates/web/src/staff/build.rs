@@ -206,7 +206,7 @@ fn Page(
             {(s.current && s.finished).then(|| view! {
                 <div class="alert alert-pass" role="status"><span class="ic" aria-hidden="true">"✓"</span><div class="body"><span class="strong">{format!("Build {} is current: students’ submissions are graded with it.", s.id)}</span></div></div>
             })}
-            <Warnings upload=b.upload_warnings.clone() validation=b.validation_warnings.clone()/>
+            <Warnings upload=b.upload_warnings.clone() validation=b.validation_warnings.clone() notes=b.validation_notes.clone()/>
             {(!b.tests.is_empty()).then(|| {
                 let expected = b.tests.len() - mismatches;
                 // Not as expected starts open.
@@ -236,16 +236,18 @@ fn Page(
     }
 }
 
-/// The upload's warnings and validation's, in one alert, each under its source.
+/// The upload's warnings, validation's, and what the tests noted running the
+/// reference solution, in one alert, each under its source.
 #[component]
-fn Warnings(upload: Vec<String>, validation: Vec<String>) -> impl IntoView {
-    let n = upload.len() + validation.len();
-    let group = |label: &'static str, warnings: Vec<String>| {
+fn Warnings(upload: Vec<String>, validation: Vec<String>, notes: Vec<String>) -> impl IntoView {
+    let n = upload.len() + validation.len() + notes.len();
+    let group = |label: &'static str, warnings: Vec<String>, after: Option<&'static str>| {
         (!warnings.is_empty()).then(|| {
             view! {
                 <div class="stack g-1">
                     <span class="eyebrow">{label}</span>
                     {warnings.into_iter().map(|w| view! { <span class="small">{w}</span> }).collect_view()}
+                    {after.map(|a| view! { <span class="small muted">{a}</span> })}
                 </div>
             }
         })
@@ -254,8 +256,10 @@ fn Warnings(upload: Vec<String>, validation: Vec<String>) -> impl IntoView {
         view! {
             <div class="alert alert-warn"><span class="ic" aria-hidden="true">"!"</span><div class="body">
                 <span class="strong">{format!("{n} {}", if n == 1 { "warning" } else { "warnings" })}</span>
-                {group("From the upload", upload)}
-                {group("From validation", validation)}
+                {group("From the upload", upload, None)}
+                {group("From validation", validation, None)}
+                {group("Noted by the tests on the reference solution", notes,
+                    Some("Students whose files have the same names get the same note with their results."))}
             </div></div>
         }
     })
@@ -402,6 +406,19 @@ mod browser {
         validation: &[&str],
         tests: Vec<ReferenceTest>,
     ) -> web_sys::HtmlElement {
+        built(upload, validation, &[], tests)
+    }
+
+    fn noted(upload: &[&str], validation: &[&str], notes: &[&str]) -> web_sys::HtmlElement {
+        built(upload, validation, notes, vec![])
+    }
+
+    fn built(
+        upload: &[&str],
+        validation: &[&str],
+        notes: &[&str],
+        tests: Vec<ReferenceTest>,
+    ) -> web_sys::HtmlElement {
         let b = BuildPage {
             build: BuildSummary {
                 id: 14,
@@ -423,6 +440,7 @@ mod browser {
             validation_problems: vec![],
             upload_warnings: upload.iter().map(|w| w.to_string()).collect(),
             validation_warnings: validation.iter().map(|w| w.to_string()).collect(),
+            validation_notes: notes.iter().map(|w| w.to_string()).collect(),
             build_ms: Some(1000),
             validation_ms: Some(1000),
             build_log_lines: None,
@@ -457,6 +475,27 @@ mod browser {
         let (upload, validation) = shown.split_once("From validation").unwrap();
         assert!(upload.contains(HOST_RULES), "{shown}");
         assert!(validation.contains(RAW_ERRORS), "{shown}");
+    }
+
+    #[wasm_bindgen_test]
+    async fn what_the_tests_noted_on_the_solution_shows_with_validation() {
+        let note = "Your module _golden was ignored because a test helper has that name.";
+        let root = noted(&[], &[RAW_ERRORS], &[note]);
+        until("the warnings", || !all(&root, ".alert-warn").is_empty()).await;
+        assert_eq!(text(&root, ".alert-warn .strong"), "2 warnings");
+        assert_eq!(
+            groups(&root),
+            [
+                "From validation",
+                "Noted by the tests on the reference solution"
+            ]
+        );
+        let shown = text(&root, ".alert-warn");
+        let (_, noted) = shown.split_once("on the reference solution").unwrap();
+        assert!(
+            noted.contains(note) && noted.contains("get the same note"),
+            "{shown}"
+        );
     }
 
     #[wasm_bindgen_test]

@@ -16,7 +16,7 @@ use crate::api::Problem;
 use crate::cache::{Kind, invalidate, use_cached};
 use crate::components::dropzone::{Dropzone, Takes};
 use crate::components::icons::Icon;
-use crate::components::results::{Results, with_deadline};
+use crate::components::results::{Results, RunNotes, with_deadline};
 use crate::components::steps::{Progress, progress};
 use crate::components::{Badge, Failed, Loading, When, moments};
 use crate::describe::{history_badge, size, window_badge};
@@ -283,6 +283,7 @@ fn Outcome(
                     </div>
                     <p style="font-size: 16px; font-weight: 500">{capitalized(mine.why.as_deref().unwrap_or("it couldn’t be graded"))}"."</p>
                     {mine.detail.clone().map(|d| view! { <pre class="code" style="color: var(--fail)">{d}</pre> })}
+                    <RunNotes notes=mine.notes.clone() heading=NOTES_HEADING/>
                     <p class="muted">{capitalized(mine.next.as_deref().unwrap_or_default())}"."</p>
                     {counts.then(|| view! { <p class="small faint">"This is the submission that counts until you submit again."</p> })}
                 </section>
@@ -300,6 +301,7 @@ fn Outcome(
                                 <DownloadLink href=download_url(&course, mine.submission) label="Download the files of this submission".into() text="Download"/>
                             </span>
                         </div>
+                        <RunNotes notes=mine.notes.clone() heading=NOTES_HEADING/>
                         <Results view=view deadline=deadline.as_deref().and_then(crate::time::moment).map(|m| m.text)/>
                     </section>
                 }
@@ -308,6 +310,8 @@ fn Outcome(
         }
     }
 }
+
+const NOTES_HEADING: &str = "Noted by the tests";
 
 /// Under a submission being graded: whether it's the one that counts, unless
 /// that isn't said (their highest-scoring one counts, and scores are hidden).
@@ -981,6 +985,7 @@ mod browser {
             next: (status == RunState::Error).then(|| "check your files and submit again".into()),
             detail: (status == RunState::Error)
                 .then(|| "linked_list.py, line 2: SyntaxError: expected ':'".into()),
+            notes: vec![],
             results,
             counts_hidden: false,
             deadline: None,
@@ -1332,6 +1337,33 @@ mod browser {
             text(&page, "pre.code").contains("SyntaxError"),
             "what stopped it"
         );
+    }
+
+    #[wasm_bindgen_test]
+    fn the_runs_notes_show_graded_or_not() {
+        let note = "Your module _golden was ignored because a test helper has that name.";
+        assert!(
+            all(
+                &outcome(mine(RunState::Graded, Some(graded()))),
+                ".run-notes"
+            )
+            .is_empty(),
+            "none, nothing shown"
+        );
+        for status in [RunState::Graded, RunState::Error] {
+            let page = outcome(MyResults {
+                notes: vec![note.into()],
+                ..mine(
+                    status,
+                    Some(graded()).filter(|_| status == RunState::Graded),
+                )
+            });
+            assert_eq!(
+                text(&page, ".run-notes .body"),
+                format!("Noted by the tests{note}"),
+                "{status:?}"
+            );
+        }
     }
 
     #[wasm_bindgen_test]

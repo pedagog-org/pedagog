@@ -16,7 +16,7 @@ use super::results::{STAGES, num};
 use super::student_popups::{Pop, StudentPopups};
 use crate::cache::{Kind, invalidate, use_cached};
 use crate::components::icons::Icon;
-use crate::components::results::{OpenAll, StaffTestView, opens};
+use crate::components::results::{OpenAll, RunNotes, StaffTestView, opens};
 use crate::components::{Failed, Loading};
 use crate::describe::size;
 use crate::shell::Shell;
@@ -606,6 +606,7 @@ fn Page(
                     {problems.into_iter().map(problem_view).collect_view()}
                 </div></div>
             })}
+            <RunNotes notes=page.notes.clone() heading="Noted by the tests (the student sees this)"/>
             {(!tests.is_empty()).then(|| {
                 let n = owed_n;
                 view! {
@@ -949,6 +950,9 @@ mod browser {
             earlier: None,
             run_output: Some("collected 3 items".into()),
             run_output_sanitized: None,
+            notes: vec![
+                "Your module _golden was ignored because a test helper has that name.".into(),
+            ],
             warnings: vec![],
             stages: Some(
                 Stage::ALL
@@ -1054,6 +1058,17 @@ mod browser {
             "{pop}"
         );
         assert!(text(&page, ".tests-head").contains("1 of 3 passed"));
+    }
+
+    #[wasm_bindgen_test]
+    async fn the_runs_notes_say_the_student_sees_them() {
+        let page = page();
+        until("the notes", || !all(&page, ".run-notes").is_empty()).await;
+        assert_eq!(
+            text(&page, ".run-notes .body"),
+            "Noted by the tests (the student sees this)\
+             Your module _golden was ignored because a test helper has that name."
+        );
     }
 
     #[wasm_bindgen_test]
