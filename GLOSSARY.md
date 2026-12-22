@@ -96,6 +96,10 @@ _Avoid_: Last snapshot, auto-submission
 The latest safety copy of a running workspace, kept only until its attempt ends, so a lost workspace can be refilled.
 _Avoid_: Autosave, snapshot
 
+**Terminal record**:
+A best-effort record of an attempt's terminals: each command typed and its output, labelled by terminal and timed, and the programs run outside a terminal. It goes with each checkpoint and is finalised as the attempt ends. Not proctoring.
+_Avoid_: Audit log, keylog, proctoring log, transcript
+
 **Runtime param**:
 A workspace platform's setting that takes effect when a session starts rather than being built into the image, such as file transfer or the terminal. The assignment file sets it, and the course and a student's own policy can change it without a rebuild.
 _Avoid_: Session setting, build param (for these), file_transfer (it's two params, shown together as File transfer)
