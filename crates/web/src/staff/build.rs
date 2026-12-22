@@ -9,7 +9,7 @@ use pedagog_core::api::{BuildPage, StaffAssignmentPage};
 use pedagog_core::results::Expect;
 
 use crate::cache::{Kind, invalidate, use_cached};
-use crate::components::results::Test;
+use crate::components::results::{OpenAll, Test};
 use crate::components::{Badge, Failed, Loading, When};
 use crate::describe::{Badge as Words, points};
 use crate::session::use_session;
@@ -209,6 +209,8 @@ fn Page(
             <Warnings upload=b.upload_warnings.clone() validation=b.validation_warnings.clone()/>
             {(!b.tests.is_empty()).then(|| {
                 let expected = b.tests.len() - mismatches;
+                // Not as expected starts open.
+                let opened: Vec<RwSignal<bool>> = b.tests.iter().map(|t| RwSignal::new(!t.as_expected)).collect();
                 view! {
                     <section class="stack g-3" aria-labelledby="ref-h">
                         <div class="row between">
@@ -216,15 +218,15 @@ fn Page(
                             <span class="small muted">{format!("{expected} of {} tests as expected · {} / {} points · every part shown", b.tests.len(), points(b.score.unwrap_or(0.0)), points(b.total.unwrap_or(0.0)))}</span>
                         </div>
                         <div class="tests">
-                            <div class="tests-head"><span></span><span>"Test · expected vs. got"</span><span>"Validation"</span><span style="text-align: right">"Points"</span></div>
-                            {b.tests.clone().into_iter().map(|t| {
+                            <div class="tests-head"><OpenAll tests=opened.clone()/><span>"Test · expected vs. got"</span><span>"Validation"</span><span style="text-align: right">"Points"</span></div>
+                            {b.tests.clone().into_iter().zip(opened).map(|(t, open)| {
                                 let note = expect_line(t.expected, t.test.status);
                                 let verdict = if t.as_expected {
                                     Words { class: "b-pass", glyph: "✓", text: "As expected".into() }
                                 } else {
                                     Words { class: "b-fail", glyph: "✕", text: "Not as expected".into() }
                                 };
-                                view! { <Test test=t.test verdict=verdict note=note/> }
+                                view! { <Test test=t.test open=open verdict=verdict note=note/> }
                             }).collect_view()}
                         </div>
                     </section>
@@ -378,7 +380,9 @@ mod tests {
 #[cfg(all(test, target_arch = "wasm32"))]
 mod browser {
     use leptos_router::components::Router;
-    use pedagog_core::api::BuildSummary;
+    use pedagog_core::api::{BuildSummary, ReferenceTest};
+    use pedagog_core::results::Status;
+    use pedagog_core::view::ShownTest;
     use wasm_bindgen_test::*;
 
     use super::*;
@@ -390,6 +394,14 @@ mod browser {
     const RAW_ERRORS: &str = "this test helper doesn't sanitize errors";
 
     fn page(upload: &[&str], validation: &[&str]) -> web_sys::HtmlElement {
+        page_with(upload, validation, vec![])
+    }
+
+    fn page_with(
+        upload: &[&str],
+        validation: &[&str],
+        tests: Vec<ReferenceTest>,
+    ) -> web_sys::HtmlElement {
         let b = BuildPage {
             build: BuildSummary {
                 id: 14,
@@ -415,7 +427,7 @@ mod browser {
             validation_ms: Some(1000),
             build_log_lines: None,
             validation_log_lines: None,
-            tests: vec![],
+            tests,
             score: None,
             total: None,
         };
@@ -457,5 +469,45 @@ mod browser {
         let root = page(&[], &[]);
         until("the page", || !text(&root, "h1").is_empty()).await;
         assert!(all(&root, ".alert-warn").is_empty());
+    }
+
+    fn reference(name: &str, status: Status, expected: Expect, as_expected: bool) -> ReferenceTest {
+        ReferenceTest {
+            test: ShownTest {
+                name: name.into(),
+                number: None,
+                status,
+                score: 0.0,
+                max: 1.0,
+                extra_credit: None,
+                feedback: None,
+                stdout: None,
+                error: None,
+                error_sanitized: false,
+                withheld: None,
+            },
+            expected,
+            as_expected,
+        }
+    }
+
+    #[wasm_bindgen_test]
+    async fn one_button_opens_and_closes_every_reference_test() {
+        let root = page_with(
+            &[],
+            &[],
+            vec![
+                reference("append", Status::Pass, Expect::Pass, true),
+                reference("pop_front", Status::Fail, Expect::Pass, false),
+                reference("catches_bug", Status::Fail, Expect::Fail, true),
+            ],
+        );
+        until("the tests", || all(&root, "details.test").len() == 3).await;
+        assert_eq!(
+            all(&root, "details.test[open]").len(),
+            1,
+            "the one not as expected"
+        );
+        crate::testing::opens_and_closes_all(&root, 3).await;
     }
 }
