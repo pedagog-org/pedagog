@@ -127,7 +127,7 @@ pub fn module_name_warnings(files: &AssignmentFiles, paths: &[&str]) -> Vec<Stri
     let theirs = |name: &str| -> Vec<String> {
         student
             .iter()
-            .filter_map(|m| m.get(name).map(|m| m.path.clone()))
+            .filter_map(|m| m.get(name).map(|m| format!("`{}`", m.path)))
             .collect()
     };
     let mut names: Vec<&str> = student.iter().flat_map(|m| m.keys().copied()).collect();
@@ -142,9 +142,9 @@ pub fn module_name_warnings(files: &AssignmentFiles, paths: &[&str]) -> Vec<Stri
                 continue;
             }
             warnings.push(format!(
-                "{} has the same module name as {}: the tests will import {} instead of the \
-                 student's {name}, so every student would be graded against that copy. Rename \
-                 the one in {tests}/.",
+                "`{}` has the same module name as {}: the tests will import `{}` instead of the \
+                 student's `{name}`, so every student would be graded against that copy. Rename \
+                 the one in `{tests}/`.",
                 test.path,
                 listed(&same),
                 test.path,
@@ -163,9 +163,9 @@ pub fn module_name_warnings(files: &AssignmentFiles, paths: &[&str]) -> Vec<Stri
             format!("my_{name}.py")
         };
         warnings.push(format!(
-            "{} {} named like Python's standard {name} module: the tests may import Python's \
-             {name} instead of the student's, depending on what was imported first. Rename the \
-             module (e.g. to {instead}) and change the tests' imports to match.",
+            "{} {} named like Python's standard `{name}` module: the tests may import Python's \
+             `{name}` instead of the student's, depending on what was imported first. Rename the \
+             module (e.g. to `{instead}`) and change the tests' imports to match.",
             listed(&same),
             if same.len() == 1 { "is" } else { "are" },
         ));
@@ -205,10 +205,10 @@ mod tests {
         assert_eq!(
             module_name_warnings(&files(), &paths),
             [
-                "tests/linked_list.py has the same module name as starter/linked_list.py and \
-              solution/linked_list.py: the tests will import tests/linked_list.py instead of \
-              the student's linked_list, so every student would be graded against that copy. \
-              Rename the one in tests/."
+                "`tests/linked_list.py` has the same module name as `starter/linked_list.py` and \
+                 `solution/linked_list.py`: the tests will import `tests/linked_list.py` instead \
+                 of the student's `linked_list`, so every student would be graded against that \
+                 copy. Rename the one in `tests/`."
             ]
         );
     }
@@ -228,7 +228,9 @@ mod tests {
         ];
         let said = module_name_warnings(&files(), &paths);
         assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].starts_with("tests/graph.py has the same module name as solution/graph/:"));
+        assert!(
+            said[0].starts_with("`tests/graph.py` has the same module name as `solution/graph/`:")
+        );
     }
 
     #[test]
@@ -243,13 +245,13 @@ mod tests {
         assert_eq!(
             module_name_warnings(&files(), &paths),
             [
-                "starter/queue.py and solution/queue.py are named like Python's standard queue \
-                 module: the tests may import Python's queue instead of the student's, \
-                 depending on what was imported first. Rename the module (e.g. to my_queue.py) \
-                 and change the tests' imports to match.",
-                "solution/random/ is named like Python's standard random module: the tests may \
-                 import Python's random instead of the student's, depending on what was \
-                 imported first. Rename the module (e.g. to my_random/) and change the tests' \
+                "`starter/queue.py` and `solution/queue.py` are named like Python's standard \
+                 `queue` module: the tests may import Python's `queue` instead of the student's, \
+                 depending on what was imported first. Rename the module (e.g. to \
+                 `my_queue.py`) and change the tests' imports to match.",
+                "`solution/random/` is named like Python's standard `random` module: the tests \
+                 may import Python's `random` instead of the student's, depending on what was \
+                 imported first. Rename the module (e.g. to `my_random/`) and change the tests' \
                  imports to match.",
             ]
         );
@@ -266,9 +268,10 @@ mod tests {
         let said = module_name_warnings(&files, &paths);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(
-            said[0].starts_with("grading/stack.py has the same module name as src/given/stack.py")
+            said[0]
+                .starts_with("`grading/stack.py` has the same module name as `src/given/stack.py`")
         );
-        assert!(said[0].ends_with("Rename the one in grading/."));
+        assert!(said[0].ends_with("Rename the one in `grading/`."));
         assert!(
             module_name_warnings(&AssignmentFiles::default(), &paths).is_empty(),
             "no folders, nothing to say"

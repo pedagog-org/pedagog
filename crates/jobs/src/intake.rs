@@ -1047,11 +1047,11 @@ mod tests {
         .unwrap();
         assert_eq!(checked.warnings.len(), 2, "{:?}", checked.warnings);
         assert!(checked.warnings[0].starts_with(
-            "tests/linked_list.py has the same module name as starter/linked_list.py and solution/linked_list.py"
+            "`tests/linked_list.py` has the same module name as `starter/linked_list.py` and `solution/linked_list.py`"
         ));
         assert!(
             checked.warnings[1]
-                .starts_with("starter/queue.py is named like Python's standard queue module")
+                .starts_with("`starter/queue.py` is named like Python's standard `queue` module")
         );
 
         let original =
