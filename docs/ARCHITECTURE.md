@@ -113,39 +113,12 @@ submission:
   #   unpack: true         # unpack the selected file before testing
 
 testing:
-  # Framework shorthand — platform knows how to invoke and parse output
-  framework:
-    type: catch2           # catch2 | pytest | cargo
-    build: cmake --build ./build --target tests   # catch2 only
-    binary: ./build/tests  # catch2 only
-
-  # pytest example:
-  # framework:
-  #   type: pytest
-  #   path: ./tests
-  #   args: ["-m", "not slow"]   # optional
-
-  # cargo test example:
-  # framework:
-  #   type: cargo
-  #   path: .              # project root
-
-  # OR: full control when framework shorthand is insufficient
-  # run:
-  #   - cmake --build ./build
-  #   - ./build/tests
-
-  artifacts:
-    - id: core_dump
-      label: Core dump
-      path: /pedagog/results/core.dump
-      optional: true
-      visibility: after_end    # visible | hidden | after_end | after_publish
-    - id: valgrind_log
-      label: Valgrind output
-      path: /pedagog/results/valgrind.log
-      optional: true
-      visibility: after_end
+  framework: pytest:3      # pytest:<major>: installs the pedagog-pytest helper of that major
+  isolation: process       # process (default) | in-process
+  # Planned, not accepted yet (Testing refuses unknown keys):
+  # artifacts:             # files collected after the run, e.g. a valgrind log
+  #   - { id: valgrind_log, label: Valgrind output, path: /pedagog/results/valgrind.log,
+  #       optional: true, visibility: after_end }
 
 session:                   # workspace platform only
   network:                 # a session's egress; same schema as environment.network
@@ -965,8 +938,8 @@ On submission (from a `workspace` session or an `upload`):
 
 1. Workspace or uploaded files are collected per the `submission:` config.
 2. The test suite runs inside the container against the submitted state. All test output is written to the platform-defined `/pedagog/results/` directory.
-3. The platform reads results from `/pedagog/results/results.yaml` and translates framework-native output (Catch2 XML, pytest JSON, cargo test output) into the standard results format.
-4. Configured artifacts are collected from declared paths.
+3. The test helper writes `/pedagog/results/results.yaml` in the standard results format, and the platform reads it.
+4. Configured artifacts are collected from declared paths (planned).
 5. Result visibility policy is applied — student sees what the assignment allows.
 
 ### Submissions and Grading (current)
@@ -994,13 +967,15 @@ Students submit with `hammer submit <assignment> <files>` through the api (`POST
 
 ### Supported Test Frameworks
 
-| Framework | Language | Platform handles invocation and output parsing |
-| --- | --- | --- |
-| Catch2 | C/C++ | Yes |
-| pytest / unittest | Python | Yes |
-| cargo test | Rust | Yes |
+`testing.framework` names a pedagog test helper (`pytest:3` → the `pedagog-pytest:3`
+toolchain), which installs with the first toolchain that offers it and writes `results.yaml`
+itself. pedagog-pytest is the only helper, so `pytest:<major>` is the only framework that
+resolves; `testing:` takes only `framework` and `isolation`.
 
-For unsupported frameworks or custom pipelines, use `run:` with explicit commands.
+| Framework | Language | How |
+| --- | --- | --- |
+| `pytest:N` | Python | pedagog-pytest |
+| `c-cpp:1` (planned) | C and C++ | pedagog-c-cpp: an addon of gcc that requires python and pedagog-pytest, all at test time ([plan](plans/2026-12-21-cpp-testing.md)) |
 
 ### Results YAML Format
 
