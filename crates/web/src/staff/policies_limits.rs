@@ -24,6 +24,7 @@ pub fn label(key: &str) -> &'static str {
         "warnings" => "Warnings before the end",
         "view_files" => "Students see their earlier files",
         "snapshot_limit" => "Largest workspace copy",
+        "terminal_output_limit" => "Terminal output kept",
         _ => "",
     }
 }
@@ -71,7 +72,7 @@ pub fn said(key: &str, value: &str) -> String {
             format!("{}× the assignment’s", v.trim_end_matches('x'))
         }
         ("time_limit", v) => length(v),
-        ("snapshot_limit", v) => size(v),
+        ("snapshot_limit" | "terminal_output_limit", v) => size(v),
         ("warnings", "none") => "None".to_owned(),
         ("warnings", v) => {
             let each: Vec<String> = v.split(',').map(length).collect();
@@ -113,7 +114,7 @@ pub fn mode(key: &str, pick: Option<&str>) -> &'static str {
         "time_limit" => "length",
         "warnings" if v == "none" => "none",
         "warnings" => "set",
-        "snapshot_limit" => "size",
+        "snapshot_limit" | "terminal_output_limit" => "size",
         k => words(k)
             .iter()
             .find(|(w, _)| *w == v)
@@ -139,7 +140,7 @@ pub fn pick_for(key: &str, chosen: &str, below: &str) -> Option<String> {
         ("time_limit", "times") => "1.5x".to_owned(),
         ("warnings", "set") if below != "none" => below.to_owned(),
         ("warnings", "set") => "15m,5m,1m".to_owned(),
-        ("snapshot_limit", "size") => below.to_owned(),
+        ("snapshot_limit" | "terminal_output_limit", "size") => below.to_owned(),
         (_, w) => w.to_owned(),
     })
 }
@@ -156,6 +157,7 @@ pub fn icon(key: &str) -> &'static str {
         "warnings" => "bell",
         "view_files" => "eye",
         "snapshot_limit" => "gauge",
+        "terminal_output_limit" => "terminal",
         _ => "",
     }
 }
@@ -176,7 +178,7 @@ fn choices(key: &str, times: bool) -> Vec<(&'static str, String)> {
             c
         }
         "warnings" => vec![("set", "At".into()), ("none", "None".into())],
-        "snapshot_limit" => vec![("size", "A size".into())],
+        "snapshot_limit" | "terminal_output_limit" => vec![("size", "A size".into())],
         k => words(k).iter().map(|&(w, s)| (w, s.to_owned())).collect(),
     }
 }
@@ -285,6 +287,9 @@ mod tests {
         assert_eq!(said("pausable", "false"), "Not allowed");
         assert_eq!(said("snapshot_limit", "200MB"), "200 MB");
         assert_eq!(said("snapshot_limit", "1500MB"), "1.5 GB");
+        assert_eq!(said("terminal_output_limit", "10MB"), "10 MB");
+        assert_eq!(label("terminal_output_limit"), "Terminal output kept");
+        assert_eq!(mode("terminal_output_limit", Some("20MB")), "size");
     }
 
     #[test]

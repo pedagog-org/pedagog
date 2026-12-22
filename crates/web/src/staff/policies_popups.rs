@@ -1186,6 +1186,7 @@ mod browser {
                 s("warnings", "15m,5m,1m", "default"),
                 s("view_files", "visible", "default"),
                 s("snapshot_limit", "200MB", "default"),
+                s("terminal_output_limit", "10MB", "default"),
             ],
             workspace: true,
             ..assignment()
@@ -1199,10 +1200,20 @@ mod browser {
             .collect()
     }
 
+    /// The line named `name` (or, failing that, the first that mentions it).
     fn line(page: &web_sys::HtmlElement, name: &str) -> web_sys::HtmlElement {
-        all(page, ".lrow")
-            .into_iter()
-            .find(|e| e.text_content().unwrap_or_default().contains(name))
+        let lines = all(page, ".lrow");
+        let named = |e: &web_sys::Element| {
+            e.query_selector(".lrow-name")
+                .unwrap()
+                .is_some_and(|n| n.text_content().unwrap_or_default() == name)
+        };
+        let mentions = |e: &web_sys::Element| e.text_content().unwrap_or_default().contains(name);
+        lines
+            .iter()
+            .find(|e| named(e))
+            .or_else(|| lines.iter().find(|e| mentions(e)))
+            .cloned()
             .expect("the line")
             .unchecked_into()
     }
@@ -1264,9 +1275,9 @@ mod browser {
                 </Router>
             }
         });
-        until("the lines", || labels(&page).len() == 10).await;
+        until("the lines", || labels(&page).len() == 11).await;
         let shown = labels(&page);
-        assert_eq!(shown.len(), 10, "{shown:?}");
+        assert_eq!(shown.len(), 11, "{shown:?}");
         assert!(shown.contains(&"Time limit".to_owned()));
         assert!(
             all(&page, ".lrow-edit").is_empty(),
@@ -1435,10 +1446,10 @@ mod browser {
                 </Router>
             }
         });
-        until("the lines", || labels(&page).len() == 12).await;
+        until("the lines", || labels(&page).len() == 13).await;
         let shown = labels(&page);
-        assert_eq!(shown.len(), 12, "{shown:?}");
-        assert_eq!(shown[10..], ["File transfer", "Terminal"]);
+        assert_eq!(shown.len(), 13, "{shown:?}");
+        assert_eq!(shown[11..], ["File transfer", "Terminal"]);
         let transfer = line(&page, "File transfer");
         assert!(
             transfer
