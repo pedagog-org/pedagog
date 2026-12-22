@@ -32,9 +32,9 @@ const UPLOAD_EXAMPLE: &str = "recipes/examples/linked-list-python-upload";
 const UPLOAD_ID: &str = "linked-list-python-upload";
 const NESTED_EXAMPLE: &str = "recipes/examples/subspaces-python";
 const NESTED_ID: &str = "subspaces-python";
-const STUDENTS: [&str; 10] = [
+const STUDENTS: [&str; 11] = [
     "good", "buggy", "zipped", "broken", "late", "browser", "nested", "highest", "session",
-    "refill",
+    "refill", "idle",
 ];
 
 struct Env {
@@ -1236,6 +1236,101 @@ fn session_refills_from_checkpoint(e: &Env) -> Result<String> {
         "session {id} checkpointed {FILE}; with its pod and {volume} deleted, session {again} \
          refilled it from the checkpoint; ~/history read-only ({}); the end stored one final copy",
         history.lines().count().saturating_sub(1)
+    ))
+}
+
+/// A session with no tab stops for idle, and its daemon sends one last
+/// checkpoint (with what the student wrote) before the pod goes. Its
+/// heartbeat is set 11 minutes back, which is what the controller's idle
+/// stop reads, rather than waiting the 10 minutes.
+fn session_idle_checkpoints(e: &Env) -> Result<String> {
+    let me = student("idle");
+    let (set, text) = e.prof.says(&[
+        "policy",
+        "set",
+        EXAMPLE_ID,
+        "-c",
+        &e.course,
+        "--for",
+        &me.email,
+        "--due",
+        &at(2),
+        "--time-limit",
+        "30m",
+    ])?;
+    require(set, || format!("their own policy: {text}"))?;
+    let base = format!("/courses/{}/assignments/{EXAMPLE_ID}/sessions", e.course);
+    let (id, _) = start_ready(&me, &base)?;
+    // An odd size, so the checkpoint's bytes can only add up with it.
+    in_workspace(
+        id,
+        "head -c 70001 /dev/zero | tr '\\0' 'i' > /home/student/workspace/e2e-idle.txt",
+    )?;
+    let there = in_workspace(
+        id,
+        "cd /home/student/workspace && find . -type f | wc -l && find . -type f -exec cat {} + | wc -c",
+    )?;
+    let there: Vec<i64> = there
+        .split_whitespace()
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    require(there.len() == 2, || {
+        format!("the workspace's files: {there:?}")
+    })?;
+
+    let mut mine = serde_json::Value::Null;
+    let idle = wait_for(Duration::from_secs(60), || {
+        // Again each time: a heartbeat the daemon passes on moves it forward.
+        let _ = sql(&format!(
+            "UPDATE workspace_sessions SET last_heartbeat = now() - interval '11 minutes' \
+             WHERE id = {id} AND stopped_at IS NULL"
+        ));
+        match api(&me, reqwest::Method::GET, &format!("{base}/mine"), None) {
+            Ok((_, now)) => {
+                mine = now;
+                mine["session"]["session"] == "stopped"
+            }
+            Err(_) => false,
+        }
+    });
+    require(idle && mine["session"]["stop_reason"] == "idle", || {
+        format!("never stopped for idle: {mine}")
+    })?;
+
+    let query = format!(
+        "SELECT w.files, w.bytes FROM workspace_snapshots w \
+           JOIN workspace_sessions s ON s.attempt_id = w.attempt_id \
+          WHERE s.id = {id} AND w.kind = 'checkpoint' AND w.deleted_at IS NULL \
+            AND w.created_at >= s.stopped_at"
+    );
+    let mut saved = String::new();
+    let label = format!("pedagog.io/session={id}");
+    let mut pods = String::new();
+    let done = wait_for(Duration::from_secs(75), || {
+        saved = sql(&query).unwrap_or_default();
+        pods = ok(&mut kubectl(&[
+            "-n",
+            SESSIONS_NS,
+            "get",
+            "pods",
+            "-l",
+            &label,
+            "-o",
+            "name",
+        ]))
+        .unwrap_or_else(|x| x);
+        !saved.is_empty() && pods.trim().is_empty()
+    });
+    let want = format!("{}|{}", there[0], there[1]);
+    require(done && saved == want, || {
+        format!(
+            "after the idle stop: checkpoint {saved:?} (want files|bytes {want}), pods {pods:?}"
+        )
+    })?;
+    Ok(format!(
+        "session {id} stopped for idle; its last checkpoint ({} files, {} bytes, with \
+         e2e-idle.txt) came after the stop, then its pod went",
+        there[0], there[1]
     ))
 }
 
@@ -3540,6 +3635,12 @@ const CHECKS: &[Spec] = &[
     spec(
         "session_refills_from_checkpoint",
         session_refills_from_checkpoint,
+        &["example_validates"],
+        SESSIONS,
+    ),
+    spec(
+        "session_idle_checkpoints",
+        session_idle_checkpoints,
         &["example_validates"],
         SESSIONS,
     ),
