@@ -1442,6 +1442,15 @@ pub struct RecordUpload {
     pub record: crate::terminals::TerminalRecord,
 }
 
+/// The api's answer to a [`RecordUpload`]: when it was saved, and the
+/// limit now (a policy may have changed it; the api caps the record to it).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordSaved {
+    /// RFC 3339.
+    pub saved_at: String,
+    pub limit: u64,
+}
+
 /// `GET /api/session/stream` (the daemon, with its session's token): server-sent
 /// events, each named by one of these, with its JSON.
 pub mod stream {

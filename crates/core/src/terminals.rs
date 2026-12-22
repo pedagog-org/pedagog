@@ -226,8 +226,6 @@ impl TerminalRecord {
     /// record's, its terminals renumbered after these; the new ids by old.
     pub fn append(&mut self, other: TerminalRecord, limit: u64) -> Vec<(u32, u32)> {
         let offset = self.next_id() - 1;
-        // Output the other record left out stays left out.
-        let unseen = other.output_bytes - other.kept_bytes();
         let renumbered: Vec<(u32, u32)> = other
             .terminals
             .iter()
@@ -244,24 +242,35 @@ impl TerminalRecord {
                 ..c
             }));
         let other_outside_left_out = other.outside_left_out;
-        for c in other.output {
+        let cut = other.gap.as_ref().map_or(other.output.len(), |g| g.at);
+        let mut output = other.output;
+        let tail = output.split_off(cut.min(output.len()));
+        for c in output {
             self.add_output(c.terminal + offset, &c.at, &c.text, limit);
         }
-        self.output_bytes += unseen;
-        if unseen > 0 {
-            let edge = EDGE.min(limit / 2);
-            if self.gap.is_none() {
-                let head = self.head(edge);
-                self.gap = Some(Gap {
-                    at: head,
-                    bytes: 0,
-                    from: String::new(),
-                    to: String::new(),
-                });
+        // Output the other record left out stays left out, where it was.
+        if let Some(g) = other.gap {
+            self.output_bytes += g.bytes;
+            match self.gap.as_mut() {
+                Some(mine) => {
+                    mine.bytes += g.bytes;
+                    mine.to = g.to;
+                }
+                None => {
+                    // The head past this limit's edge goes in the gap too.
+                    let at = self.head(EDGE.min(limit / 2));
+                    let over: Vec<Chunk> = self.output.drain(at..).collect();
+                    self.gap = Some(Gap {
+                        at,
+                        bytes: g.bytes + bytes(&over),
+                        from: over.first().map_or(g.from, |c| c.at.clone()),
+                        to: g.to,
+                    });
+                }
             }
-            if let Some(g) = self.gap.as_mut() {
-                g.bytes += unseen;
-            }
+        }
+        for c in tail {
+            self.add_output(c.terminal + offset, &c.at, &c.text, limit);
         }
         for o in other.outside {
             let full = self.outside.len() >= MOST_OUTSIDE;
@@ -556,6 +565,26 @@ mod tests {
         assert_eq!(earlier.commands[0].terminal, 2);
         assert_eq!(earlier.output[1].terminal, 2);
         assert_eq!(earlier.output_bytes, 13);
+    }
+
+    #[test]
+    fn a_record_capped_again_keeps_its_gap_where_it_was() {
+        let mut r = TerminalRecord::default();
+        for s in 0..10 {
+            r.add_output(1, &at(s), "0123456789", 40);
+        }
+        let mut again = TerminalRecord::default();
+        again.append(r.clone(), 40);
+        assert_eq!(again, r, "the same limit: the same record");
+        let mut bigger = TerminalRecord::default();
+        bigger.append(r.clone(), 1000);
+        assert_eq!(bigger, r, "a bigger limit can't bring the gap back");
+        let mut smaller = TerminalRecord::default();
+        smaller.append(r.clone(), 20);
+        let gap = smaller.gap.clone().unwrap();
+        assert!(smaller.kept_bytes() <= 20);
+        assert_eq!(gap.bytes + smaller.kept_bytes(), 100);
+        assert_eq!(smaller.output_bytes, 100);
     }
 
     #[test]
