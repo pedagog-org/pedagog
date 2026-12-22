@@ -16,7 +16,7 @@ use super::results::{STAGES, num};
 use super::student_popups::{Pop, StudentPopups};
 use crate::cache::{Kind, invalidate, use_cached};
 use crate::components::icons::Icon;
-use crate::components::results::{StaffTestView, opens};
+use crate::components::results::{OpenAll, StaffTestView, opens};
 use crate::components::{Failed, Loading};
 use crate::describe::size;
 use crate::shell::Shell;
@@ -363,16 +363,12 @@ fn Page(
         .iter()
         .map(|t| RwSignal::new(opens(t) && t.status != Status::Pass))
         .collect();
-    let openable = StoredValue::new(
-        tests
-            .iter()
-            .zip(&opened)
-            .filter(|(t, _)| opens(t))
-            .map(|(_, o)| *o)
-            .collect::<Vec<_>>(),
-    );
-    let all_open = move || openable.with_value(|o| o.iter().all(|s| s.get()));
-    let set_all = move |to: bool| openable.with_value(|o| o.iter().for_each(|s| s.set(to)));
+    let openable: Vec<RwSignal<bool>> = tests
+        .iter()
+        .zip(&opened)
+        .filter(|(t, _)| opens(t))
+        .map(|(_, o)| *o)
+        .collect();
     // Extra credit isn't owed, so it isn't counted as passed or not.
     let owed = tests.iter().filter(|t| t.shown.extra_credit.is_none());
     let passed = owed.clone().filter(|t| t.status == Status::Pass).count();
@@ -615,11 +611,7 @@ fn Page(
                 view! {
                     <div class="tests">
                         <div class="tests-head">
-                            <button type="button" class="hbtn" data-tip=move || if all_open() { "Close all" } else { "Open all" }
-                                aria-label=move || if all_open() { "Close all" } else { "Open all" }
-                                on:click=move |_| set_all(!all_open())>
-                                {move || if all_open() { view! { <Icon name="collapse" small=true/> } } else { view! { <Icon name="expand" small=true/> } }}
-                            </button>
+                            <OpenAll tests=openable.clone()/>
                             <span>"Test "<span class="faint" style="font-weight: 400">{format!("· {passed} of {n} passed")}</span></span>
                             <span>"Result"</span><span style="text-align: right">"Points"</span>
                         </div>

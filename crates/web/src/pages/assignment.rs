@@ -956,6 +956,7 @@ mod browser {
     use pedagog_core::api::{Receipt as Kept, Submitted};
     use pedagog_core::results::Status;
     use pedagog_core::view::{HiddenGroup, ShownTest, StudentView, Until};
+    use wasm_bindgen::JsCast;
     use wasm_bindgen_test::*;
 
     use super::*;
@@ -1054,6 +1055,34 @@ mod browser {
             text(&page, ".score .of"),
             "/ 6",
             "nothing worth points hidden"
+        );
+    }
+
+    #[wasm_bindgen_test]
+    async fn one_button_opens_and_closes_every_test() {
+        let page = outcome(mine(RunState::Graded, Some(graded())));
+        crate::testing::opens_and_closes_all(&page, 2).await;
+        assert_eq!(all(&page, ".hidden-note").len(), 4, "the hidden notes stay");
+
+        // One test still opens on its own.
+        page.query_selector("details.test summary")
+            .unwrap()
+            .unwrap()
+            .unchecked_into::<web_sys::HtmlElement>()
+            .click();
+        crate::testing::until("the one test open", || {
+            all(&page, "details.test[open]").len() == 1
+        })
+        .await;
+        crate::testing::settle(20).await;
+        assert_eq!(all(&page, "details.test[open]").len(), 1, "just that one");
+        assert_eq!(
+            page.query_selector(".tests-head .hbtn")
+                .unwrap()
+                .unwrap()
+                .get_attribute("aria-label")
+                .as_deref(),
+            Some("Open all")
         );
     }
 

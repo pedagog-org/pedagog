@@ -125,3 +125,52 @@ pub async fn until(what: &str, mut ready: impl FnMut() -> bool) {
         settle(1).await;
     }
 }
+
+/// Click the tests-head's button twice: it opens all `n` tests and then
+/// says "Close all", and closes them and says "Open all" again.
+pub async fn opens_and_closes_all(root: &web_sys::HtmlElement, n: usize) {
+    let button = || {
+        root.query_selector(".tests-head .hbtn")
+            .unwrap()
+            .expect("an Open all button")
+            .unchecked_into::<web_sys::HtmlElement>()
+    };
+    let says = || {
+        let b = button();
+        (
+            b.get_attribute("aria-label").unwrap_or_default(),
+            b.get_attribute("data-tip").unwrap_or_default(),
+        )
+    };
+    let icon = || attr(&button(), "path", "d");
+    assert_eq!(says(), ("Open all".into(), "Open all".into()));
+    let expand = icon();
+    button().click();
+    until("every test open", || {
+        all(root, "details.test[open]").len() == n
+    })
+    .await;
+    until("Close all", || {
+        says() == ("Close all".into(), "Close all".into())
+    })
+    .await;
+    assert_ne!(icon(), expand, "the icon flips");
+    button().click();
+    until("every test closed", || {
+        all(root, "details.test[open]").is_empty()
+    })
+    .await;
+    until("Open all", || {
+        says() == ("Open all".into(), "Open all".into())
+    })
+    .await;
+    assert_eq!(icon(), expand);
+}
+
+fn attr(root: &web_sys::HtmlElement, selector: &str, name: &str) -> String {
+    root.query_selector(selector)
+        .ok()
+        .flatten()
+        .and_then(|e| e.get_attribute(name))
+        .unwrap_or_default()
+}

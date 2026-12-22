@@ -193,6 +193,11 @@ pub fn Results(view: StudentView, deadline: Option<String>) -> impl IntoView {
     };
     let hidden: Vec<String> = view.hidden.iter().flat_map(HiddenGroup::lines).collect();
     let label = format!("{} of {} points", points(view.score), points(view.total));
+    let opened: Vec<RwSignal<bool>> = view
+        .tests
+        .iter()
+        .map(|t| RwSignal::new(failed(t)))
+        .collect();
     view! {
         <div class="card card-pad stack g-3">
             <div class="score"><span class="big">{points(view.score)}</span><span class="of">{match view.points_total {
@@ -203,8 +208,8 @@ pub fn Results(view: StudentView, deadline: Option<String>) -> impl IntoView {
             <span class="small muted">{format!("{passed} of {tests} tests shown passed")}</span>
         </div>
         <div class="tests">
-            <div class="tests-head"><span></span><span>"Test"</span><span>"Result"</span><span style="text-align: right">"Points"</span></div>
-            {view.tests.into_iter().map(|t| view! { <Test test=t deadline=deadline.clone().unwrap_or_default()/> }).collect_view()}
+            <div class="tests-head"><OpenAll tests=opened.clone()/><span>"Test"</span><span>"Result"</span><span style="text-align: right">"Points"</span></div>
+            {view.tests.into_iter().zip(opened).map(|(t, o)| view! { <Test test=t open=o deadline=deadline.clone().unwrap_or_default()/> }).collect_view()}
             {hidden.into_iter().map(|line| view! {
                 <div class="hidden-note">
                     <Icon name="lock"/>
@@ -215,21 +220,64 @@ pub fn Results(view: StudentView, deadline: Option<String>) -> impl IntoView {
     }
 }
 
-/// A test, opened when it failed; `verdict` replaces its badge and `note`
-/// goes under its name (a validation's "expected to pass · failed").
+/// Whether a test failed, so it starts open (extra credit never fails).
+fn failed(t: &ShownTest) -> bool {
+    t.extra_credit.is_none() && matches!(t.status, Status::Fail | Status::Error)
+}
+
+/// The tests-head button that opens every test, or closes them all once
+/// they're all open; an empty cell when there's nothing to open.
+#[component]
+pub fn OpenAll(tests: Vec<RwSignal<bool>>) -> impl IntoView {
+    if tests.is_empty() {
+        return view! { <span></span> }.into_any();
+    }
+    let tests = StoredValue::new(tests);
+    let all_open = move || tests.with_value(|o| o.iter().all(|s| s.get()));
+    let set_all = move |to: bool| tests.with_value(|o| o.iter().for_each(|s| s.set(to)));
+    let words = move || if all_open() { "Close all" } else { "Open all" };
+    view! {
+        <button type="button" class="hbtn" data-tip=words aria-label=words on:click=move |_| set_all(!all_open())>
+            {move || if all_open() { view! { <Icon name="collapse" small=true/> } } else { view! { <Icon name="expand" small=true/> } }}
+        </button>
+    }
+    .into_any()
+}
+
+/// A test's `<details>`, kept open or closed as `open` says, and `open`
+/// following it when it's toggled by hand.
+fn follows(open: RwSignal<bool>) -> NodeRef<leptos::html::Details> {
+    let details = NodeRef::<leptos::html::Details>::new();
+    Effect::new(move || {
+        let want = open.get();
+        if let Some(d) = details.get() {
+            d.set_open(want);
+        }
+    });
+    details
+}
+
+fn toggled(details: NodeRef<leptos::html::Details>, open: RwSignal<bool>) {
+    if let Some(d) = details.get_untracked()
+        && d.open() != open.get_untracked()
+    {
+        open.set(d.open());
+    }
+}
+
+/// A test; `open` is controlled by the page (open all / close all) and
+/// starts open when it failed. `verdict` replaces its badge and `note` goes
+/// under its name (a validation's "expected to pass · failed").
 #[component]
 pub fn Test(
     test: ShownTest,
+    open: RwSignal<bool>,
     #[prop(optional)] verdict: Option<Words>,
     #[prop(optional)] note: Option<String>,
     /// When it is, in words, for "the deadline" in its label.
     #[prop(optional)]
     deadline: String,
 ) -> impl IntoView {
-    let failed = match &verdict {
-        Some(v) => v.class == "b-fail",
-        None => test.extra_credit.is_none() && matches!(test.status, Status::Fail | Status::Error),
-    };
     let badge = verdict.unwrap_or_else(|| test_badge(&test));
     let pts = match test.extra_credit {
         Some(worth) => extra_points(test.score, worth),
@@ -242,8 +290,9 @@ pub fn Test(
     let nothing = feedback.is_empty() && stdout.is_none() && error.is_none();
     let withheld = test.withheld.map(|w| w.said());
     let deadline_tip = (!deadline.is_empty()).then_some(deadline);
+    let details = follows(open);
     view! {
-        <details class="test" open=failed>
+        <details class="test" node_ref=details open=open.get_untracked() on:toggle=move |_| toggled(details, open)>
             <summary>
                 <svg class="i i-sm chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
                 <span class="stack" style="min-width: 0">
@@ -391,16 +440,9 @@ pub fn StaffTestView(test: StaffTest, open: RwSignal<bool>) -> impl IntoView {
     let raw =
         (!test.error_sanitized.is_empty() && !test.error.is_empty()).then(|| test.error.clone());
     let v = test.visibility.clone();
-    let details = NodeRef::<leptos::html::Details>::new();
-    Effect::new(move || {
-        let want = open.get();
-        if let Some(d) = details.get() {
-            d.set_open(want);
-        }
-    });
+    let details = follows(open);
     view! {
-        <details class="test" node_ref=details open=open.get_untracked()
-            on:toggle=move |_| if let Some(d) = details.get_untracked() && d.open() != open.get_untracked() { open.set(d.open()); }>
+        <details class="test" node_ref=details open=open.get_untracked() on:toggle=move |_| toggled(details, open)>
             <summary><svg class="i i-sm chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>{label}</summary>
             <div class="test-body">
                 {(!feedback.is_empty()).then(|| view! {
