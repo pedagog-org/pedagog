@@ -36,6 +36,8 @@ regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
 # jobs installs the ring provider explicitly (see crates/jobs/src/main.rs).
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
+# pedagog shell's pseudo-terminal (the version already in the tree).
+rustix = { version = "1", features = ["pty", "termios", "process"] }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

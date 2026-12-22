@@ -1,0 +1,574 @@
+//! `pedagog shell [BASH ARGS]`: every terminal's shell while the session
+//! records terminals (the workspace's `pedagog-terminal` runs it). It opens
+//! the terminal with the daemon, then runs bash in a pseudo-terminal of its
+//! own, passing everything through and sending the daemon the output and
+//! each command line (bash's PS0 hook marks them; `-c` names its own). In a
+//! recorded terminal already, or when the daemon doesn't record, it's bash.
+
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use pedagog_core::api::{TerminalEvent, TerminalOpen, TerminalOpened, local};
+use rustix::termios::{self, OptionalActions, Termios, Winsize};
+
+use crate::daemon::{self, Note, Opening};
+use crate::marks::{Marks, Utf8};
+
+const BASH: &str = "/bin/bash";
+/// After bash exits, output still coming this long (from something it
+/// left running) is the last kept.
+const DRAIN: Duration = Duration::from_millis(100);
+const SIZE: Winsize = Winsize {
+    ws_row: 24,
+    ws_col: 80,
+    ws_xpixel: 0,
+    ws_ypixel: 0,
+};
+
+pub const BANNER: &str = "This terminal is recorded: its commands and output are kept with your \
+                          attempt, and you can read them in ~/history.";
+
+/// The student's `~/.bashrc`, then each command line marked for the record.
+/// Read-only, so sourcing `~/.bashrc` again can't turn it off by accident.
+const RC: &str = r#"[ -f ~/.bashrc ] && . ~/.bashrc
+HISTCONTROL=
+HISTIGNORE=
+set -o history
+__pedagog_mark() {
+  local h
+  h=$(HISTTIMEFORMAT= builtin history 1) || return
+  [[ $h =~ ^[[:space:]]*([0-9]+)\*?[[:space:]]+(.*)$ ]] || return
+  h=${BASH_REMATCH[2]}
+  h=${h//$'\a'/}
+  printf '\e]6973;%s;%s\a' "${BASH_REMATCH[1]}" "${h//$'\e'/}"
+}
+PS0='$(__pedagog_mark)'
+readonly PS0 HISTCONTROL HISTIGNORE
+"#;
+
+pub fn main(args: &[String]) -> i32 {
+    match plan(local::ADDR, Path::new("/proc"), std::process::id(), args) {
+        Plan::Bash => {
+            let e = Command::new(BASH).args(args).exec();
+            eprintln!("pedagog shell: running {BASH}: {e}");
+            127
+        }
+        Plan::Record(t, command) => {
+            let rc =
+                std::env::temp_dir().join(format!("pedagog-shell-{}.bashrc", std::process::id()));
+            let bash_args = match &command {
+                Some(_) => args.to_vec(),
+                None => {
+                    if let Err(e) = std::fs::write(&rc, RC) {
+                        eprintln!("pedagog shell: {}: {e}", rc.display());
+                    }
+                    println!("{BANNER}");
+                    interactive(&rc, args)
+                }
+            };
+            let tty = termios::isatty(io::stdin());
+            let exit = record(
+                BASH,
+                &bash_args,
+                io::stdin(),
+                &mut io::stdout(),
+                tty,
+                &t,
+                command,
+                local::ADDR,
+            );
+            let _ = std::fs::remove_file(&rc);
+            exit.unwrap_or_else(|e| {
+                eprintln!("pedagog shell: {e}");
+                1
+            })
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Plan {
+    Bash,
+    /// The terminal, and what it runs (`-c`), if not a shell.
+    Record(TerminalOpened, Option<String>),
+}
+
+fn plan(addr: &str, proc: &Path, pid: u32, args: &[String]) -> Plan {
+    if nested(proc, pid) {
+        return Plan::Bash;
+    }
+    let command = command_of(args);
+    let req = TerminalOpen {
+        pid,
+        command: command.clone(),
+    };
+    match daemon::open(addr, &req) {
+        Opening::Recorded(t) => Plan::Record(t, command),
+        Opening::NotRecorded => Plan::Bash,
+        Opening::Unreachable(why) => {
+            eprintln!("pedagog shell: this terminal isn't recorded (the daemon: {why})");
+            Plan::Bash
+        }
+    }
+}
+
+/// The command a task or debugger runs: bash's `-c` argument.
+fn command_of(args: &[String]) -> Option<String> {
+    let at = args
+        .iter()
+        .position(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c'))?;
+    args.get(at + 1).cloned()
+}
+
+fn interactive(rc: &Path, args: &[String]) -> Vec<String> {
+    let mut all = vec!["--rcfile".into(), rc.display().to_string(), "-i".into()];
+    all.extend_from_slice(args);
+    all
+}
+
+/// Under a `pedagog shell` already (its terminal records this one's output).
+fn nested(proc: &Path, mut pid: u32) -> bool {
+    for _ in 0..64 {
+        let Some(parent) = parent_of(proc, pid) else {
+            return false;
+        };
+        if parent <= 1 {
+            return false;
+        }
+        if is_shell(proc, parent) {
+            return true;
+        }
+        pid = parent;
+    }
+    false
+}
+
+fn parent_of(proc: &Path, pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(proc.join(pid.to_string()).join("stat")).ok()?;
+    let after = stat.get(stat.rfind(')')? + 1..)?;
+    after.split_whitespace().nth(1)?.parse().ok()
+}
+
+fn is_shell(proc: &Path, pid: u32) -> bool {
+    let Ok(cmdline) = std::fs::read(proc.join(pid.to_string()).join("cmdline")) else {
+        return false;
+    };
+    let mut args = cmdline.split(|b| *b == 0);
+    let name = args.next().map(|a| Path::new(OsStr::from_bytes(a)));
+    name.and_then(Path::file_name) == Some(OsStr::new("pedagog")) && args.next() == Some(b"shell")
+}
+
+/// A pseudo-terminal: its controlling side and the side bash gets.
+fn pty() -> io::Result<(OwnedFd, OwnedFd)> {
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+    let main = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
+    rustix::io::fcntl_setfd(&main, rustix::io::FdFlags::CLOEXEC)?;
+    grantpt(&main)?;
+    unlockpt(&main)?;
+    let name = ptsname(&main, Vec::new())?;
+    let side = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(rustix::fs::OFlags::NOCTTY.bits() as i32)
+        .open(OsStr::from_bytes(name.as_bytes()))?;
+    Ok((main, side.into()))
+}
+
+/// The student's terminal in raw mode while bash has it, as it was after.
+struct Raw(Termios);
+
+impl Raw {
+    fn on() -> io::Result<Self> {
+        let saved = termios::tcgetattr(io::stdin())?;
+        let mut raw = saved.clone();
+        raw.make_raw();
+        termios::tcsetattr(io::stdin(), OptionalActions::Now, &raw)?;
+        Ok(Raw(saved))
+    }
+}
+
+impl Drop for Raw {
+    fn drop(&mut self) {
+        let _ = termios::tcsetattr(io::stdin(), OptionalActions::Now, &self.0);
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// Run `bash args` in a pseudo-terminal, `input` typed into it and its
+/// output to `output`, recorded as terminal `t`: bash's exit code.
+#[allow(clippy::too_many_arguments)]
+fn record(
+    bash: &str,
+    args: &[String],
+    input: impl Read + Send + 'static,
+    output: &mut dyn Write,
+    tty: bool,
+    t: &TerminalOpened,
+    command: Option<String>,
+    addr: &str,
+) -> io::Result<i32> {
+    let (main, side) = pty()?;
+    let size = if tty {
+        termios::tcgetwinsize(io::stdin()).unwrap_or(SIZE)
+    } else {
+        SIZE
+    };
+    termios::tcsetwinsize(&main, size)?;
+    // Initialised here: the child's pre_exec mustn't allocate.
+    let _ = io::stdin();
+    let mut cmd = Command::new(bash);
+    cmd.args(args)
+        .stdin(Stdio::from(side.try_clone()?))
+        .stdout(Stdio::from(side.try_clone()?))
+        .stderr(Stdio::from(side));
+    // SAFETY: between fork and exec only two system calls, no allocation:
+    // a session of its own, with the pseudo-terminal (its stdin) controlling.
+    unsafe {
+        cmd.pre_exec(|| {
+            rustix::process::setsid()?;
+            rustix::process::ioctl_tiocsctty(io::stdin())?;
+            Ok(())
+        });
+    }
+    let raw = if tty { Raw::on().ok() } else { None };
+    let mut child = cmd.spawn()?;
+    drop(cmd);
+
+    let (notes, sent) = mpsc::channel();
+    let sender = {
+        let (addr, t) = (addr.to_owned(), t.clone());
+        std::thread::spawn(move || daemon::send(&addr, &t, &sent))
+    };
+    if let Some(line) = command {
+        let _ = notes.send(Note::Event(TerminalEvent::Command { ms: now_ms(), line }));
+    }
+    let mut to_bash = File::from(main.try_clone()?);
+    let done = Arc::new(AtomicBool::new(false));
+    let typing = done.clone();
+    std::thread::spawn(move || {
+        let mut input = input;
+        let _ = typed(&mut input, &mut to_bash, tty, &typing);
+    });
+    if tty {
+        let main = main.try_clone()?;
+        std::thread::spawn(move || follow_size(&main, size));
+    }
+    let (chunks, read) = mpsc::channel();
+    let mut from_bash = File::from(main);
+    std::thread::spawn(move || {
+        let mut buf = vec![0; 64 * 1024];
+        while let Ok(n @ 1..) = from_bash.read(&mut buf) {
+            if chunks.send(buf[..n].to_vec()).is_err() {
+                return;
+            }
+        }
+    });
+
+    let (mut marks, mut text) = (Marks::default(), Utf8::default());
+    let mut keep = |out: &mut dyn Write, bytes: &[u8], commands: Vec<String>| {
+        let _ = out.write_all(bytes).and_then(|()| out.flush());
+        let ms = now_ms();
+        for line in commands {
+            let _ = notes.send(Note::Event(TerminalEvent::Command { ms, line }));
+        }
+        let text = text.text(bytes);
+        if !text.is_empty() {
+            let _ = notes.send(Note::Event(TerminalEvent::Output { ms, text }));
+        }
+    };
+    let mut exited = None;
+    loop {
+        match read.recv_timeout(DRAIN) {
+            Ok(bytes) => {
+                let split = marks.feed(&bytes);
+                keep(output, &split.output, split.commands);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let held = marks.idle();
+                keep(output, &held, Vec::new());
+                if exited.is_some() {
+                    break;
+                }
+                exited = child.try_wait()?;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    let held = marks.idle();
+    keep(output, &held, Vec::new());
+    let status = match exited {
+        Some(s) => s,
+        None => child.wait()?,
+    };
+    let code = status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
+    done.store(true, Ordering::Relaxed);
+    let _ = notes.send(Note::Closed(Some(code)));
+    drop(notes);
+    let _ = sender.join();
+    drop(raw);
+    Ok(code)
+}
+
+/// What's typed, into bash's terminal. Piped input ends with end of file
+/// (Ctrl-D) until `done`, again and again: one that comes while a program
+/// runs is lost when bash's line editing takes the terminal back.
+fn typed(input: &mut dyn Read, to: &mut File, tty: bool, done: &AtomicBool) -> io::Result<()> {
+    let mut buf = vec![0; 16 * 1024];
+    loop {
+        let n = input.read(&mut buf)?;
+        if n == 0 {
+            while !tty && !done.load(Ordering::Relaxed) {
+                to.write_all(&[4])?;
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            return Ok(());
+        }
+        to.write_all(&buf[..n])?;
+    }
+}
+
+/// The student's terminal's size, passed on as it changes.
+fn follow_size(main: &OwnedFd, mut size: Winsize) {
+    loop {
+        std::thread::sleep(Duration::from_millis(250));
+        let Ok(now) = termios::tcgetwinsize(io::stdin()) else {
+            return;
+        };
+        if (now.ws_row, now.ws_col) != (size.ws_row, size.ws_col) {
+            if termios::tcsetwinsize(main, now).is_err() {
+                return;
+            }
+            size = now;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::daemon::tests::{fake, recording};
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// A bash with PS0 (4.4 and later), if this machine has one.
+    fn bash() -> Option<String> {
+        [
+            "/bin/bash",
+            "/usr/bin/bash",
+            "/opt/homebrew/bin/bash",
+            "/usr/local/bin/bash",
+        ]
+        .into_iter()
+        .find(|b| {
+            Command::new(b)
+                .args([
+                    "-c",
+                    "(( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 ))",
+                ])
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+        .map(str::to_owned)
+    }
+
+    fn fake_proc(dir: &Path, procs: &[(u32, u32, &str)]) {
+        for (pid, ppid, cmdline) in procs {
+            let d = dir.join(pid.to_string());
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("stat"), format!("{pid} (x y) S {ppid} 1 1")).unwrap();
+            std::fs::write(d.join("cmdline"), cmdline.replace(' ', "\0")).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_shell_in_a_recorded_terminal_is_bash() {
+        let dir = std::env::temp_dir().join(format!("pedagog-shell-proc-{}", std::process::id()));
+        fake_proc(
+            &dir,
+            &[
+                (9, 1, "node pty-host"),
+                (10, 9, "/opt/pedagog/bin/pedagog shell"),
+                (11, 10, "bash -i"),
+                (12, 11, "/opt/pedagog/bin/pedagog shell"),
+                (20, 9, "/bin/sh /usr/local/bin/pedagog-terminal"),
+                (21, 20, "/opt/pedagog/bin/pedagog shell"),
+            ],
+        );
+        assert!(nested(&dir, 12), "typed in a recorded terminal");
+        assert!(!nested(&dir, 10), "the terminal's own");
+        assert!(!nested(&dir, 21));
+        assert!(!nested(&dir, 99), "gone");
+        let d = fake(recording);
+        assert_eq!(plan(&d.addr, &dir, 12, &[]), Plan::Bash);
+        assert!(d.sent.lock().unwrap().is_empty(), "the daemon isn't asked");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unrecorded_sessions_get_bash_and_recorded_ones_open_the_terminal() {
+        let none = Path::new("/nonexistent");
+        let off = fake(|_| 404);
+        assert_eq!(plan(&off.addr, none, 5, &[]), Plan::Bash);
+        let on = fake(recording);
+        let Plan::Record(t, command) = plan(&on.addr, none, 5, &args(&["-c", "make test"])) else {
+            panic!("not recorded");
+        };
+        assert_eq!((t.id, command.as_deref()), (1, Some("make test")));
+        assert_eq!(
+            on.sent.lock().unwrap()[0].1,
+            serde_json::json!({"pid": 5, "command": "make test"})
+        );
+    }
+
+    #[test]
+    fn a_task_names_its_command_with_c() {
+        assert_eq!(command_of(&args(&["-c", "ls"])).as_deref(), Some("ls"));
+        assert_eq!(
+            command_of(&args(&["-l", "-c", "ls"])).as_deref(),
+            Some("ls")
+        );
+        assert_eq!(command_of(&args(&["-lc", "ls"])).as_deref(), Some("ls"));
+        assert_eq!(command_of(&args(&["--login"])), None);
+        assert_eq!(command_of(&[]), None);
+    }
+
+    fn run(
+        bash: &str,
+        args: &[String],
+        input: &'static str,
+    ) -> (i32, String, Vec<serde_json::Value>) {
+        let d = fake(recording);
+        let t = TerminalOpened {
+            id: 1,
+            key: "k".into(),
+            label: "Terminal 1".into(),
+        };
+        let mut out = Vec::new();
+        let command = command_of(args);
+        let exit = record(
+            bash,
+            args,
+            input.as_bytes(),
+            &mut out,
+            false,
+            &t,
+            command,
+            &d.addr,
+        )
+        .unwrap();
+        let sent = d
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, b)| b.clone())
+            .collect();
+        (exit, String::from_utf8_lossy(&out).into_owned(), sent)
+    }
+
+    fn events(sent: &[serde_json::Value], kind: &str, field: &str) -> Vec<String> {
+        sent.iter()
+            .flat_map(|b| b["events"].as_array().cloned().unwrap_or_default())
+            .filter(|e| e["kind"] == kind)
+            .map(|e| e[field].as_str().unwrap_or_default().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_shell_s_commands_and_output_are_recorded_and_the_marks_taken_out() {
+        let Some(bash) = bash() else {
+            eprintln!("skipped: no bash 4.4 or later here (it runs in CI)");
+            return;
+        };
+        let rc = std::env::temp_dir().join(format!("pedagog-shell-rc-{}", std::process::id()));
+        std::fs::write(&rc, RC).unwrap();
+        let input = " echo e2e-one\necho e2e-one\nfor i in 1 2; do\necho n$i; done\nexit 3\n";
+        let (exit, out, sent) = run(&bash, &interactive(&rc, &[]), input);
+        std::fs::remove_file(&rc).unwrap();
+        assert_eq!(exit, 3, "{out}");
+        assert!(!out.contains("\x1b]6973"), "{out:?}");
+        let commands = events(&sent, "command", "line");
+        assert_eq!(
+            commands.len(),
+            4,
+            "a space before it or a repeat is kept too: {commands:?}"
+        );
+        assert_eq!(commands[..2], ["echo e2e-one", "echo e2e-one"]);
+        assert!(commands[2].starts_with("for i in 1 2; do") && commands[2].contains("echo n$i"));
+        assert_eq!(commands[3], "exit 3");
+        let output = events(&sent, "output", "text").concat();
+        assert!(
+            output.contains("e2e-one") && output.contains("n2"),
+            "{output:?}"
+        );
+        assert!(!output.contains("\x1b]6973"));
+        let last = sent.last().unwrap();
+        assert_eq!(
+            (&last["closed"], &last["exit"]),
+            (&serde_json::json!(true), &serde_json::json!(3))
+        );
+    }
+
+    #[test]
+    fn a_task_s_command_is_its_argument_and_its_output_recorded() {
+        let Some(bash) = bash() else {
+            eprintln!("skipped: no bash 4.4 or later here (it runs in CI)");
+            return;
+        };
+        let (exit, out, sent) = run(&bash, &args(&["-c", "echo task-ran; exit 4"]), "");
+        assert_eq!(exit, 4);
+        assert!(out.contains("task-ran"), "{out:?}");
+        assert_eq!(events(&sent, "command", "line"), ["echo task-ran; exit 4"]);
+        assert!(
+            events(&sent, "output", "text")
+                .concat()
+                .contains("task-ran")
+        );
+    }
+
+    #[test]
+    fn piped_input_ends_the_shell_at_its_end() {
+        let Some(bash) = bash() else {
+            eprintln!("skipped: no bash 4.4 or later here (it runs in CI)");
+            return;
+        };
+        let rc = std::env::temp_dir().join(format!("pedagog-shell-eof-{}", std::process::id()));
+        std::fs::write(&rc, RC).unwrap();
+        let (exit, out, _) = run(&bash, &interactive(&rc, &[]), "echo piped\n");
+        std::fs::remove_file(&rc).unwrap();
+        assert_eq!(exit, 0);
+        assert!(out.contains("piped"), "{out:?}");
+    }
+
+    #[test]
+    fn output_after_bash_exits_from_what_it_left_running_ends_the_terminal_anyway() {
+        let Some(bash) = bash() else {
+            eprintln!("skipped: no bash 4.4 or later here (it runs in CI)");
+            return;
+        };
+        let started = std::time::Instant::now();
+        let (exit, _, _) = run(&bash, &args(&["-c", "sleep 30 & echo left"]), "");
+        assert_eq!(exit, 0);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+}
