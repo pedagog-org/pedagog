@@ -10,7 +10,9 @@
 //!   attempt's first), and stops those whose pod went away, ended, or didn't
 //!   get ready within [`START_MS`];
 //! - deletes every session pod that isn't its live session's (its Service and
-//!   route go with it; the attempt's volume stays);
+//!   route go with it; the attempt's volume stays), but keeps an ended
+//!   attempt's for a while, for its daemon to send the final copy (see
+//!   [`crate::finals`]);
 //! - admits queued starts, oldest first, while the namespace's quota has room.
 //!
 //! Each of ending, reconciling and every admission takes an advisory lock
@@ -117,7 +119,11 @@ async fn tick(
     };
     let pods = sessions.pods().await?;
     let open = db::open(&mut *tx).await?;
-    for step in reconcile(&open, &pods, now_ms()) {
+    let holding = crate::finals::holding(&mut tx).await?;
+    for step in reconcile(&open, &pods, now_ms())
+        .into_iter()
+        .filter(|s| !matches!(s, Step::Delete(pod) if holding.contains(pod)))
+    {
         let done = match &step {
             Step::Ready(session) => db::mark_ready_in(&mut tx, *session).await.map(drop),
             Step::Stop(session, reason) => db::stop_in(&mut tx, *session, *reason).await.map(drop),
@@ -293,7 +299,7 @@ async fn fail(pool: &PgPool, session: i64, why: &str) {
 }
 
 /// A daemon's session-scoped token: 32 random bytes, as hex.
-fn new_token() -> anyhow::Result<String> {
+pub(crate) fn new_token() -> anyhow::Result<String> {
     let mut bytes = [0u8; 32];
     rustls::crypto::ring::default_provider()
         .secure_random
@@ -304,12 +310,12 @@ fn new_token() -> anyhow::Result<String> {
 
 /// What the store keeps of a token: its blake3 hash, as the api hashes the
 /// token it's shown.
-fn hash_token(token: &str) -> String {
+pub(crate) fn hash_token(token: &str) -> String {
     blake3::hash(token.as_bytes()).to_hex().to_string()
 }
 
 /// The api's address for pods without DNS: `http://<ip>:<port>`.
-async fn api_address(service: &str) -> anyhow::Result<String> {
+pub(crate) async fn api_address(service: &str) -> anyhow::Result<String> {
     let addrs: Vec<SocketAddr> = tokio::net::lookup_host(service).await?.collect();
     let addr = addrs
         .iter()
@@ -361,6 +367,7 @@ fn session_pod(next: &Admitted, config: &SessionsConfig, api: &str) -> Result<Se
         size: size_of(c.policies.file.as_deref()),
         daemon_image: config.daemon_image.clone(),
         api: api.to_owned(),
+        snapshot_exclude: next.snapshot_exclude.clone().unwrap_or_else(|| "[]".into()),
     })
 }
 
@@ -532,6 +539,7 @@ mod tests {
                     .into(),
             ),
             volume: None,
+            snapshot_exclude: Some(r#"["data/"]"#.into()),
         };
         let config = SessionsConfig {
             namespace: "pedagog-sessions".into(),
@@ -554,6 +562,10 @@ mod tests {
             "not for code-server, where student code runs"
         );
         assert_eq!(pod.daemon_image, "reg/pedagog/daemon:dev");
+        assert_eq!(
+            pod.snapshot_exclude, r#"["data/"]"#,
+            "for its daemon's copies"
+        );
         assert_eq!(
             (
                 pod.size.memory_request.as_str(),
@@ -717,8 +729,54 @@ mod tests {
             ended.session.expect("its last").stop_reason,
             Some(StopReason::Ended)
         );
+        assert_eq!(
+            cluster.names(),
+            [pod_name(session)],
+            "held for its final copy"
+        );
+
+        sqlx::query("UPDATE attempts SET final_manifest = 'm' WHERE id = $1")
+            .bind(attempt)
+            .execute(&real)
+            .await?;
+        tick(&real, &cluster, &config).await?;
         assert!(cluster.names().is_empty(), "its pod is deleted");
         drop(busy);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn an_idle_stop_holds_the_pod_for_a_last_checkpoint(pool: PgPool) -> anyhow::Result<()> {
+        let (attempt, session) = queued(&pool).await?;
+        let config = SessionsConfig {
+            namespace: "pedagog-sessions".into(),
+            domain: "ws.localhost".into(),
+            api: "127.0.0.1:8080".into(),
+            volume_size: "1Gi".into(),
+            daemon_image: "reg/pedagog/daemon:dev".into(),
+        };
+        let cluster = Fake::default();
+        tick(&pool, &cluster, &config).await?;
+        cluster.ready();
+        tick(&pool, &cluster, &config).await?;
+        db::stop(&pool, session, StopReason::Idle).await?;
+        tick(&pool, &cluster, &config).await?;
+        assert_eq!(
+            cluster.names(),
+            [pod_name(session)],
+            "held for its last checkpoint"
+        );
+        let copy = pedagog_store::db::snapshots::NewSnapshot {
+            attempt,
+            kind: "checkpoint",
+            manifest: "m/last",
+            files: 1,
+            bytes: 1,
+            submission: None,
+        };
+        pedagog_store::db::snapshots::record(&pool, &copy).await?;
+        tick(&pool, &cluster, &config).await?;
+        assert!(cluster.names().is_empty(), "it came: the pod is deleted");
         Ok(())
     }
 

@@ -5,7 +5,8 @@
 use std::collections::VecDeque;
 
 use pedagog_core::api::{
-    LocalClock, LocalState, SessionView, StreamClock, StreamNotice, StreamState, stream,
+    FileWarning, LocalClock, LocalCopy, LocalFiles, LocalState, SessionView, StreamClock,
+    StreamNotice, StreamState, stream,
 };
 use pedagog_core::clock::{from_millis, millis};
 use time::OffsetDateTime;
@@ -13,6 +14,8 @@ use time::format_description::well_known::Rfc3339;
 
 /// Notices kept for the extension and command.
 const NOTICES_KEPT: usize = 50;
+/// Warnings about copies kept for the extension and command.
+const WARNINGS_KEPT: usize = 20;
 
 #[derive(Debug, Default)]
 pub struct Mirror {
@@ -22,6 +25,7 @@ pub struct Mirror {
     offset_ms: Option<i64>,
     workspace_up: bool,
     notices: VecDeque<StreamNotice>,
+    files: LocalFiles,
 }
 
 pub fn now_ms() -> i64 {
@@ -45,6 +49,39 @@ impl Mirror {
 
     pub fn set_workspace_up(&mut self, up: bool) {
         self.workspace_up = up;
+    }
+
+    pub fn set_checkpoint(&mut self, copy: LocalCopy) {
+        self.files.checkpoint = Some(copy);
+    }
+
+    pub fn set_final(&mut self, copy: LocalCopy) {
+        self.files.final_copy = Some(copy);
+    }
+
+    /// Warn the student, unless the last warning says the same.
+    pub fn warn(&mut self, w: FileWarning) {
+        let kept = &mut self.files.warnings;
+        if kept
+            .last()
+            .is_some_and(|l| l.kind == w.kind && l.message == w.message)
+        {
+            return;
+        }
+        if kept.len() == WARNINGS_KEPT {
+            kept.remove(0);
+        }
+        kept.push(w);
+    }
+
+    /// The session, as the api last said.
+    pub fn session(&self) -> Option<&SessionView> {
+        self.session.as_ref()
+    }
+
+    /// The server's time now (RFC 3339), or the daemon's before it's said.
+    pub fn now_text(&self, local_ms: i64) -> String {
+        text(local_ms + self.offset_ms.unwrap_or_default()).unwrap_or_default()
     }
 
     /// Take the stream's event `name` with its `data`, received at `local_ms`.
@@ -98,6 +135,7 @@ impl Mirror {
             clock: self.clock(local_ms),
             workspace_up: self.workspace_up,
             notices: self.notices.iter().cloned().collect(),
+            files: self.files.clone(),
         }
     }
 }
@@ -176,5 +214,36 @@ mod tests {
         assert!(m.apply("later", "{}", 0).is_ok());
         assert!(m.apply(stream::STATE, "not json", 0).is_err());
         assert!(!state.connected && !state.workspace_up && state.session.is_none());
+    }
+
+    #[test]
+    fn a_warning_repeated_is_kept_once() {
+        let mut m = Mirror::default();
+        let w = |message: &str| FileWarning {
+            at: "2026-12-20T10:00:00Z".into(),
+            kind: pedagog_core::api::SnapshotKind::Checkpoint,
+            message: message.into(),
+            over: None,
+        };
+        m.warn(w("too big"));
+        m.warn(w("too big"));
+        m.warn(w("unreadable"));
+        m.warn(w("too big"));
+        let said: Vec<_> = m
+            .state(0)
+            .files
+            .warnings
+            .into_iter()
+            .map(|w| w.message)
+            .collect();
+        assert_eq!(said, ["too big", "unreadable", "too big"]);
+        for i in 0..30 {
+            m.warn(w(&i.to_string()));
+        }
+        let kept = m.state(0).files.warnings;
+        assert_eq!(
+            (kept.len(), kept[0].message.as_str()),
+            (WARNINGS_KEPT, "10")
+        );
     }
 }

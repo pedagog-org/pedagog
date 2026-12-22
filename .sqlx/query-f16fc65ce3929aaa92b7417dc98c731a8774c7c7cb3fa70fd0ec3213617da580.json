@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM workspace_snapshots\n              WHERE attempt_id = $1 AND kind = 'checkpoint' AND deleted_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f16fc65ce3929aaa92b7417dc98c731a8774c7c7cb3fa70fd0ec3213617da580"
+}

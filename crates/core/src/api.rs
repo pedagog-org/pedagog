@@ -1301,6 +1301,110 @@ pub struct Heartbeat {
     pub last_tab: String,
 }
 
+/// One file of a workspace copy: where it is in the workspace
+/// (`/`-separated), its contents' SHA-256 (hex), its size and whether it
+/// runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub path: String,
+    pub sha256: String,
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub executable: bool,
+}
+
+/// A workspace copy's files, by path. Contents are kept once each, by hash,
+/// so a copy is this list and only the contents the store doesn't have yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Manifest {
+    pub files: Vec<FileEntry>,
+}
+
+impl Manifest {
+    pub fn bytes(&self) -> u64 {
+        self.files.iter().map(|f| f.size).sum()
+    }
+}
+
+/// What a workspace copy is for (`workspace_snapshots.kind`).
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    strum_macros::Display,
+    strum_macros::EnumString,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum SnapshotKind {
+    /// The latest safety copy of a running workspace (one per attempt).
+    Checkpoint,
+    /// Taken with each submission.
+    Submit,
+    /// The workspace as its attempt ended (one per attempt).
+    Final,
+}
+
+/// `POST /api/session/snapshots` (the daemon): a copy's files. The api
+/// answers with the contents it lacks (`PUT /api/session/blobs/{sha256}`
+/// each, then this again), or with the copy, stored. A copy over the
+/// student's `snapshot_limit` is a 413 with [`OverLimit`] (a final copy is
+/// always taken).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotUpload {
+    pub kind: SnapshotKind,
+    pub manifest: Manifest,
+}
+
+/// The api's answer to a [`SnapshotUpload`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotReply {
+    /// Contents to send first, by hash; empty once it's stored.
+    pub missing: Vec<String>,
+    pub snapshot: Option<SnapshotInfo>,
+}
+
+/// A copy over the size limit (413): what it came to and where the bulk is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverLimit {
+    /// In words, for the student.
+    pub error: String,
+    pub bytes: u64,
+    pub limit: u64,
+    pub biggest: Vec<crate::snapshot::Heavy>,
+}
+
+/// A stored workspace copy of the student's, at this assignment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotInfo {
+    pub id: i64,
+    pub kind: SnapshotKind,
+    /// Its attempt's number.
+    pub attempt: i32,
+    /// Its attempt is the session's.
+    pub current: bool,
+    /// The submission it was taken with.
+    #[serde(default)]
+    pub submission: Option<i64>,
+    /// RFC 3339.
+    pub created_at: String,
+    pub files: u32,
+    pub bytes: u64,
+}
+
+/// `GET /api/session/snapshots/{id}` and `GET /api/session/checkpoint` (the
+/// daemon): a copy and its files, to restore from; each file's contents
+/// from `GET /api/session/snapshots/{id}/blobs/{sha256}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreManifest {
+    pub snapshot: SnapshotInfo,
+    pub files: Vec<FileEntry>,
+}
+
 /// `GET /api/session/stream` (the daemon, with its session's token): server-sent
 /// events, each named by one of these, with its JSON.
 pub mod stream {
@@ -1347,9 +1451,10 @@ pub struct StreamNotice {
 /// - `GET /health`: 200 while the daemon runs;
 /// - `GET /v1/state`: [`LocalState`];
 /// - `GET /v1/clock`: [`LocalClock`];
-/// - later: `POST /v1/submit` and `/v1/end` (the command, step 9), and
-///   `GET /v1/restore` and `POST /v1/restore` (snapshots, step 8b), each
-///   passed on to the api with the session's token.
+/// - `GET /v1/restore`: [`LocalRestorable`];
+/// - `POST /v1/restore` ([`RestoreRequest`]): [`RestorePlan`];
+/// - later: `POST /v1/submit` and `/v1/end` (the command, step 9), passed
+///   on to the api with the session's token.
 pub mod local {
     /// Where the daemon listens, in the pod's network namespace.
     pub const ADDR: &str = "127.0.0.1:7417";
@@ -1368,6 +1473,85 @@ pub struct LocalState {
     /// What the api has said since the daemon started, oldest first (the
     /// last 50).
     pub notices: Vec<StreamNotice>,
+    /// The workspace's copies: the latest checkpoint and what went wrong.
+    #[serde(default)]
+    pub files: LocalFiles,
+}
+
+/// The daemon's copies of the workspace.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalFiles {
+    /// The latest checkpoint the daemon stored.
+    pub checkpoint: Option<LocalCopy>,
+    /// The final copy, once the attempt has ended and it's stored.
+    pub final_copy: Option<LocalCopy>,
+    /// Copies not taken, and why (the last 20, oldest first).
+    pub warnings: Vec<FileWarning>,
+}
+
+/// A copy the daemon stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalCopy {
+    /// RFC 3339.
+    pub at: String,
+    pub files: u32,
+    pub bytes: u64,
+}
+
+/// A copy the daemon didn't take: a checkpoint over the size limit, or
+/// files it couldn't read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileWarning {
+    /// RFC 3339.
+    pub at: String,
+    pub kind: SnapshotKind,
+    pub message: String,
+    /// For a copy over the limit.
+    #[serde(default)]
+    pub over: Option<OverLimit>,
+}
+
+/// `GET /v1/restore` on the daemon: what the student can restore from, each
+/// with its folder in `~/history` once it's there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalRestorable {
+    pub snapshots: Vec<LocalSnapshot>,
+    /// The workspace as it was before the last restore, to undo it.
+    pub undo: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalSnapshot {
+    #[serde(flatten)]
+    pub info: SnapshotInfo,
+    /// Its files in `~/history`, read-only.
+    pub path: Option<String>,
+}
+
+/// `POST /v1/restore` on the daemon: one of a snapshot (by id), an
+/// attempt's final files, a submission's snapshot, or `undo`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreRequest {
+    #[serde(default)]
+    pub snapshot: Option<i64>,
+    #[serde(default)]
+    pub attempt: Option<i32>,
+    #[serde(default)]
+    pub submission: Option<i64>,
+    #[serde(default)]
+    pub undo: bool,
+}
+
+/// What restoring takes: copy `write` from `from` into the workspace and
+/// remove `remove` from it (paths relative to both). The student's own
+/// process (the command or the extension) applies it, so the files stay
+/// theirs; the daemon has already kept the workspace as it was in `undo`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestorePlan {
+    pub from: String,
+    pub write: Vec<String>,
+    pub remove: Vec<String>,
+    pub undo: Option<String>,
 }
 
 /// `GET /v1/clock` on the daemon: the server's time, mirrored.

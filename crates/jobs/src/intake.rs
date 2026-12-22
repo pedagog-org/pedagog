@@ -499,6 +499,22 @@ impl Plan {
             settings: RunSettings::of(&checked.assignment),
             policy: serde_json::to_string(checked.assignment.policy_block())?,
             runtime_params: serde_json::to_string(&checked.runtime_params)?,
+            snapshot_exclude: checked
+                .assignment
+                .environment
+                .platform
+                .kind
+                .has_session()
+                .then(|| {
+                    let exclude = checked
+                        .assignment
+                        .snapshot
+                        .as_ref()
+                        .map(|s| s.exclude.sources().to_vec())
+                        .unwrap_or_default();
+                    serde_json::to_string(&exclude)
+                })
+                .transpose()?,
             uploaded_by: None,
             rebuild_of: None,
             warnings: checked.warnings,
@@ -742,6 +758,36 @@ mod tests {
             "{}",
             err.error
         );
+    }
+
+    #[test]
+    fn a_workspace_build_records_its_snapshot_excludes() {
+        let a = Assignment {
+            id: 1,
+            course_id: "c".into(),
+            slug: "x".into(),
+            name: "X".into(),
+            current_build_id: None,
+        };
+        let plan = |kind: &str, extra: &str| {
+            let yml = format!(
+                "id: x\nname: X\nenvironment:\n  os: ubuntu-22\n  platform:\n    kind: {kind}\n{extra}"
+            );
+            let checked =
+                check_upload(&example(&[], Some(&yml)), &LIMITS, &recipes(), REGISTRY).unwrap();
+            Plan::from_checked(checked, &a, 1, "k".into()).unwrap()
+        };
+        let excluding = plan("workspace", "snapshot:\n  exclude: ['data/', '*.bin']\n");
+        assert_eq!(
+            excluding.snapshot_exclude.as_deref(),
+            Some(r#"["data/","*.bin"]"#)
+        );
+        assert_eq!(
+            plan("workspace", "").snapshot_exclude.as_deref(),
+            Some("[]"),
+            "the rebuildable folders only"
+        );
+        assert_eq!(plan("upload", "").snapshot_exclude, None, "no sessions");
     }
 
     #[test]

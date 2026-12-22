@@ -6,18 +6,25 @@
 //!
 //! A pod runs code-server (the session image) and the daemon (`pedagog/daemon`,
 //! its own user). Only the daemon's container mounts the session's token and
-//! is told the api's address: student code runs in code-server's. An init
-//! container copies the `pedagog` command into `/opt/pedagog`, read-only to
-//! the student.
+//! is told the api's address: student code runs in code-server's. Init
+//! containers refill a lost volume from the attempt's checkpoint (with the
+//! token, before any student code runs), else fill a fresh one with the
+//! starter files, and copy the `pedagog` command into `/opt/pedagog`,
+//! read-only to the student. The daemon reads the workspace (read-only) and
+//! writes `~/history`, which the student reads but can't change.
+//!
+//! An ended attempt whose daemon didn't send its final copy gets a Job that
+//! mounts its volume and sends it (see [`final_job`]).
 
 use std::collections::BTreeMap;
 
+use k8s_openapi::api::batch::v1::{Job, JobSpec};
 use k8s_openapi::api::core::v1::{
     Capabilities, Container, ContainerPort, EmptyDirVolumeSource, EnvVar, HTTPGetAction,
     PersistentVolumeClaim, PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, Pod,
-    PodSecurityContext, PodSpec, Probe, ResourceQuota, ResourceRequirements, SeccompProfile,
-    Secret, SecretVolumeSource, SecurityContext, Service, ServicePort, ServiceSpec, Volume,
-    VolumeMount, VolumeResourceRequirements,
+    PodSecurityContext, PodSpec, PodTemplateSpec, Probe, ResourceQuota, ResourceRequirements,
+    SeccompProfile, Secret, SecretVolumeSource, SecurityContext, Service, ServicePort, ServiceSpec,
+    Volume, VolumeMount, VolumeResourceRequirements,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference};
@@ -51,8 +58,21 @@ pub const TOKEN_DIR: &str = "/var/run/pedagog";
 /// The token's file in [`TOKEN_DIR`], and its key in the Secret.
 pub const TOKEN_KEY: &str = "token";
 /// The daemon's CPU and memory (requests, limits), on top of the session's.
-const DAEMON_SIZE: [(&str, &str); 2] = [("10m", "100m"), ("32Mi", "64Mi")];
+const DAEMON_SIZE: [(&str, &str); 2] = [("10m", "250m"), ("48Mi", "128Mi")];
 pub const WORKSPACE_DIR: &str = "/home/student/workspace";
+/// `~/history`: the starter files and earlier copies, read-only to the
+/// student (an emptyDir the daemon fills).
+pub const HISTORY_DIR: &str = "/home/student/history";
+/// The most `~/history` holds on the node.
+const HISTORY_SIZE: &str = "768Mi";
+/// Marks a final-copy Job (its value, the attempt's id) and its pod.
+const FINAL_LABEL: &str = "pedagog.io/final-copy";
+/// A final-copy Job's tries, and how long it may run.
+const FINAL_TRIES: i32 = 2;
+const FINAL_DEADLINE_SECS: i64 = 15 * 60;
+/// A finished final-copy Job is removed after this; if its attempt still
+/// has no final copy, the controller makes another.
+const FINAL_KEPT_SECS: i32 = 10 * 60;
 /// The starter files in a session image.
 const STARTER_DIR: &str = "/pedagog/starter";
 /// The route's middleware that checks each request with the api (ForwardAuth).
@@ -99,6 +119,8 @@ pub struct SessionPod {
     pub daemon_image: String,
     /// The api's address for the daemon (`http://<ip>:<port>`: no DNS).
     pub api: String,
+    /// The build's `snapshot.exclude`, as a JSON list.
+    pub snapshot_exclude: String,
 }
 
 /// A session pod as the controller sees it.
@@ -200,16 +222,49 @@ pub(crate) fn session_pod(s: &SessionPod) -> Pod {
         limits: Some(quantities(&s.size.cpu_limit, &s.size.memory_limit)),
         ..Default::default()
     };
+    let history = |read_only: bool| VolumeMount {
+        name: "history".into(),
+        mount_path: HISTORY_DIR.into(),
+        read_only: Some(read_only),
+        ..Default::default()
+    };
+    let token_mount = VolumeMount {
+        name: "token".into(),
+        mount_path: TOKEN_DIR.into(),
+        read_only: Some(true),
+        ..Default::default()
+    };
+    let token_env = (
+        "PEDAGOG_TOKEN_FILE".to_owned(),
+        format!("{TOKEN_DIR}/{TOKEN_KEY}"),
+    );
+    // As the student, before any student code runs: the files it writes
+    // are theirs.
+    let refill = Container {
+        name: "refill".into(),
+        image: Some(s.daemon_image.clone()),
+        image_pull_policy: Some("IfNotPresent".into()),
+        args: Some(vec!["refill".into(), WORKSPACE_DIR.into()]),
+        env: Some(env(&[
+            ("PEDAGOG_API".into(), s.api.clone()),
+            token_env.clone(),
+        ])),
+        volume_mounts: Some(vec![mount.clone(), token_mount.clone()]),
+        resources: Some(daemon_resources()),
+        security_context: Some(hardened(STUDENT_UID)),
+        ..Default::default()
+    };
     let starter = Container {
         name: "starter".into(),
         image: Some(s.image.clone()),
         image_pull_policy: Some("IfNotPresent".into()),
         command: Some(vec!["/bin/sh".into(), "-c".into()]),
         args: Some(vec![format!(
-            "if [ -d {STARTER_DIR} ] && [ -z \"$(ls -A {WORKSPACE_DIR})\" ]; then \
-             cp -R {STARTER_DIR}/. {WORKSPACE_DIR}/; fi"
+            "if [ -d {STARTER_DIR} ]; then \
+             mkdir -p {HISTORY_DIR}/starter && cp -R {STARTER_DIR}/. {HISTORY_DIR}/starter/; \
+             if [ -z \"$(ls -A {WORKSPACE_DIR} | grep -vx lost+found)\" ]; then cp -R {STARTER_DIR}/. {WORKSPACE_DIR}/; fi; fi"
         )]),
-        volume_mounts: Some(vec![mount.clone()]),
+        volume_mounts: Some(vec![mount.clone(), history(false)]),
         resources: Some(resources.clone()),
         security_context: Some(hardened(STUDENT_UID)),
         ..Default::default()
@@ -231,21 +286,26 @@ pub(crate) fn session_pod(s: &SessionPod) -> Pod {
         env: Some(env(&[
             ("PEDAGOG_API".into(), s.api.clone()),
             ("PEDAGOG_SESSION".into(), s.session.to_string()),
-            (
-                "PEDAGOG_TOKEN_FILE".into(),
-                format!("{TOKEN_DIR}/{TOKEN_KEY}"),
-            ),
+            token_env,
             (
                 "PEDAGOG_WORKSPACE".into(),
                 format!("http://127.0.0.1:{PORT}"),
             ),
+            ("PEDAGOG_WORKSPACE_DIR".into(), WORKSPACE_DIR.into()),
+            ("PEDAGOG_HISTORY_DIR".into(), HISTORY_DIR.into()),
+            (
+                "PEDAGOG_SNAPSHOT_EXCLUDE".into(),
+                s.snapshot_exclude.clone(),
+            ),
         ])),
-        volume_mounts: Some(vec![VolumeMount {
-            name: "token".into(),
-            mount_path: TOKEN_DIR.into(),
-            read_only: Some(true),
-            ..Default::default()
-        }]),
+        volume_mounts: Some(vec![
+            token_mount,
+            VolumeMount {
+                read_only: Some(true),
+                ..mount.clone()
+            },
+            history(false),
+        ]),
         resources: Some(daemon_resources()),
         security_context: Some(hardened(DAEMON_UID)),
         ..Default::default()
@@ -269,7 +329,7 @@ pub(crate) fn session_pod(s: &SessionPod) -> Pod {
             period_seconds: Some(2),
             ..Default::default()
         }),
-        volume_mounts: Some(vec![mount, tools(true)]),
+        volume_mounts: Some(vec![mount, tools(true), history(true)]),
         resources: Some(resources),
         security_context: Some(hardened(STUDENT_UID)),
         ..Default::default()
@@ -281,7 +341,7 @@ pub(crate) fn session_pod(s: &SessionPod) -> Pod {
             ..Default::default()
         },
         spec: Some(PodSpec {
-            init_containers: Some(vec![starter, install]),
+            init_containers: Some(vec![refill, starter, install]),
             containers: vec![workspace, daemon],
             volumes: Some(vec![
                 Volume {
@@ -295,6 +355,14 @@ pub(crate) fn session_pod(s: &SessionPod) -> Pod {
                 Volume {
                     name: "tools".into(),
                     empty_dir: Some(EmptyDirVolumeSource::default()),
+                    ..Default::default()
+                },
+                Volume {
+                    name: "history".into(),
+                    empty_dir: Some(EmptyDirVolumeSource {
+                        size_limit: Some(Quantity(HISTORY_SIZE.into())),
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 },
                 Volume {
@@ -321,6 +389,149 @@ pub(crate) fn session_pod(s: &SessionPod) -> Pod {
             }),
             ..Default::default()
         }),
+        ..Default::default()
+    }
+}
+
+/// What an ended attempt's final-copy Job needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinalCopy {
+    pub attempt: i64,
+    pub volume: String,
+    pub daemon_image: String,
+    /// The api's address (`http://<ip>:<port>`: no DNS).
+    pub api: String,
+    /// The build's `snapshot.exclude`, as a JSON list.
+    pub snapshot_exclude: String,
+}
+
+pub fn final_job_name(attempt: i64) -> String {
+    format!("ws-final-{attempt}")
+}
+
+fn final_labels(attempt: i64) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("app".to_owned(), APP.to_owned()),
+        (FINAL_LABEL.to_owned(), attempt.to_string()),
+        (ATTEMPT_LABEL.to_owned(), attempt.to_string()),
+    ])
+}
+
+/// The Job that takes an ended attempt's final copy when its daemon didn't:
+/// the daemon's image (`pedagog-daemon final`), as the student (whose files
+/// they are; no student code runs here), with the volume read-only and a
+/// token of its own. Its pod isn't a session's: the controller leaves it be.
+pub(crate) fn final_job(f: &FinalCopy) -> Job {
+    let name = final_job_name(f.attempt);
+    let container = Container {
+        name: "final".into(),
+        image: Some(f.daemon_image.clone()),
+        image_pull_policy: Some("IfNotPresent".into()),
+        args: Some(vec!["final".into(), WORKSPACE_DIR.into()]),
+        env: Some(env(&[
+            ("PEDAGOG_API".into(), f.api.clone()),
+            (
+                "PEDAGOG_TOKEN_FILE".into(),
+                format!("{TOKEN_DIR}/{TOKEN_KEY}"),
+            ),
+            (
+                "PEDAGOG_SNAPSHOT_EXCLUDE".into(),
+                f.snapshot_exclude.clone(),
+            ),
+        ])),
+        volume_mounts: Some(vec![
+            VolumeMount {
+                name: "workspace".into(),
+                mount_path: WORKSPACE_DIR.into(),
+                read_only: Some(true),
+                ..Default::default()
+            },
+            VolumeMount {
+                name: "token".into(),
+                mount_path: TOKEN_DIR.into(),
+                read_only: Some(true),
+                ..Default::default()
+            },
+        ]),
+        resources: Some(daemon_resources()),
+        security_context: Some(hardened(STUDENT_UID)),
+        ..Default::default()
+    };
+    let pod = PodSpec {
+        containers: vec![container],
+        volumes: Some(vec![
+            Volume {
+                name: "workspace".into(),
+                persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
+                    claim_name: f.volume.clone(),
+                    read_only: Some(true),
+                }),
+                ..Default::default()
+            },
+            Volume {
+                name: "token".into(),
+                secret: Some(SecretVolumeSource {
+                    secret_name: Some(format!("{name}-token")),
+                    default_mode: Some(0o440),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ]),
+        restart_policy: Some("Never".into()),
+        automount_service_account_token: Some(false),
+        enable_service_links: Some(false),
+        security_context: Some(PodSecurityContext {
+            fs_group: Some(STUDENT_UID),
+            seccomp_profile: Some(SeccompProfile {
+                type_: "RuntimeDefault".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    Job {
+        metadata: ObjectMeta {
+            name: Some(name),
+            labels: Some(final_labels(f.attempt)),
+            ..Default::default()
+        },
+        spec: Some(JobSpec {
+            backoff_limit: Some(FINAL_TRIES),
+            active_deadline_seconds: Some(FINAL_DEADLINE_SECS),
+            ttl_seconds_after_finished: Some(FINAL_KEPT_SECS),
+            template: PodTemplateSpec {
+                metadata: Some(ObjectMeta {
+                    labels: Some(final_labels(f.attempt)),
+                    ..Default::default()
+                }),
+                spec: Some(pod),
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// The final-copy Job's token, owned by the Job (so it goes with it).
+pub(crate) fn final_token(f: &FinalCopy, job: &Job, token: &str) -> Secret {
+    Secret {
+        metadata: ObjectMeta {
+            name: Some(format!("{}-token", final_job_name(f.attempt))),
+            labels: Some(final_labels(f.attempt)),
+            owner_references: Some(vec![OwnerReference {
+                api_version: "batch/v1".into(),
+                kind: "Job".into(),
+                name: job.metadata.name.clone().unwrap_or_default(),
+                uid: job.metadata.uid.clone().unwrap_or_default(),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        },
+        type_: Some("Opaque".into()),
+        immutable: Some(true),
+        string_data: Some(BTreeMap::from([(TOKEN_KEY.to_owned(), token.to_owned())])),
         ..Default::default()
     }
 }
@@ -564,6 +775,39 @@ impl Sessions {
         Ok(pods.items.iter().filter_map(pod_state).collect())
     }
 
+    /// Whether the volume is there.
+    pub async fn has_volume(&self, name: &str) -> kube::Result<bool> {
+        Ok(self.volumes().get_opt(name).await?.is_some())
+    }
+
+    /// The attempts with a final-copy Job, running or finished (it's removed
+    /// a while after it finishes).
+    pub async fn final_jobs(&self) -> kube::Result<Vec<i64>> {
+        let jobs = self
+            .client
+            .jobs()
+            .list(&ListParams::default().labels(FINAL_LABEL))
+            .await?;
+        Ok(jobs
+            .items
+            .iter()
+            .filter_map(|j| j.metadata.labels.as_ref()?.get(FINAL_LABEL)?.parse().ok())
+            .collect())
+    }
+
+    /// Start the attempt's final-copy Job, with `token`.
+    pub async fn create_final(&self, f: &FinalCopy, token: &str) -> kube::Result<()> {
+        let job = self
+            .client
+            .jobs()
+            .create(&PostParams::default(), &final_job(f))
+            .await?;
+        self.secrets()
+            .create(&PostParams::default(), &final_token(f, &job, token))
+            .await?;
+        Ok(())
+    }
+
     /// Delete a session's pod (its Service and route go with it).
     pub async fn delete(&self, pod: &str) -> kube::Result<()> {
         let dp = DeleteParams {
@@ -594,6 +838,7 @@ mod tests {
             size: SessionSize::default(),
             daemon_image: "reg:5000/pedagog/daemon:dev".into(),
             api: "http://10.96.0.9:8080".into(),
+            snapshot_exclude: r#"["data/"]"#.into(),
         }
     }
 
@@ -644,12 +889,13 @@ mod tests {
         assert_eq!(
             users,
             [
+                ("refill", Some(1000)),
                 ("starter", Some(1000)),
                 ("tools", Some(DAEMON_UID)),
                 ("workspace", Some(1000)),
                 ("daemon", Some(DAEMON_UID)),
             ],
-            "the daemon runs as its own user"
+            "the daemon runs as its own user; refilled files are the student's"
         );
         assert_eq!(
             spec.volumes.unwrap()[0]
@@ -723,19 +969,37 @@ mod tests {
             .collect();
         assert_eq!(
             mounting,
-            ["daemon"],
-            "the token's only in the daemon's container"
+            ["refill", "daemon"],
+            "the token's only in the daemon's container, and the refill's before any \
+             student code runs"
         );
-        assert_eq!(mounts_of(daemon), [(TOKEN_DIR.to_owned(), true)]);
+        assert_eq!(
+            mounts_of(daemon),
+            [
+                (TOKEN_DIR.to_owned(), true),
+                (WORKSPACE_DIR.to_owned(), true),
+                (HISTORY_DIR.to_owned(), false)
+            ],
+            "the daemon reads the workspace and writes the history"
+        );
+        assert!(told.contains(&("PEDAGOG_SNAPSHOT_EXCLUDE".into(), r#"["data/"]"#.into())));
         assert_eq!(
             mounts_of(workspace),
             [
                 (WORKSPACE_DIR.to_owned(), false),
-                (TOOLS_DIR.to_owned(), true)
+                (TOOLS_DIR.to_owned(), true),
+                (HISTORY_DIR.to_owned(), true)
             ],
-            "the student may run the command, not change it"
+            "the student may run the command and read the history, not change them"
         );
-        let tools = &spec.init_containers.as_ref().unwrap()[1];
+        let refill = &spec.init_containers.as_ref().unwrap()[0];
+        assert_eq!(
+            refill.args.clone().unwrap(),
+            ["refill", WORKSPACE_DIR],
+            "before the starter files, which fill only an empty volume"
+        );
+        assert!(env_of(refill).contains(&("PEDAGOG_API".into(), "http://10.96.0.9:8080".into())));
+        let tools = &spec.init_containers.as_ref().unwrap()[2];
         assert_eq!(
             (tools.image.as_deref(), tools.args.clone()),
             (
@@ -777,6 +1041,55 @@ mod tests {
             "its own pod only"
         );
         assert_eq!(service.metadata.owner_references.unwrap()[0].name, "ws-7");
+    }
+
+    #[test]
+    fn a_final_copy_job_reads_the_volume_as_the_student_with_its_own_token() {
+        let f = FinalCopy {
+            attempt: 3,
+            volume: volume_name(3),
+            daemon_image: "reg:5000/pedagog/daemon:dev".into(),
+            api: "http://10.96.0.9:8080".into(),
+            snapshot_exclude: "[]".into(),
+        };
+        let mut job = final_job(&f);
+        assert_eq!(job.metadata.name.as_deref(), Some("ws-final-3"));
+        let spec = job.spec.clone().unwrap();
+        let labels = spec.template.metadata.unwrap().labels.unwrap();
+        assert!(
+            !labels.contains_key(SESSION_LABEL),
+            "not a session's pod: the controller would delete it"
+        );
+        assert_eq!(labels[FINAL_LABEL], "3");
+        assert_eq!(spec.ttl_seconds_after_finished, Some(FINAL_KEPT_SECS));
+        let pod = spec.template.spec.unwrap();
+        assert_eq!(pod.restart_policy.as_deref(), Some("Never"));
+        assert_eq!(pod.automount_service_account_token, Some(false));
+        let c = &pod.containers[0];
+        assert_eq!(c.args.clone().unwrap(), ["final", WORKSPACE_DIR]);
+        assert_eq!(c.security_context.as_ref().unwrap().run_as_user, Some(1000));
+        assert_eq!(
+            mounts_of(c),
+            [
+                (WORKSPACE_DIR.to_owned(), true),
+                (TOKEN_DIR.to_owned(), true)
+            ]
+        );
+        let volumes = pod.volumes.unwrap();
+        let claim = volumes[0].persistent_volume_claim.as_ref().unwrap();
+        assert_eq!(
+            (claim.claim_name.as_str(), claim.read_only),
+            ("ws-attempt-3", Some(true))
+        );
+        assert_eq!(
+            volumes[1].secret.as_ref().unwrap().secret_name.as_deref(),
+            Some("ws-final-3-token")
+        );
+        job.metadata.uid = Some("uid-j".into());
+        let token = final_token(&f, &job, "s3cret");
+        assert_eq!(token.metadata.name.as_deref(), Some("ws-final-3-token"));
+        let owner = &token.metadata.owner_references.unwrap()[0];
+        assert_eq!((owner.kind.as_str(), owner.uid.as_str()), ("Job", "uid-j"));
     }
 
     fn quota(hard: &[(&str, &str)], used: &[(&str, &str)]) -> ResourceQuota {

@@ -1087,6 +1087,47 @@ pub(crate) mod tests {
     }
 
     #[sqlx::test(migrations = "../store/migrations")]
+    async fn a_course_sets_and_clears_its_snapshot_limit(pool: PgPool) -> sqlx::Result<()> {
+        exam(&pool).await?;
+        let (url, outbox) = serve(pool.clone()).await;
+        let policy = format!("{url}{EXAM}/policy");
+        let prof = login(&url, &outbox, "prof@ufl.edu").await;
+        let shown = json(get(&policy, &prof).await).await;
+        assert_eq!(
+            (
+                limit(&shown, "snapshot_limit")["value"].as_str(),
+                limit(&shown, "snapshot_limit")["from"].as_str()
+            ),
+            (Some("200MB"), Some("default"))
+        );
+        let set =
+            json(put_json(&policy, serde_json::json!({"snapshot_limit": "1GB"}), &prof).await)
+                .await;
+        assert_eq!(
+            (
+                limit(&set, "snapshot_limit")["value"].as_str(),
+                limit(&set, "snapshot_limit")["from"].as_str()
+            ),
+            (Some("1GB"), Some("course"))
+        );
+        assert_eq!(
+            put_json(
+                &policy,
+                serde_json::json!({"snapshot_limit": "lots"}),
+                &prof
+            )
+            .await
+            .status(),
+            400,
+            "not a size"
+        );
+        let cleared = json(delete(&format!("{policy}?fields=snapshot_limit"), &prof).await).await;
+        assert_eq!(limit(&cleared, "snapshot_limit")["value"], "200MB");
+        assert_eq!(limit(&cleared, "snapshot_limit")["from"], "default");
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
     async fn workspace_settings_are_refused_on_an_upload_assignment(
         pool: PgPool,
     ) -> sqlx::Result<()> {

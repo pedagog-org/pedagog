@@ -6,19 +6,29 @@
 //!   reconnecting with backoff ([`stream`]);
 //! - polls code-server's `/healthz` and reports when it last had a tab as
 //!   the session's heartbeat ([`workspace`]);
-//! - serves the `pedagog` command and the extension on localhost ([`local`]).
+//! - serves the `pedagog` command and the extension on localhost ([`local`]);
+//! - copies the workspace (read-only to it): checkpoints, the final copy,
+//!   the student's copies into `~/history`, and restores ([`keeper`]).
 //!
-//! `pedagog-daemon install DIR` is the pod's init step instead: it copies the
-//! `pedagog` command into `DIR/bin` (see [`install`]).
+//! The pod's other steps run it too: `install DIR` copies the `pedagog`
+//! command into `DIR/bin` ([`install`]); `refill DIR` refills a lost volume
+//! from the checkpoint, and `final DIR` takes an ended attempt's final copy
+//! when its daemon couldn't ([`keeper`]).
 //!
 //! Settings (the controller sets them): `PEDAGOG_API`, the api's address
 //! (session pods have no DNS); `PEDAGOG_TOKEN_FILE`, the mounted token;
-//! `PEDAGOG_WORKSPACE`, code-server's address.
+//! `PEDAGOG_WORKSPACE`, code-server's address; `PEDAGOG_WORKSPACE_DIR` and
+//! `PEDAGOG_HISTORY_DIR`, the workspace's files and `~/history`;
+//! `PEDAGOG_SNAPSHOT_EXCLUDE`, the assignment's `snapshot.exclude` (JSON).
 
+mod copies;
+mod history;
 mod install;
+mod keeper;
 mod local;
 mod mirror;
 mod stream;
+mod walk;
 mod workspace;
 
 use std::path::PathBuf;
@@ -42,6 +52,13 @@ pub struct Config {
     pub retry: Duration,
     /// How often code-server's `/healthz` is polled.
     pub poll: Duration,
+    /// The workspace's files, and `~/history`.
+    pub workspace_dir: PathBuf,
+    pub history_dir: PathBuf,
+    /// `snapshot.exclude` as stored (a JSON list).
+    pub exclude: Option<String>,
+    /// How often the workspace is checkpointed, if it changed.
+    pub checkpoint_every: Duration,
 }
 
 impl Config {
@@ -63,9 +80,20 @@ impl Config {
                 .unwrap_or_else(|| pedagog_core::api::local::ADDR.into()),
             retry: Duration::from_secs(1),
             poll: Duration::from_secs(15),
+            workspace_dir: var("PEDAGOG_WORKSPACE_DIR")
+                .unwrap_or_else(|| "/home/student/workspace".into())
+                .into(),
+            history_dir: var("PEDAGOG_HISTORY_DIR")
+                .unwrap_or_else(|| "/home/student/history".into())
+                .into(),
+            exclude: var("PEDAGOG_SNAPSHOT_EXCLUDE"),
+            checkpoint_every: CHECKPOINT_EVERY,
         })
     }
 }
+
+/// Checkpoints, if the workspace changed.
+const CHECKPOINT_EVERY: Duration = Duration::from_secs(120);
 
 /// The session as the daemon knows it, shared by its tasks.
 pub type Shared = Arc<Mutex<Mirror>>;
@@ -79,8 +107,10 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["install", dir] => install::install(dir),
+        ["refill", dir] => keeper::refill(dir),
+        ["final", dir] => keeper::final_copy(dir),
         [] => serve(),
-        _ => Err("usage: pedagog-daemon [install DIR]".into()),
+        _ => Err("usage: pedagog-daemon [install DIR | refill DIR | final DIR]".into()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -94,19 +124,37 @@ fn main() -> ExitCode {
 fn serve() -> Result<(), String> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let config = Config::from_env()?;
+    let shared = Shared::default();
+    // Its blocking client is made off the async threads.
+    let files: keeper::SharedFiles = Arc::new(Mutex::new(keeper::Files::new(
+        copies::Api::new(&config.api, &config.token_file)?,
+        walk::Walker::new(
+            &config.workspace_dir,
+            pedagog_core::snapshot::Rules::from_json(config.exclude.as_deref())?,
+        ),
+        history::History::new(&config.history_dir, history::BUDGET),
+    )));
+    let (f, s, every) = (files.clone(), shared.clone(), config.checkpoint_every);
+    std::thread::Builder::new()
+        .name("copies".into())
+        .spawn(move || keeper::keep(f, s, every))
+        .map_err(|e| format!("starting the copies: {e}"))?;
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .map_err(|e| format!("starting: {e}"))?
-        .block_on(run(config))
+        .block_on(run(config, shared, Some(files)))
 }
 
-async fn run(config: Config) -> Result<(), String> {
+async fn run(
+    config: Config,
+    shared: Shared,
+    files: Option<keeper::SharedFiles>,
+) -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(&config.listen)
         .await
         .map_err(|e| format!("listening on {}: {e}", config.listen))?;
-    let shared = Shared::default();
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .build()
@@ -118,7 +166,7 @@ async fn run(config: Config) -> Result<(), String> {
         client.clone(),
     ));
     tokio::spawn(workspace::watch(config.clone(), shared.clone(), client));
-    let app = local::router(shared);
+    let app = local::router(shared, files);
     tokio::select! {
         served = axum::serve(listener, app) => served.map_err(|e| format!("serving: {e}")),
         () = terminated() => Ok(()),
@@ -227,6 +275,10 @@ mod tests {
             listen: "127.0.0.1:0".into(),
             retry: Duration::from_millis(10),
             poll: Duration::from_millis(50),
+            workspace_dir: dir.join("ws"),
+            history_dir: dir.join("history"),
+            exclude: None,
+            checkpoint_every: Duration::from_secs(60),
         };
         let shared = Shared::default();
         let client = reqwest::Client::new();
@@ -240,7 +292,7 @@ mod tests {
             shared.clone(),
             client.clone(),
         ));
-        let local = serve(local::router(shared)).await;
+        let local = serve(local::router(shared, None)).await;
 
         let mut last = serde_json::Value::Null;
         for _ in 0..200 {

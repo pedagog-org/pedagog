@@ -20,4 +20,13 @@ pub struct AppState {
     pub events: crate::events::Hub,
     /// Rate limits for the web UI's error reports.
     pub client_errors: crate::client_errors::Limits,
+    /// Object storage, for workspace copies (sessions need it).
+    pub objects: Option<pedagog_store::objects::Objects>,
+    /// Workspace copies' manifests, recently read.
+    pub manifests: crate::files::Manifests,
+    /// Contents stored at once, at most (each holds a few parts in memory).
+    pub blob_uploads: Arc<tokio::sync::Semaphore>,
 }
+
+/// File contents the api stores at once, at most.
+pub const BLOB_UPLOADS: usize = 8;

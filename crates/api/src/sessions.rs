@@ -53,7 +53,7 @@ const LINK_PARAM: &str = "pedagog_link";
 /// How long a one-time link works.
 const LINK_SECS: i64 = 60;
 
-fn hosts(state: &AppState) -> Result<&SessionHosts, ApiError> {
+pub(crate) fn hosts(state: &AppState) -> Result<&SessionHosts, ApiError> {
     state
         .config
         .sessions
@@ -65,7 +65,7 @@ fn now_ms() -> i64 {
     millis(OffsetDateTime::now_utc())
 }
 
-fn rfc3339(ms: i64) -> Option<String> {
+pub(crate) fn rfc3339(ms: i64) -> Option<String> {
     from_millis(ms).format(&Rfc3339).ok()
 }
 
@@ -659,7 +659,7 @@ pub async fn restart(
 }
 
 /// The daemon's token, from `Authorization: Bearer`.
-fn daemon_token(headers: &HeaderMap) -> Result<String, ApiError> {
+pub(crate) fn daemon_token(headers: &HeaderMap) -> Result<String, ApiError> {
     headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -670,7 +670,7 @@ fn daemon_token(headers: &HeaderMap) -> Result<String, ApiError> {
 
 /// Whether `c`'s student still belongs to its course: the daemon has the
 /// student's permissions, no more.
-async fn still_member(state: &AppState, c: &Context) -> Result<bool, ApiError> {
+pub(crate) async fn still_member(state: &AppState, c: &Context) -> Result<bool, ApiError> {
     accounts::role_in(&state.pool, &c.course_id, c.attempt.user_id)
         .await
         .map(|role| role.is_some())
@@ -1018,7 +1018,7 @@ async fn check(state: &AppState, headers: &HeaderMap) -> Result<Response, ApiErr
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     use pedagog_store::db::accounts;
@@ -1032,7 +1032,7 @@ mod tests {
     /// [`crate::testing::course`], with `lab`: a workspace assignment with a
     /// session image, open now, closing in `close_minutes`, timed at
     /// `limit` minutes.
-    async fn lab(pool: &PgPool, close_minutes: i64, limit: i64) -> sqlx::Result<i64> {
+    pub(crate) async fn lab(pool: &PgPool, close_minutes: i64, limit: i64) -> sqlx::Result<i64> {
         use pedagog_store::db::assignments::*;
         use pedagog_store::{BuildSettings, Isolation, ValidationStatus};
         crate::testing::course(pool).await?;
@@ -1075,7 +1075,7 @@ mod tests {
     }
 
     /// What the controller does: admit the next start and mark it ready.
-    async fn ready(pool: &PgPool) -> sqlx::Result<()> {
+    pub(crate) async fn ready(pool: &PgPool) -> sqlx::Result<()> {
         let mut tx = pool.begin().await?;
         let next = store::claim_next(&mut tx).await?.expect("a start waiting");
         let s = next.context.session.unwrap().id;
