@@ -11,6 +11,20 @@ use pedagog_core::api::DatesView;
 use crate::api::Problem;
 use crate::describe::{Badge as Words, Moments};
 
+/// Text with its `` `code` `` spans as `<code>`; the rest stays plain text.
+#[component]
+pub fn Coded(text: String) -> impl IntoView {
+    crate::describe::code_spans(&text)
+        .into_iter()
+        .map(|p| match p {
+            crate::describe::Piece::Text(t) => t.to_owned().into_any(),
+            crate::describe::Piece::Code(c) => {
+                view! { <code class="inline">{c.to_owned()}</code> }.into_any()
+            }
+        })
+        .collect_view()
+}
+
 /// A badge: glyph and words in the badge's colour.
 #[component]
 pub fn Badge(words: Words, #[prop(optional)] style: &'static str) -> impl IntoView {

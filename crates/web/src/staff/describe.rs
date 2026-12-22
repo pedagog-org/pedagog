@@ -225,6 +225,7 @@ mod tests {
             rebuild_of: None,
             image_deleted: false,
             usable: false,
+            warnings: 0,
         }
     }
 

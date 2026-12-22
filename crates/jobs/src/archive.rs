@@ -45,6 +45,8 @@ pub struct Inspected {
     pub assignment_yaml: String,
     /// Every directory in the archive (explicit or implied by a file path).
     pub dirs: BTreeSet<String>,
+    /// Every file's path.
+    pub files: Vec<String>,
 }
 
 pub fn inspect(bytes: &[u8], limits: &Limits) -> Result<Inspected, ArchiveError> {
@@ -93,6 +95,7 @@ pub fn inspect(bytes: &[u8], limits: &Limits) -> Result<Inspected, ArchiveError>
         tree_hash: tree_hash(&hashes),
         assignment_yaml,
         dirs,
+        files: hashes.keys().cloned().collect(),
     })
 }
 

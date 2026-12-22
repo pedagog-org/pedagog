@@ -9,7 +9,7 @@ use pedagog_core::api::{BuildPage, Uploaded};
 
 use crate::components::dropzone::{Dropzone, Takes};
 use crate::components::steps::Progress;
-use crate::components::{Failed, When};
+use crate::components::{Coded, Failed, When};
 use crate::describe::size;
 use crate::shell::Shell;
 use crate::upload::Picked;
@@ -252,7 +252,7 @@ fn Started(course: String, up: Uploaded) -> impl IntoView {
             {(!up.warnings.is_empty()).then(|| view! {
                 <div class="alert alert-warn"><span class="ic" aria-hidden="true">"!"</span><div class="body">
                     <span class="strong">{format!("{} {}", up.warnings.len(), if up.warnings.len() == 1 { "warning" } else { "warnings" })}</span>
-                    {up.warnings.iter().map(|w| view! { <span class="mono small">{w.clone()}</span> }).collect_view()}
+                    {up.warnings.iter().map(|w| view! { <span class="small"><Coded text=w.clone()/></span> }).collect_view()}
                 </div></div>
             })}
             {(!up.date_diff.is_empty()).then(|| view! {

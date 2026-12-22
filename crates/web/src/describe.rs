@@ -148,6 +148,38 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
+/// A piece of a note or warning: plain text, or a `` `code` `` span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Piece<'a> {
+    Text(&'a str),
+    Code(&'a str),
+}
+
+/// Splits text at its backtick pairs. A backtick without a partner, and an
+/// empty pair, stay literal; nothing else is markup.
+pub fn code_spans(text: &str) -> Vec<Piece<'_>> {
+    let mut pieces = Vec::new();
+    let (mut plain, mut from) = (0, 0);
+    while let Some(open) = text[from..].find('`').map(|i| from + i) {
+        let Some(close) = text[open + 1..].find('`').map(|i| open + 1 + i) else {
+            break;
+        };
+        from = close + 1;
+        if close == open + 1 {
+            continue;
+        }
+        if plain < open {
+            pieces.push(Piece::Text(&text[plain..open]));
+        }
+        pieces.push(Piece::Code(&text[open + 1..close]));
+        plain = from;
+    }
+    if plain < text.len() {
+        pieces.push(Piece::Text(&text[plain..]));
+    }
+    pieces
+}
+
 #[cfg(test)]
 mod tests {
     use pedagog_core::api::DatesView;
@@ -176,6 +208,39 @@ mod tests {
             mine,
             attempts: None,
         }
+    }
+
+    #[test]
+    fn backtick_pairs_are_code_and_the_rest_is_text() {
+        use Piece::{Code, Text};
+        assert_eq!(
+            code_spans("Your module `util` was ignored (`tests/util.py`)."),
+            [
+                Text("Your module "),
+                Code("util"),
+                Text(" was ignored ("),
+                Code("tests/util.py"),
+                Text(")."),
+            ]
+        );
+        assert_eq!(code_spans("`a``b`"), [Code("a"), Code("b")], "adjacent");
+        assert_eq!(code_spans("no code"), [Text("no code")]);
+        assert_eq!(code_spans(""), [], "empty");
+        assert_eq!(
+            code_spans("a `b` and `c"),
+            [Text("a "), Code("b"), Text(" and `c")],
+            "an unmatched backtick stays"
+        );
+        assert_eq!(
+            code_spans("x `` y"),
+            [Text("x `` y")],
+            "an empty pair stays"
+        );
+        assert_eq!(
+            code_spans("<b>`<i>`</b>"),
+            [Text("<b>"), Code("<i>"), Text("</b>")],
+            "nothing else is markup"
+        );
     }
 
     #[test]

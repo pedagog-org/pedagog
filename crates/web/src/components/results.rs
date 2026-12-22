@@ -12,6 +12,20 @@ use crate::describe::{Badge as Words, points};
 use super::Badge;
 use super::icons::Icon;
 
+/// What the tests noted about a run that isn't a test's result (e.g. a module
+/// of the student's they ignored); nothing when there's none.
+#[component]
+pub fn RunNotes(notes: Vec<String>, heading: &'static str) -> impl IntoView {
+    (!notes.is_empty()).then(|| {
+        view! {
+            <div class="alert alert-info run-notes" role="note"><span class="ic" aria-hidden="true">"●"</span><div class="body">
+                <span class="strong">{heading}</span>
+                {notes.into_iter().map(|n| view! { <span><super::Coded text=n/></span> }).collect_view()}
+            </div></div>
+        }
+    })
+}
+
 /// A test's outcome as a badge.
 pub fn status_badge(s: Status) -> Words {
     let (class, glyph, text) = match s {

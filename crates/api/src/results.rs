@@ -491,6 +491,10 @@ pub async fn show(
             .as_ref()
             .and_then(|r| r.run_error_for_students())
             .map(str::to_owned),
+        notes: results
+            .as_ref()
+            .map(|r| r.notes().to_vec())
+            .unwrap_or_default(),
         warnings: results.as_ref().map(Results::warnings).unwrap_or_default(),
         stages: results.as_ref().map(|r| stage_scores(&p, mine, r)),
         student_is_told: told,
@@ -580,6 +584,13 @@ pub async fn mine(
             .filter(|r| r.status == RunStatus::Error)
             .and_then(parsed)
             .and_then(|r| r.run_error_for_students().map(str::to_owned)),
+        // Like the detail, not a test's: every student sees them.
+        notes: run
+            .as_ref()
+            .filter(|r| matches!(r.status, RunStatus::Graded | RunStatus::Error))
+            .and_then(parsed)
+            .map(|r| r.notes().to_vec())
+            .unwrap_or_default(),
         results: view,
         counts_hidden,
         deadline: p
@@ -910,8 +921,8 @@ mod tests {
 
     use crate::testing::{delete, get, json, login, post, serve};
     use pedagog_core::api::{
-        MyCourses, MyResults, RunState, Shown, StudentAssignment, StudentAssignmentPage,
-        SubmissionRow, Window,
+        MyCourses, MyResults, RunState, Shown, StaffStudentPage, StudentAssignment,
+        StudentAssignmentPage, SubmissionRow, Window,
     };
 
     const RESULTS: &str = r#"{"run": {"status": "complete", "output": ""},
@@ -1520,6 +1531,50 @@ mod tests {
             ),
             (Some(5.0), Some(6.0), Some(9.0)),
             "released: edge's 3 points stay hidden for good"
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn run_notes_reach_the_student_graded_or_not_and_staff(pool: PgPool) -> sqlx::Result<()> {
+        const NOTE: &str = "Your module _golden was ignored because a test helper has that name.";
+        let (a, b) = course(&pool).await?;
+        let alice = graded(&pool, a, b, "alice@ufl.edu", None).await?;
+        let bob = graded(&pool, a, b, "bob@ufl.edu", Some(ErrorKind::Load)).await?;
+        let notes = format!(r#""output": "", "notes": ["{NOTE}"]"#);
+        let store = |submission: i64, results: String| {
+            sqlx::query("UPDATE grading_runs SET results = $1::jsonb WHERE submission_id = $2")
+                .bind(results)
+                .bind(submission)
+                .execute(&pool)
+        };
+        store(alice, RESULTS.replacen(r#""output": """#, &notes, 1)).await?;
+        store(
+            bob,
+            format!(
+                r#"{{"run": {{"status": "error", {notes}}}, "summary": {{"score": 0, "total": 0}}, "tests": []}}"#
+            ),
+        )
+        .await?;
+        let (url, outbox) = serve(pool.clone()).await;
+
+        for who in ["alice@ufl.edu", "bob@ufl.edu"] {
+            let token = login(&url, &outbox, who).await;
+            let mine: MyResults = serde_json::from_value(
+                json(get(&format!("{url}{BASE}/my-results"), &token).await).await,
+            )
+            .unwrap();
+            assert_eq!(mine.notes, [NOTE], "{who}");
+        }
+        let ta = login(&url, &outbox, "ta@ufl.edu").await;
+        let page: StaffStudentPage = serde_json::from_value(
+            json(get(&format!("{url}{BASE}/results/alice@ufl.edu"), &ta).await).await,
+        )
+        .unwrap();
+        assert_eq!(page.notes, [NOTE], "staff see what the student sees");
+        assert!(
+            page.warnings.iter().all(|w| !w.contains(NOTE)),
+            "not a warning"
         );
         Ok(())
     }
