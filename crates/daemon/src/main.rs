@@ -8,7 +8,11 @@
 //!   the session's heartbeat ([`workspace`]);
 //! - serves the `pedagog` command and the extension on localhost ([`local`]);
 //! - copies the workspace (read-only to it): checkpoints, the final copy,
-//!   the student's copies into `~/history`, and restores ([`keeper`]).
+//!   the student's copies into `~/history`, and restores ([`keeper`]);
+//! - while terminals are recorded, keeps the terminal record: each
+//!   terminal's commands and output, streamed by `pedagog shell`
+//!   ([`record`]), and the programs run outside a terminal, sampled from the
+//!   process list ([`procs`]).
 //!
 //! The pod's other steps run it too: `install DIR` copies the `pedagog`
 //! command into `DIR/bin` ([`install`]); `refill DIR` refills a lost volume
@@ -19,7 +23,10 @@
 //! (session pods have no DNS); `PEDAGOG_TOKEN_FILE`, the mounted token;
 //! `PEDAGOG_WORKSPACE`, code-server's address; `PEDAGOG_WORKSPACE_DIR` and
 //! `PEDAGOG_HISTORY_DIR`, the workspace's files and `~/history`;
-//! `PEDAGOG_SNAPSHOT_EXCLUDE`, the assignment's `snapshot.exclude` (JSON).
+//! `PEDAGOG_SNAPSHOT_EXCLUDE`, the assignment's `snapshot.exclude` (JSON);
+//! `PEDAGOG_PARAM_RECORD_TERMINALS`, the session's `record_terminals`
+//! runtime param (`true` records; absent, as on a platform without it, or
+//! `false`, doesn't).
 
 mod copies;
 mod history;
@@ -27,6 +34,8 @@ mod install;
 mod keeper;
 mod local;
 mod mirror;
+mod procs;
+mod record;
 mod stream;
 mod walk;
 mod workspace;
@@ -59,6 +68,8 @@ pub struct Config {
     pub exclude: Option<String>,
     /// How often the workspace is checkpointed, if it changed.
     pub checkpoint_every: Duration,
+    /// Keep a terminal record (`record_terminals`).
+    pub record_terminals: bool,
 }
 
 impl Config {
@@ -88,6 +99,7 @@ impl Config {
                 .into(),
             exclude: var("PEDAGOG_SNAPSHOT_EXCLUDE"),
             checkpoint_every: CHECKPOINT_EVERY,
+            record_terminals: var("PEDAGOG_PARAM_RECORD_TERMINALS").as_deref() == Some("true"),
         })
     }
 }
@@ -125,15 +137,27 @@ fn serve() -> Result<(), String> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let config = Config::from_env()?;
     let shared = Shared::default();
+    let recorder = config
+        .record_terminals
+        .then(record::SharedRecorder::default);
     // Its blocking client is made off the async threads.
-    let files: keeper::SharedFiles = Arc::new(Mutex::new(keeper::Files::new(
+    let mut kept = keeper::Files::new(
         copies::Api::new(&config.api, &config.token_file)?,
         walk::Walker::new(
             &config.workspace_dir,
             pedagog_core::snapshot::Rules::from_json(config.exclude.as_deref())?,
         ),
         history::History::new(&config.history_dir, history::BUDGET),
-    )));
+    );
+    if let Some(r) = &recorder {
+        kept = kept.with_record(r.clone());
+        let (s, r) = (shared.clone(), r.clone());
+        std::thread::Builder::new()
+            .name("processes".into())
+            .spawn(move || procs::watch(std::path::Path::new("/proc"), s, r))
+            .map_err(|e| format!("starting the process list: {e}"))?;
+    }
+    let files: keeper::SharedFiles = Arc::new(Mutex::new(kept));
     let (f, s, every) = (files.clone(), shared.clone(), config.checkpoint_every);
     std::thread::Builder::new()
         .name("copies".into())
@@ -144,13 +168,14 @@ fn serve() -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| format!("starting: {e}"))?
-        .block_on(run(config, shared, Some(files)))
+        .block_on(run(config, shared, Some(files), recorder))
 }
 
 async fn run(
     config: Config,
     shared: Shared,
     files: Option<keeper::SharedFiles>,
+    recorder: Option<record::SharedRecorder>,
 ) -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(&config.listen)
         .await
@@ -166,7 +191,7 @@ async fn run(
         client.clone(),
     ));
     tokio::spawn(workspace::watch(config.clone(), shared.clone(), client));
-    let app = local::router(shared, files);
+    let app = local::router(shared, files, recorder);
     tokio::select! {
         served = axum::serve(listener, app) => served.map_err(|e| format!("serving: {e}")),
         () = terminated() => Ok(()),
@@ -279,6 +304,7 @@ mod tests {
             history_dir: dir.join("history"),
             exclude: None,
             checkpoint_every: Duration::from_secs(60),
+            record_terminals: false,
         };
         let shared = Shared::default();
         let client = reqwest::Client::new();
@@ -292,7 +318,7 @@ mod tests {
             shared.clone(),
             client.clone(),
         ));
-        let local = serve(local::router(shared, None)).await;
+        let local = serve(local::router(shared, None, None)).await;
 
         let mut last = serde_json::Value::Null;
         for _ in 0..200 {

@@ -1,6 +1,7 @@
 //! The workspace's copies, on their own thread: a checkpoint every couple of
 //! minutes if anything changed, the final copy once the attempt has ended,
-//! the student's earlier copies into `~/history`, and restores. Also the
+//! the student's earlier copies into `~/history`, and restores; and the
+//! terminal record, saved with each checkpoint and as the attempt ends. Also the
 //! pod's other steps: `refill` (an init container) and `final` (the Job that
 //! takes the final copy when the daemon couldn't).
 
@@ -20,6 +21,7 @@ use crate::Shared;
 use crate::copies::{Api, CopyError, Failed};
 use crate::history::{self, History, Room};
 use crate::mirror::now_ms;
+use crate::record::SharedRecorder;
 use crate::walk::{Walked, Walker, manifest_hash};
 
 /// Paths named in a warning about unreadable files.
@@ -37,6 +39,8 @@ pub struct Files {
     final_done: bool,
     /// The last checkpoint, after a stop for idle, is sent or refused.
     stop_done: bool,
+    /// The terminal record, when this session keeps one.
+    recorder: Option<SharedRecorder>,
 }
 
 pub type SharedFiles = Arc<Mutex<Files>>;
@@ -75,6 +79,63 @@ impl Files {
             undo: None,
             final_done: false,
             stop_done: false,
+            recorder: None,
+        }
+    }
+
+    /// Keep the terminal record too.
+    pub fn with_record(mut self, recorder: SharedRecorder) -> Self {
+        self.recorder = Some(recorder);
+        self
+    }
+
+    /// Read the attempt's record back from the api, once, so this pod's
+    /// carries on from it.
+    pub fn load_record(&mut self) {
+        let Some(r) = &self.recorder else { return };
+        if r.lock().map_or(true, |r| r.loaded()) {
+            return;
+        }
+        match self.api.record() {
+            Ok(state) => {
+                if let Ok(mut r) = r.lock() {
+                    r.load(state);
+                }
+            }
+            Err(e) => tracing::warn!("reading the terminal record back: {}", e.why),
+        }
+    }
+
+    /// Save the terminal record if it changed (or `always`), as final once
+    /// the attempt has ended, and write its text in `~/history`.
+    pub fn save_record(&mut self, attempt: i32, finished: bool, always: bool) {
+        let Some(r) = self.recorder.clone() else {
+            return;
+        };
+        let Some((json, changes)) = r.lock().ok().and_then(|r| r.to_save(always)) else {
+            return;
+        };
+        let json = match json {
+            Ok(j) => j,
+            Err(why) => return tracing::warn!("writing the terminal record: {why}"),
+        };
+        let saved = self.api.save_record(&json, finished);
+        drop(json);
+        let Ok(mut r) = r.lock() else { return };
+        match saved {
+            Ok(s) => r.saved(changes, s.saved_at, s.limit, finished),
+            // Refused: the api won't take it (it's final, or the token's done).
+            Err(Failed {
+                status: Some(401 | 403 | 409),
+                why,
+            }) => {
+                tracing::warn!("the terminal record wasn't saved: {why}");
+                r.give_up();
+            }
+            Err(e) => tracing::warn!("the terminal record wasn't saved: {}", e.why),
+        }
+        if let Err(why) = r.write_text(self.history.dir(), attempt) {
+            tracing::warn!("the terminal record in ~/history: {why}");
         }
     }
 
@@ -288,11 +349,19 @@ pub fn keep(files: SharedFiles, shared: Shared, every: Duration) {
         let Ok(mut f) = files.lock() else {
             return;
         };
+        // The record goes first: once the final copy (or the idle stop's
+        // last checkpoint) is in, the token is done.
         if view.state == "ended" {
+            if !f.final_done {
+                f.save_record(view.attempt, true, true);
+            }
             f.final_copy(&shared);
             continue;
         }
         if view.session == "stopped" && view.stop_reason.as_deref() == Some("idle") {
+            if !f.stop_done {
+                f.save_record(view.attempt, false, true);
+            }
             f.last_checkpoint(&shared);
             continue;
         }
@@ -302,9 +371,11 @@ pub fn keep(files: SharedFiles, shared: Shared, every: Duration) {
         if !filled {
             filled = f.fill_history().is_ok();
         }
+        f.load_record();
         if Instant::now() >= next {
             next = Instant::now() + every;
             f.checkpoint(&shared);
+            f.save_record(view.attempt, false, false);
             if let Err(e) = f.fill_history() {
                 tracing::warn!("filling ~/history: {}", e.why);
             }
@@ -474,6 +545,9 @@ pub(crate) mod tests {
         pub refuse: usize,
         /// Copies over this many bytes are refused (413).
         pub limit: Option<u64>,
+        /// The attempt's terminal record, and whether it's final.
+        pub record: Option<(pedagog_core::terminals::TerminalRecord, bool)>,
+        pub record_limit: u64,
     }
 
     pub(crate) type Fake = Arc<Mutex<Store>>;
@@ -595,6 +669,39 @@ pub(crate) mod tests {
         }
     }
 
+    async fn get_record(State(store): State<Fake>, headers: HeaderMap) -> Response {
+        if refuse(&store, &headers) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        let s = store.lock().unwrap();
+        Json(pedagog_core::api::RecordState {
+            limit: s.record_limit.max(1),
+            record: s.record.as_ref().map(|(r, _)| r.clone()),
+            finished: s.record.as_ref().is_some_and(|(_, f)| *f),
+        })
+        .into_response()
+    }
+
+    async fn put_record(
+        State(store): State<Fake>,
+        headers: HeaderMap,
+        Json(body): Json<pedagog_core::api::RecordUpload>,
+    ) -> Response {
+        if refuse(&store, &headers) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        let mut s = store.lock().unwrap();
+        if s.record.as_ref().is_some_and(|(_, f)| *f) {
+            return StatusCode::CONFLICT.into_response();
+        }
+        s.record = Some((body.record, body.finished));
+        Json(pedagog_core::api::RecordSaved {
+            saved_at: "2026-12-21T10:00:00Z".into(),
+            limit: s.record_limit.max(1),
+        })
+        .into_response()
+    }
+
     async fn blob(
         State(store): State<Fake>,
         UrlPath((_, sha)): UrlPath<(i64, String)>,
@@ -613,6 +720,7 @@ pub(crate) mod tests {
             .route("/api/session/snapshots/{id}/blobs/{sha}", get(blob))
             .route("/api/session/checkpoint", get(checkpoint))
             .route("/api/session/blobs/{sha}", put(put_blob))
+            .route("/api/session/record", get(get_record).put(put_record))
             .with_state(store);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -847,6 +955,104 @@ pub(crate) mod tests {
             !has_files(&empty).unwrap(),
             "no checkpoint: left for the starter files"
         );
+    }
+
+    fn terminal(r: &SharedRecorder, pid: u32, output: &str) {
+        use pedagog_core::api::{TerminalEvent, TerminalEvents, TerminalOpen};
+        let mut r = r.lock().unwrap();
+        let t = r
+            .open(&TerminalOpen { pid, command: None }, "2026-12-21T10:00:00Z")
+            .unwrap();
+        let body = TerminalEvents {
+            key: t.key,
+            events: vec![TerminalEvent::Output {
+                ms: 0,
+                text: output.into(),
+            }],
+            ..Default::default()
+        };
+        r.events(t.id, body, 0, |_| "2026-12-21T10:00:01Z".into())
+            .unwrap();
+    }
+
+    fn texts(store: &Fake) -> Vec<String> {
+        let s = store.lock().unwrap();
+        let (r, _) = s.record.as_ref().expect("a record");
+        r.output.iter().map(|c| c.text.clone()).collect()
+    }
+
+    #[test]
+    fn the_record_goes_with_each_checkpoint_and_a_new_pod_carries_on_from_it() {
+        let t = Temp::new("keeper-record");
+        let store = Fake::default();
+        store.lock().unwrap().record_limit = 10_000_000;
+        let url = fake_api(store.clone());
+        let recorder = SharedRecorder::default();
+        let mut f = files(&t, &url, Rules::default()).with_record(recorder.clone());
+        terminal(&recorder, 10, "before it's read back\n");
+        f.save_record(1, false, false);
+        assert!(
+            store.lock().unwrap().record.is_none(),
+            "not before it's read back"
+        );
+        f.load_record();
+        f.save_record(1, false, false);
+        assert_eq!(texts(&store), ["before it's read back\n"]);
+        let text = std::fs::read_to_string(t.0.join("history/attempt-1/terminals.txt")).unwrap();
+        assert!(text.contains("before it's read back"), "{text}");
+        assert!(recorder.lock().unwrap().summary().saved_at.is_some());
+
+        // The pod is killed; the next one's daemon carries on from what was
+        // checkpointed. What came after the last checkpoint is lost.
+        terminal(&recorder, 10, "after the checkpoint\n");
+        drop(f);
+        let next = SharedRecorder::default();
+        let mut f = files(&t, &url, Rules::default()).with_record(next.clone());
+        terminal(&next, 20, "the next pod\n");
+        f.load_record();
+        f.save_record(1, false, false);
+        assert_eq!(texts(&store), ["before it's read back\n", "the next pod\n"]);
+        let s = store.lock().unwrap();
+        let labels: Vec<_> = s
+            .record
+            .as_ref()
+            .unwrap()
+            .0
+            .terminals
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(labels, [1, 2], "the next pod's terminal follows");
+    }
+
+    #[test]
+    fn the_final_record_goes_before_the_final_copy_and_once() {
+        let t = Temp::new("keeper-record-final");
+        let store = Fake::default();
+        store.lock().unwrap().record_limit = 10_000_000;
+        let url = fake_api(store.clone());
+        let recorder = SharedRecorder::default();
+        let mut f = files(&t, &url, Rules::default()).with_record(recorder.clone());
+        f.load_record();
+        terminal(&recorder, 10, "the end\n");
+        f.save_record(1, true, true);
+        assert!(store.lock().unwrap().record.as_ref().unwrap().1, "final");
+        assert!(recorder.lock().unwrap().finished());
+        f.save_record(1, true, true);
+        assert_eq!(texts(&store), ["the end\n"]);
+    }
+
+    #[test]
+    fn without_record_terminals_nothing_is_recorded_or_saved() {
+        let t = Temp::new("keeper-no-record");
+        let store = Fake::default();
+        let url = fake_api(store.clone());
+        let mut f = files(&t, &url, Rules::default());
+        f.load_record();
+        f.save_record(1, false, true);
+        f.save_record(1, true, true);
+        assert!(store.lock().unwrap().record.is_none());
+        assert!(!t.0.join("history/attempt-1/terminals.txt").exists());
     }
 
     #[test]
