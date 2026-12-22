@@ -615,3 +615,117 @@ mod tests {
         assert_eq!(split_deadline("details when results are released"), None);
     }
 }
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod browser {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_test::*;
+
+    use super::*;
+    use crate::testing::{mount, until};
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    fn step(result: Option<StepResult>, points: f64, worth: Option<f64>) -> Step {
+        Step {
+            id: None,
+            result,
+            points,
+            worth,
+            reason: Some("returns the sum".into()),
+            message: (result == Some(StepResult::Fail)).then(|| "expected 3, got 4".into()),
+        }
+    }
+
+    /// `html` in a frame `width` px wide with pedagog.css (its media queries
+    /// use the frame's width).
+    async fn framed(html: &str, width: u32) -> web_sys::Document {
+        let document = web_sys::window()
+            .and_then(|w| w.document())
+            .expect("a document");
+        let frame = document.create_element("iframe").expect("an iframe");
+        frame
+            .set_attribute(
+                "style",
+                &format!("width: {width}px; height: 300px; border: 0"),
+            )
+            .expect("a style");
+        frame
+            .set_attribute(
+                "srcdoc",
+                &format!(
+                    "<style>body {{ margin: 0 }} {}</style>{html}",
+                    include_str!("../../style/pedagog.css")
+                ),
+            )
+            .expect("the page");
+        document
+            .body()
+            .expect("a body")
+            .append_child(&frame)
+            .expect("appended");
+        let inner = || -> web_sys::Document {
+            js_sys::Reflect::get(&frame, &"contentDocument".into())
+                .expect("its document")
+                .unchecked_into()
+        };
+        until("the frame's page", || {
+            inner().ready_state() == "complete"
+                && inner().query_selector(".isteps").ok().flatten().is_some()
+        })
+        .await;
+        inner()
+    }
+
+    /// A failed check's `0 / 0.5` stays on one line, and every row's points
+    /// and reasons line up, on a desktop and a phone.
+    #[wasm_bindgen_test]
+    async fn a_checks_points_stay_on_one_line_and_in_line() {
+        let steps = vec![
+            step(Some(StepResult::Pass), 2.0, Some(2.0)),
+            step(Some(StepResult::Fail), 0.0, Some(0.5)),
+            step(Some(StepResult::Fail), 0.0, Some(12.5)),
+            step(None, 1.0, None),
+        ];
+        let root = mount(move || steps_view(steps));
+        let html = root.inner_html();
+        for width in [600, 360] {
+            let page = framed(&html, width).await;
+            let cells = |sel: &str| -> Vec<web_sys::HtmlElement> {
+                let list = page.query_selector_all(sel).expect("a selector");
+                (0..list.length())
+                    .filter_map(|i| list.item(i))
+                    .map(JsCast::unchecked_into)
+                    .collect()
+            };
+            let points = cells(".isteps .sp");
+            let said: Vec<String> = points.iter().filter_map(|p| p.text_content()).collect();
+            assert_eq!(said, ["+2", "0 / 0.5", "0 / 12.5", "+1"]);
+            let line = points[0].offset_height();
+            for p in &points {
+                let what = p.text_content().unwrap_or_default();
+                assert_eq!(p.offset_height(), line, "{what} wraps at {width}px");
+                assert!(
+                    p.scroll_width() <= p.client_width(),
+                    "{what} overflows its column at {width}px"
+                );
+                assert_eq!(
+                    p.offset_width(),
+                    points[0].offset_width(),
+                    "{what}'s column differs at {width}px"
+                );
+            }
+            let reasons = cells(".isteps li > span:last-child");
+            for r in &reasons {
+                assert_eq!(r.offset_left(), reasons[0].offset_left(), "reasons line up");
+            }
+            for m in cells(".isteps .msg") {
+                assert_eq!(
+                    m.offset_left(),
+                    reasons[0].offset_left(),
+                    "a message sits under its reason"
+                );
+            }
+        }
+    }
+}
