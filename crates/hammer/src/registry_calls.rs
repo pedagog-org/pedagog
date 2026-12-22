@@ -195,14 +195,26 @@ pub fn target_notes(defaulted: bool, locked_for: &[Target], instance: &[Target])
     notes
 }
 
-/// A registry's notes on a lock, one warning line each:
-/// `note: <package>: <text>`, or `note: <text>` when about no one package.
+/// A registry's notes on a lock, as warning lines:
+/// `note: [<label> ]<package>: <text>`, or `note: <text>` when about no one
+/// package, with the text's later lines indented under its first.
 pub fn note_lines(notes: &[Note]) -> Vec<String> {
     notes
         .iter()
-        .map(|note| match &note.id {
-            Some(id) => format!("note: {id}: {}", note.text),
-            None => format!("note: {}", note.text),
+        .flat_map(|note| {
+            let about = match (&note.label, &note.id) {
+                (Some(label), Some(id)) => format!("{label} {id}: "),
+                (None, Some(id)) => format!("{id}: "),
+                _ => String::new(),
+            };
+            // Later lines line up under the first's text.
+            note.text.lines().enumerate().map(move |(n, line)| {
+                if n == 0 {
+                    format!("note: {about}{line}")
+                } else {
+                    format!("      {line}")
+                }
+            })
         })
         .collect()
 }
@@ -351,6 +363,14 @@ mod tests {
         let context = Context {
             targets: vec![Target::LinuxArm64],
             requires: [("vscode".into(), "1.127.0".into())].into(),
+            missing: [(
+                "ms-python.vscode-pylance".into(),
+                pedagog_registry::v1::Missing {
+                    why: "Microsoft licenses Pylance only for its own VS Code.".into(),
+                    remedy: None,
+                },
+            )]
+            .into(),
         };
         let answer = instance(&host).lock("open-vsx", &wanted, &context).unwrap();
         assert_eq!(answer.locked[0].id, "a.b");
@@ -364,6 +384,11 @@ mod tests {
         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(body["wanted"][0]["version"], "1");
         assert_eq!(body["context"]["requires"]["vscode"], "1.127.0");
+        assert_eq!(
+            body["context"]["missing"]["ms-python.vscode-pylance"]["why"],
+            "Microsoft licenses Pylance only for its own VS Code.",
+            "what the recipes say the registry lacks goes with the lock"
+        );
 
         let (host, seen) = one_answer("200 OK", r#"{"versions": [{"version": "2"}]}"#);
         let versions = instance(&host).versions("open-vsx", "a.b").unwrap();
@@ -481,6 +506,26 @@ mod tests {
         assert!(
             note_lines(&answer.notes).is_empty(),
             "an interface from before notes"
+        );
+    }
+
+    #[test]
+    fn notes_name_what_the_package_is_and_indent_their_later_lines() {
+        let pack = Note {
+            id: Some("ms-python.python".into()),
+            label: Some("extension pack".into()),
+            text: "ms-python.vscode-pylance is left out.\n\
+                   Open VSX doesn't have it: Microsoft licenses Pylance only for its own VS Code.\n\
+                   For the same features, add detachhead.basedpyright (open source, on Open VSX)."
+                .into(),
+        };
+        assert_eq!(
+            note_lines(&[pack]),
+            [
+                "note: extension pack ms-python.python: ms-python.vscode-pylance is left out.",
+                "      Open VSX doesn't have it: Microsoft licenses Pylance only for its own VS Code.",
+                "      For the same features, add detachhead.basedpyright (open source, on Open VSX).",
+            ]
         );
     }
 

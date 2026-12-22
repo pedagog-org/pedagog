@@ -998,6 +998,7 @@ fn run_lock(
     let context = pedagog_registry::v1::Context {
         targets: registry_calls::targets(targets),
         requires: registry_lock::context_requires(store.as_ref(), id, requires)?,
+        missing: registry_lock::context_missing(store.as_ref(), id),
     };
     let via = registry_via(id, via).map_err(|e| e.to_string())?;
     let mut chosen = Vec::new();
