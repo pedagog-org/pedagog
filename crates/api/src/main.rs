@@ -21,6 +21,7 @@ mod mail;
 mod members;
 mod notices;
 mod policy;
+mod records;
 mod registries;
 mod registry_calls;
 mod results;
