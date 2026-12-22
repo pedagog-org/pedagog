@@ -19,8 +19,8 @@ pub use error::{CallError, Error};
 pub use http::HttpRunner;
 pub use serve::serve;
 pub use types::{
-    Context, Download, File, Lock, Locked, Note, Opaque, Provenance, Signal, SignalKind, Target,
-    Verified, Version, Wanted,
+    Context, Download, File, Lock, Locked, Missing, Note, Opaque, Provenance, Signal, SignalKind,
+    Target, Verified, Version, Wanted,
 };
 
 /// This module's contract number, carried by every request and response.

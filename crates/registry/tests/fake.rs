@@ -30,6 +30,7 @@ fn context(targets: &[Target], vscode: &str) -> Context {
     Context {
         targets: targets.to_vec(),
         requires: [("vscode".into(), vscode.into())].into(),
+        missing: Default::default(),
     }
 }
 
@@ -98,7 +99,8 @@ fn lock_includes_dependencies_per_target() {
             lock.notes,
             [Note {
                 id: Some("ok.ext".into()),
-                text: "gone.ext isn't in this registry, so it's left out of the pack".into(),
+                label: Some("pack".into()),
+                text: "gone.ext isn't in this registry, so it's left out".into(),
             }]
         );
     });

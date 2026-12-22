@@ -83,6 +83,21 @@ pub struct Context {
     pub targets: Vec<Target>,
     #[serde(default)]
     pub requires: BTreeMap<String, String>,
+    /// Packages the recipes know this registry lacks, by id, for the notes
+    /// on anything left out. Added after contract 1 began: older interfaces
+    /// ignore it, and it isn't sent when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub missing: BTreeMap<String, Missing>,
+}
+
+/// Why the registry lacks a package, and what to do instead.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Missing {
+    /// `Microsoft licenses Pylance only for its own VS Code.`
+    pub why: String,
+    /// `For the same features, add detachhead.basedpyright (…).`
+    #[serde(default)]
+    pub remedy: Option<String>,
 }
 
 /// One version a registry has.
@@ -142,6 +157,11 @@ pub struct Note {
     /// The package it's about, if one.
     #[serde(default)]
     pub id: Option<String>,
+    /// What to call that package in front of its id (`extension pack`).
+    /// Added after notes: older peers send or read none.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// One or more lines.
     pub text: String,
 }
 
@@ -351,10 +371,12 @@ mod tests {
             notes: vec![
                 Note {
                     id: Some("ms-python.python".into()),
+                    label: Some("extension pack".into()),
                     text: "Open VSX has no ms-python.vscode-pylance".into(),
                 },
                 Note {
                     id: None,
+                    label: None,
                     text: "about the whole lock".into(),
                 },
             ],
@@ -363,8 +385,8 @@ mod tests {
         assert_eq!(
             value["notes"],
             json!([
-                { "id": "ms-python.python", "text": "Open VSX has no ms-python.vscode-pylance" },
-                { "id": null, "text": "about the whole lock" },
+                { "id": "ms-python.python", "label": "extension pack", "text": "Open VSX has no ms-python.vscode-pylance" },
+                { "id": null, "label": null, "text": "about the whole lock" },
             ])
         );
         assert_eq!(serde_json::from_value::<Lock>(value).unwrap(), lock);
@@ -375,7 +397,54 @@ mod tests {
             quiet
         );
         let bare: Note = serde_json::from_value(json!({ "text": "x" })).unwrap();
-        assert_eq!(bare.id, None);
+        assert_eq!((bare.id, bare.label), (None, None));
+    }
+
+    #[test]
+    fn what_the_registry_lacks_is_optional_and_unsent_when_empty() {
+        let plain = Context {
+            targets: vec![Target::Any],
+            requires: Default::default(),
+            missing: Default::default(),
+        };
+        let value = serde_json::to_value(&plain).unwrap();
+        assert_eq!(
+            value,
+            json!({ "targets": ["any"], "requires": {} }),
+            "as before `missing`"
+        );
+        assert_eq!(serde_json::from_value::<Context>(value).unwrap(), plain);
+
+        let with = Context {
+            missing: [(
+                "ms-python.vscode-pylance".to_owned(),
+                Missing {
+                    why: "Microsoft licenses Pylance only for its own VS Code.".into(),
+                    remedy: Some("Add detachhead.basedpyright.".into()),
+                },
+            )]
+            .into(),
+            ..plain
+        };
+        let value = serde_json::to_value(&with).unwrap();
+        assert_eq!(
+            value["missing"]["ms-python.vscode-pylance"]["remedy"],
+            "Add detachhead.basedpyright."
+        );
+        assert_eq!(
+            serde_json::from_value::<Context>(value.clone()).unwrap(),
+            with
+        );
+        let bare: Missing = serde_json::from_value(json!({ "why": "x" })).unwrap();
+        assert_eq!(bare.remedy, None);
+
+        // How interfaces from before `missing` read the context.
+        #[derive(Deserialize)]
+        struct BeforeMissing {
+            #[allow(dead_code)]
+            targets: Vec<Target>,
+        }
+        assert!(serde_json::from_value::<BeforeMissing>(value).is_ok());
     }
 
     #[test]
