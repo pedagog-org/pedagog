@@ -1081,6 +1081,7 @@ pub fn results_staff(v: &serde_json::Value) -> Vec<String> {
         if let Some(out) = v["run_output"].as_str().filter(|o| !o.is_empty()) {
             lines.extend(indented("run output", out));
         }
+        lines.extend(notes(v).map(|n| format!("{n} (the student sees it)")));
         return lines;
     }
     if !run.is_object() || run["status"] != "graded" {
@@ -1131,6 +1132,7 @@ pub fn results_staff(v: &serde_json::Value) -> Vec<String> {
         ]);
     }
     lines.extend(table(&rows));
+    lines.extend(notes(v).map(|n| format!("{n} (the student sees it)")));
     if let Some(stages) = v["stages"].as_array() {
         let mut rows = vec![
             std::iter::once(String::new())
@@ -1190,6 +1192,16 @@ pub fn results_staff(v: &serde_json::Value) -> Vec<String> {
     lines
 }
 
+/// What the tests noted about the run, a line each.
+fn notes(v: &serde_json::Value) -> impl Iterator<Item = String> + '_ {
+    v["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n.as_str())
+        .map(|n| format!("note: {n}"))
+}
+
 /// `results show` for a student: what they may see now.
 pub fn results_mine(v: &serde_json::Value) -> Vec<String> {
     // No hover in a terminal: the deadline's date goes inline.
@@ -1216,6 +1228,7 @@ pub fn results_mine(v: &serde_json::Value) -> Vec<String> {
         Some("error") => {
             let mut lines = vec![format!("{head}: couldn't be graded: {}", str_of(v, "why"))];
             lines.extend(v["next"].as_str().map(|n| format!("  {n}")));
+            lines.extend(notes(v));
             return lines;
         }
         Some("graded") => {}
@@ -1246,6 +1259,7 @@ pub fn results_mine(v: &serde_json::Value) -> Vec<String> {
             row
         })
         .collect();
+    lines.extend(notes(v));
     lines.extend(table(&rows));
     let hidden: Vec<pedagog_core::view::HiddenGroup> =
         serde_json::from_value(r["hidden"].clone()).unwrap_or_default();
@@ -1860,6 +1874,35 @@ mod tests {
                 "#140 (counts), on time: couldn't be graded: the tests couldn't run with your code",
                 "  check your files and submit again; if problems persist, contact course staff"
             ]
+        );
+    }
+
+    #[test]
+    fn the_runs_notes_follow_the_score_or_the_error() {
+        const NOTE: &str = "Your module _golden was ignored because a test helper has that name.";
+        let graded = json!({"submission": 133, "counts": true, "late": null, "status": "graded",
+            "notes": [NOTE],
+            "results": {"score": 2.0, "total": 2.0, "hidden": [],
+              "tests": [{"name": "push", "status": "pass", "score": 2.0, "max": 2.0}]}});
+        assert_eq!(
+            results_mine(&graded),
+            [
+                "#133 (counts), on time: 2 / 2",
+                &format!("note: {NOTE}"),
+                "push  pass  2/2"
+            ]
+        );
+        let err = json!({"submission": 140, "counts": true, "late": null, "status": "error",
+                         "why": "the tests couldn't run with your code", "notes": [NOTE]});
+        assert_eq!(results_mine(&err)[1], format!("note: {NOTE}"));
+
+        let staff = json!({"email": "ann@ufl.edu", "name": "Ann", "submission": 7, "counts": true,
+            "late": null, "current_build": 14, "run": {"status": "graded", "build": 14},
+            "notes": [NOTE], "tests": []});
+        assert!(
+            results_staff(&staff).contains(&format!("note: {NOTE} (the student sees it)")),
+            "{:?}",
+            results_staff(&staff)
         );
     }
 

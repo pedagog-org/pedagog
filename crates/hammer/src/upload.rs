@@ -87,6 +87,9 @@ pub struct Status {
     /// What staff should know before students see results from this build.
     #[serde(default)]
     pub validation_warnings: Vec<String>,
+    /// What the tests noted running the reference solution.
+    #[serde(default)]
+    pub validation_notes: Vec<String>,
     /// The reference solution's score, once validated.
     pub score: Option<f64>,
     pub total: Option<f64>,
@@ -333,6 +336,7 @@ mod tests {
             error: None,
             validation_problems: vec![],
             validation_warnings: vec![],
+            validation_notes: vec![],
             score: of("score"),
             total: of("total"),
             tests: results

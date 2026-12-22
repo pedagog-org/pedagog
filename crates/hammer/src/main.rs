@@ -1508,6 +1508,13 @@ fn run_upload(args: UploadArgs) -> Result<()> {
         for warning in &status.validation_warnings {
             emit_warning(warning, "", args.quiet);
         }
+        for note in &status.validation_notes {
+            emit_warning(
+                &format!("the tests noted, on the reference solution: {note}"),
+                "students whose files have the same names get the same note",
+                args.quiet,
+            );
+        }
         return Ok(());
     }
     let mut details: Vec<String> = status.validation_problems.clone();
