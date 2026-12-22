@@ -21,6 +21,10 @@ pub struct ToolchainRecipe {
     /// compatible with this toolchain, e.g. `gdb: ["14", "15"]`.
     #[serde(default)]
     pub addons: BTreeMap<ToolchainId, Vec<Version>>,
+    /// Toolchains this one needs installed first, with the versions it accepts,
+    /// e.g. `python: ["3.11", "3.12"]`.
+    #[serde(default)]
+    pub requires: BTreeMap<ToolchainId, Vec<Version>>,
     /// Whether this version installs side by side with other versions of the
     /// same toolchain. Two versions in one image require it on every version.
     #[serde(default)]
@@ -76,6 +80,23 @@ mod tests {
         assert!(
             plain.yanked.is_empty() && plain.cleared.is_empty() && plain.alternatives.is_empty()
         );
+    }
+
+    #[test]
+    fn requires_parse_like_addons_and_default_to_none() {
+        let yaml = "id: pedagog-c-cpp\nversion: \"1\"\nos: ubuntu-22\nrequires: { python: [\"3.11\", \"3.12\"], pedagog-pytest: [\"3\"] }\n";
+        let tc: ToolchainRecipe = serde_yaml::from_str(yaml).unwrap();
+        let python: Vec<&str> = tc.requires[&ToolchainId::try_from("python".to_owned()).unwrap()]
+            .iter()
+            .map(Version::as_str)
+            .collect();
+        assert_eq!(python, ["3.11", "3.12"]);
+        assert_eq!(tc.requires.len(), 2);
+        let plain: ToolchainRecipe =
+            serde_yaml::from_str("id: gcc\nversion: \"13\"\nos: ubuntu-22\n").unwrap();
+        assert!(plain.requires.is_empty());
+        let list = "id: x\nversion: \"1\"\nos: ubuntu-22\nrequires: [python:3.12]\n";
+        assert!(serde_yaml::from_str::<ToolchainRecipe>(list).is_err());
     }
 
     #[test]
