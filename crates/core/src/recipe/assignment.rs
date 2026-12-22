@@ -154,13 +154,87 @@ impl fmt::Display for ArchivePath {
 
 /// How the assignment's tests run. The framework names a pedagog test helper
 /// (`pytest:1` → the `pedagog-pytest:1` toolchain), which resolve adds as an
-/// addon of the selected toolchain that declares it compatible.
+/// addon of the selected toolchain that declares it compatible. Written
+/// `framework: c-cpp:1`, or `framework: { id: c-cpp:1, options: {…} }`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawTesting")]
 pub struct Testing {
     pub framework: Versioned,
-    #[serde(default)]
+    /// The framework's own settings as YAML, passed to it unread as
+    /// `/pedagog/framework.yaml`; `None` when the assignment sets none.
+    pub options: Option<String>,
     pub isolation: Isolation,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTesting {
+    framework: FrameworkSpec,
+    #[serde(default)]
+    isolation: Isolation,
+}
+
+impl TryFrom<RawTesting> for Testing {
+    type Error = String;
+
+    fn try_from(raw: RawTesting) -> Result<Self, Self::Error> {
+        let options = raw
+            .framework
+            .options
+            .map(|o| serde_yaml::to_string(&o))
+            .transpose()
+            .map_err(|e| format!("framework options: {e}"))?;
+        Ok(Testing {
+            framework: raw.framework.id,
+            options,
+            isolation: raw.isolation,
+        })
+    }
+}
+
+struct FrameworkSpec {
+    id: Versioned,
+    options: Option<serde_yaml::Mapping>,
+}
+
+// Hand-written rather than `#[serde(untagged)]`, which would replace the
+// specific parse errors with "did not match any variant".
+impl<'de> Deserialize<'de> for FrameworkSpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FrameworkVisitor;
+
+        impl<'de> Visitor<'de> for FrameworkVisitor {
+            type Value = FrameworkSpec;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str(r#"a framework like "c-cpp:1", or a map with id and options"#)
+            }
+
+            fn visit_str<E: de::Error>(self, s: &str) -> Result<Self::Value, E> {
+                Ok(FrameworkSpec {
+                    id: Versioned::try_from(s.to_owned()).map_err(E::custom)?,
+                    options: None,
+                })
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Long {
+                    id: Versioned,
+                    #[serde(default)]
+                    options: Option<serde_yaml::Mapping>,
+                }
+                let long = Long::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                Ok(FrameworkSpec {
+                    id: long.id,
+                    options: long.options,
+                })
+            }
+        }
+
+        deserializer.deserialize_any(FrameworkVisitor)
+    }
 }
 
 impl Testing {
@@ -554,6 +628,51 @@ mod tests {
             .unwrap();
         assert_eq!(t.isolation, Isolation::Process);
         assert_eq!(t.helper().unwrap().to_string(), "pedagog-pytest:1");
+    }
+
+    fn framework(yaml: &str) -> Result<Testing, String> {
+        assignment(&format!("testing:\n  framework: {yaml}\n"))
+            .map(|a| a.testing.unwrap())
+            .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn the_framework_takes_a_short_and_a_long_form() {
+        let short = framework("c-cpp:1").unwrap();
+        assert_eq!(short.framework.to_string(), "c-cpp:1");
+        assert_eq!(short.options, None);
+        let long = framework("{ id: c-cpp:1 }").unwrap();
+        assert_eq!(long, short);
+        let with = framework(
+            "\n    id: c-cpp:1\n    options:\n      language: c++20\n      defaults: { stack_mb: 64 }\n",
+        )
+        .unwrap();
+        assert_eq!(with.helper().unwrap().to_string(), "pedagog-c-cpp:1");
+        assert_eq!(
+            with.options.as_deref(),
+            Some("language: c++20\ndefaults:\n  stack_mb: 64\n"),
+            "kept as written, in order"
+        );
+        assert_eq!(
+            framework("{ id: c-cpp:1, options: {} }")
+                .unwrap()
+                .options
+                .as_deref(),
+            Some("{}\n")
+        );
+    }
+
+    #[test]
+    fn the_long_form_refuses_what_it_doesnt_know() {
+        let err = framework("{ id: c-cpp:1, option: {} }").unwrap_err();
+        assert!(err.contains("unknown field `option`"), "{err}");
+        let err = framework("{ id: c-cpp:1, version: \"1\" }").unwrap_err();
+        assert!(err.contains("unknown field `version`"), "{err}");
+        let err = framework("{ id: c-cpp }").unwrap_err();
+        assert!(err.contains("must include a version"), "{err}");
+        let err = framework("{ id: c-cpp:1, options: [a] }").unwrap_err();
+        assert!(err.contains("expected a YAML mapping"), "{err}");
+        assert!(framework("{ options: {} }").is_err(), "id required");
     }
 
     #[test]
