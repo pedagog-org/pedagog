@@ -10,8 +10,7 @@ use super::network::NetworkSpec;
 use super::platform::PlatformSpec;
 use super::policy::AssignmentPolicy;
 use super::primitives::{
-    AssignmentId, Id, OsId, PackageRef, PackageVersion, Step, ToolchainId, ToolchainRef, Version,
-    Versioned,
+    AssignmentId, Id, OsId, PackageRef, PackageVersion, Step, ToolchainRef, Versioned,
 };
 use super::session::{SessionSpec, SnapshotRules};
 use super::submission::SubmissionRules;
@@ -326,8 +325,8 @@ impl fmt::Display for ToolchainPick {
 }
 
 /// A pinned toolchain plus the pinned addons chosen from its declared extras.
-/// Written as `gcc:13+gdb:14+valgrind:3` or as a map with `id`/`version`/
-/// `allow_coexist`/`addons`.
+/// Written as `gcc:13+gdb:14+valgrind:3` or as a map with `id` (`gcc:13`,
+/// `gcc:13!`), `allow_coexist` and `addons`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolchainSelection {
     pub parent: ToolchainPick,
@@ -358,12 +357,49 @@ impl TryFrom<&str> for ToolchainSelection {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawSelection {
-    id: ToolchainId,
-    version: Version,
+    id: String,
+    /// The old spelling, refused with the new one.
+    #[serde(default)]
+    version: Option<serde_yaml::Value>,
     #[serde(default)]
     allow_coexist: bool,
     #[serde(default)]
     addons: Vec<ToolchainPick>,
+}
+
+impl TryFrom<RawSelection> for ToolchainSelection {
+    type Error = String;
+
+    fn try_from(raw: RawSelection) -> Result<Self, Self::Error> {
+        if let Some(version) = raw.version {
+            let version = match version {
+                serde_yaml::Value::String(s) => s,
+                other => serde_yaml::to_string(&other)
+                    .unwrap_or_default()
+                    .trim_end()
+                    .to_owned(),
+            };
+            return Err(if raw.id.contains(':') {
+                format!(
+                    "`version:` is no longer a key: the version goes in the id (`id: {}`); remove `version:`",
+                    raw.id
+                )
+            } else {
+                format!(
+                    "`version:` is no longer a key: write `id: {}:{version}`",
+                    raw.id
+                )
+            });
+        }
+        let parent = ToolchainPick::try_from(raw.id)?;
+        Ok(ToolchainSelection {
+            parent: ToolchainPick {
+                allow_coexist: parent.allow_coexist || raw.allow_coexist,
+                ..parent
+            },
+            addons: raw.addons,
+        })
+    }
 }
 
 // Hand-written rather than `#[serde(untagged)]`, which would replace the
@@ -377,7 +413,7 @@ impl<'de> Deserialize<'de> for ToolchainSelection {
 
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
                 f.write_str(
-                    r#"a toolchain like "gcc:13+gdb:14", or a map with id, version, addons"#,
+                    r#"a toolchain like "gcc:13+gdb:14", or a map with id, allow_coexist, addons"#,
                 )
             }
 
@@ -387,16 +423,7 @@ impl<'de> Deserialize<'de> for ToolchainSelection {
 
             fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
                 let raw = RawSelection::deserialize(de::value::MapAccessDeserializer::new(map))?;
-                Ok(ToolchainSelection {
-                    parent: ToolchainPick {
-                        tc: ToolchainRef {
-                            id: raw.id,
-                            version: raw.version,
-                        },
-                        allow_coexist: raw.allow_coexist,
-                    },
-                    addons: raw.addons,
-                })
+                ToolchainSelection::try_from(raw).map_err(de::Error::custom)
             }
         }
 
@@ -719,25 +746,41 @@ mod tests {
 
     #[test]
     fn object_form_allow_coexist_and_marked_addons() {
-        let object = selections(
-            "- id: gcc\n  version: \"13\"\n  allow_coexist: true\n  addons: [gdb:15!]\n",
-        )
-        .unwrap();
-        assert_eq!(object, selections("[gcc:13!+gdb:15!]").unwrap());
+        let marked = selections("[gcc:13!+gdb:15!]").unwrap();
+        let object =
+            selections("- id: gcc:13\n  allow_coexist: true\n  addons: [gdb:15!]\n").unwrap();
+        assert_eq!(object, marked);
+        let bang = selections("- { id: gcc:13!, addons: [gdb:15!] }\n").unwrap();
+        assert_eq!(bang, marked, "a trailing ! is allow_coexist");
+        let both = selections("- { id: gcc:13!, allow_coexist: true, addons: [gdb:15!] }\n");
+        assert_eq!(both.unwrap(), marked);
     }
 
     #[test]
     fn misplaced_bang_is_rejected() {
         assert!(selections("[gcc:13!!]").is_err());
         assert!(selections("[gcc!:13]").is_err());
-        assert!(selections("- id: gcc\n  version: \"13!\"\n").is_err());
+        assert!(selections("- id: gcc:13!!\n").is_err());
     }
 
     #[test]
     fn shorthand_equals_object_form() {
         let short = selections("[gcc:13+gdb:14]").unwrap();
-        let object = selections("- id: gcc\n  version: \"13\"\n  addons: [gdb:14]\n").unwrap();
+        let object = selections("- id: gcc:13\n  addons: [gdb:14]\n").unwrap();
         assert_eq!(short, object);
+    }
+
+    #[test]
+    fn the_old_version_key_says_how_to_write_it() {
+        let err = selections("- id: python\n  version: \"3.12\"\n").unwrap_err();
+        assert!(
+            err.contains("`version:` is no longer a key: write `id: python:3.12`"),
+            "{err}"
+        );
+        let err = selections("- { id: gcc, version: 13, addons: [gdb:14] }\n").unwrap_err();
+        assert!(err.contains("write `id: gcc:13`"), "{err}");
+        let err = selections("- { id: gcc:13, version: 13 }\n").unwrap_err();
+        assert!(err.contains("remove `version:`"), "{err}");
     }
 
     #[test]
@@ -757,8 +800,9 @@ mod tests {
 
     #[test]
     fn object_form_rejects_unknown_keys_and_missing_version() {
-        assert!(selections("- id: gcc\n  version: \"13\"\n  adons: [gdb:14]\n").is_err());
-        assert!(selections("- id: gcc\n").is_err());
+        assert!(selections("- id: gcc:13\n  adons: [gdb:14]\n").is_err());
+        let err = selections("- id: gcc\n").unwrap_err();
+        assert!(err.contains("must include a version"), "{err}");
     }
 
     fn packages(yaml: &str) -> Result<Vec<PackageSpec>, String> {
