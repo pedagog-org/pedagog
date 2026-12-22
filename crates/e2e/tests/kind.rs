@@ -4,7 +4,8 @@
 //! roles; policies; regrades and their notices; visibility before and after
 //! release; activation; the highest of three uploads counting, and the
 //! attempts limit; sessions' routes through ForwardAuth and their closed
-//! namespace; a workspace session from start to its end.
+//! namespace; a workspace session from start to its end, and its terminal
+//! record.
 //!
 //! `cargo xtask e2e [FILTER…]` runs it (it needs `kind-up`, both images loaded
 //! and `kind-deploy`); without `PEDAGOG_E2E` set it skips itself, so
@@ -32,9 +33,21 @@ const UPLOAD_EXAMPLE: &str = "recipes/examples/linked-list-python-upload";
 const UPLOAD_ID: &str = "linked-list-python-upload";
 const NESTED_EXAMPLE: &str = "recipes/examples/subspaces-python";
 const NESTED_ID: &str = "subspaces-python";
-const STUDENTS: [&str; 11] = [
-    "good", "buggy", "zipped", "broken", "late", "browser", "nested", "highest", "session",
-    "refill", "idle",
+const STUDENTS: [&str; 14] = [
+    "good",
+    "buggy",
+    "zipped",
+    "broken",
+    "late",
+    "browser",
+    "nested",
+    "highest",
+    "session",
+    "refill",
+    "idle",
+    "terminals",
+    "killed",
+    "unrecorded",
 ];
 
 struct Env {
@@ -1375,6 +1388,373 @@ fn session_idle_checkpoints(e: &Env) -> Result<String> {
         "session {id} stopped for idle; its last checkpoint ({} files, {} bytes, with \
          e2e-idle.txt) came after the stop, then its pod went",
         there[0], there[1]
+    ))
+}
+
+/// Every terminal's shell, as the workspace's policy.json has it.
+const TERMINAL: &str = "/usr/local/bin/pedagog-terminal";
+
+/// A terminal in session `id`'s workspace, as code-server opens one:
+/// `pedagog-terminal ARGS`, typed `input`. Wait for it with [`closed`].
+fn terminal(id: i64, args: &[&str], input: &str) -> Result<std::process::Child> {
+    use std::io::Write;
+    let pod = format!("ws-{id}");
+    let mut all = vec![
+        "-n",
+        SESSIONS_NS,
+        "exec",
+        "-i",
+        &pod,
+        "-c",
+        "workspace",
+        "--",
+        TERMINAL,
+    ];
+    all.extend_from_slice(args);
+    let mut child = kubectl(&all)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|x| format!("kubectl exec {TERMINAL}: {x}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(input.as_bytes())
+            .map_err(|x| format!("typing in {TERMINAL}: {x}"))?;
+    }
+    Ok(child)
+}
+
+/// What a [`terminal`] printed, once it's closed.
+fn closed(child: std::process::Child) -> Result<String> {
+    let out = child
+        .wait_with_output()
+        .map_err(|x| format!("waiting for {TERMINAL}: {x}"))?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    require(out.status.success(), || {
+        format!(
+            "{TERMINAL} failed: {text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    })?;
+    Ok(text)
+}
+
+/// Give `me` their own policy on the example: due in 2 hours, a 30-minute
+/// limit, and `extra` (limits, or `params`).
+fn own_session_policy(e: &Env, me: &Persona, extra: serde_json::Value) -> Result<()> {
+    let mut body = serde_json::json!({"due": at(2), "time_limit": "30m"});
+    if let (Some(body), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+        body.extend(extra.clone());
+    }
+    let (status, said) = api(
+        &e.prof,
+        reqwest::Method::PUT,
+        &format!(
+            "/courses/{}/assignments/{EXAMPLE_ID}/policy/students/{}",
+            e.course, me.email
+        ),
+        Some(body),
+    )?;
+    require(status == 200, || {
+        format!("their own policy: {status} {said}")
+    })
+}
+
+/// The attempt of session `id`.
+fn attempt_of(id: i64) -> Result<String> {
+    let attempt = sql(&format!(
+        "SELECT attempt_id FROM workspace_sessions WHERE id = {id}"
+    ))?;
+    require(!attempt.is_empty(), || {
+        format!("session {id} has no attempt")
+    })?;
+    Ok(attempt)
+}
+
+/// Wait (up to 200 s: the daemon saves it with each checkpoint) for the
+/// daemon to have saved its terminal record after `since` with `terminals`
+/// in it; then its text in `~/history`.
+fn record_saved(
+    id: i64,
+    daemon: &DaemonForward,
+    since: time::OffsetDateTime,
+    terminals: u64,
+) -> Result<String> {
+    let (said, saved) = daemon.until(200, |s| {
+        rfc3339(&s["record"]["saved_at"]).is_ok_and(|at| at >= since)
+            && s["record"]["terminals"].as_u64() >= Some(terminals)
+    });
+    require(saved, || {
+        format!("no terminal record with {terminals} terminals saved after {since}: {said}")
+    })?;
+    let path = said["record"]["path"].as_str().unwrap_or_default();
+    require(path.starts_with("/home/student/history/"), || {
+        format!("the record's text: {said}")
+    })?;
+    in_workspace(id, &format!("cat {path}"))
+}
+
+/// The record's text from `heading` to the next blank-line heading.
+fn section<'a>(text: &'a str, heading: &str) -> &'a str {
+    let from = text
+        .find(&format!("\n{heading}\n"))
+        .map_or(text.len(), |i| i + heading.len() + 2);
+    let rest = &text[from..];
+    let to = rest
+        .match_indices("\n\n")
+        .find(|(i, _)| {
+            rest[i + 2..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase())
+        })
+        .map_or(rest.len(), |(i, _)| i);
+    &rest[..to]
+}
+
+/// A session's terminal record (step 8c): policy.json locks every terminal
+/// and task to pedagog-terminal, which the student can't change; two
+/// terminals at once (one like a debug run), a task, and a program outside
+/// a terminal (as the Testing panel runs pytest) are recorded, the last only
+/// in the outside list; output past the student's 2MB limit keeps its head
+/// and tail; the record goes with the checkpoint to the api and `~/history`.
+fn terminals_are_recorded(e: &Env) -> Result<String> {
+    let me = student("terminals");
+    own_session_policy(e, &me, serde_json::json!({"terminal_output_limit": "2MB"}))?;
+    let base = format!("/courses/{}/assignments/{EXAMPLE_ID}/sessions", e.course);
+    let (id, _) = start_ready(&me, &base)?;
+    let since = time::OffsetDateTime::now_utc() - time::Duration::seconds(1);
+
+    let policy = in_workspace(id, "cat /etc/vscode/policy.json")?;
+    let policy: serde_json::Value =
+        serde_json::from_str(&policy).map_err(|x| format!("{x}: {policy}"))?;
+    require(
+        policy["TerminalDefaultProfileLinux"] == "pedagog"
+            && policy["TerminalProfilesLinux"]["pedagog"]["path"] == TERMINAL
+            && policy["TerminalAutomationProfileLinux"]["path"] == TERMINAL,
+        || format!("policy.json doesn't lock the terminal to {TERMINAL}: {policy}"),
+    )?;
+    let locked = in_workspace(
+        id,
+        &format!(
+            "for f in /etc/vscode/policy.json {TERMINAL}; do \
+               if [ -w \"$f\" ] || [ -w \"$(dirname \"$f\")\" ]; then echo \"$f writable\"; fi; \
+             done"
+        ),
+    )?;
+    require(locked.trim().is_empty(), || {
+        format!("the student can change the terminal: {locked}")
+    })?;
+
+    let one = terminal(
+        id,
+        &[],
+        "echo e2e-first-one\nsleep 3\nsh -c 'sleep 2' e2e-inside\n\
+         head -c 3000000 /dev/zero | tr '\\0' x | fold -w 100\necho e2e-first-two\nexit\n",
+    )?;
+    // The debugger runs its program in a terminal of its own.
+    let debug = terminal(
+        id,
+        &[],
+        "sleep 1\npython3 -c 'print(\"e2e-debug-\" + \"ran\")'\nsleep 3\nexit\n",
+    )?;
+    let task = terminal(id, &["-c", "echo e2e-task-ran"], "")?;
+    in_workspace(
+        id,
+        "exec python3 -c 'import time; time.sleep(3)' e2e-outside",
+    )?;
+    let (one, debug, task) = (closed(one)?, closed(debug)?, closed(task)?);
+    require(
+        one.contains("e2e-first-two")
+            && debug.contains("e2e-debug-ran")
+            && task.contains("e2e-task-ran"),
+        || {
+            format!(
+                "the terminals said {:?}, {debug:?}, {task:?}",
+                one.lines().last()
+            )
+        },
+    )?;
+    // Something to checkpoint, which the record goes with.
+    in_workspace(id, "date > /home/student/workspace/e2e-terminals.txt")?;
+
+    let daemon = DaemonForward::open(id)?;
+    let text = record_saved(id, &daemon, since, 3)?;
+    drop(daemon);
+    let (commands, output, outside) = (
+        section(&text, "Commands"),
+        section(&text, "Output"),
+        section(&text, "Programs run outside a terminal"),
+    );
+    let gap = "of output left out (past the limit)";
+    require(
+        commands.contains("$ echo e2e-first-one")
+            && commands.contains("$ echo e2e-task-ran")
+            && commands.contains("e2e-debug-"),
+        || format!("the commands: {commands}"),
+    )?;
+    require(
+        output.contains("e2e-first-one")
+            && output.contains("e2e-first-two")
+            && output.contains("e2e-debug-ran")
+            && output.contains("e2e-task-ran")
+            && output.contains(gap),
+        || {
+            format!(
+                "the output's head and tail: {}",
+                &output[..output.len().min(2000)]
+            )
+        },
+    )?;
+    require(text.len() < 2_200_000, || {
+        format!("{} bytes past a 2MB limit", text.len())
+    })?;
+    require(
+        outside.contains("e2e-outside") && !outside.contains("e2e-inside"),
+        || format!("programs outside a terminal: {outside}"),
+    )?;
+    let attempt = attempt_of(id)?;
+    let row = sql(&format!(
+        "SELECT terminals >= 3, commands >= 3, outside >= 1, finished \
+           FROM terminal_records WHERE attempt_id = {attempt}"
+    ))?;
+    require(row == "t|t|t|f", || {
+        format!("attempt {attempt}'s terminal_records row: {row:?}")
+    })?;
+    let (status, ended) = api(
+        &me,
+        reqwest::Method::POST,
+        &format!("/courses/{}/sessions/{id}/end", e.course),
+        Some(serde_json::json!({})),
+    )?;
+    require(status == 200, || format!("end: {status} {ended}"))?;
+    let query = format!("SELECT finished FROM terminal_records WHERE attempt_id = {attempt}");
+    let mut finished = String::new();
+    let done = wait_for(Duration::from_secs(120), || {
+        finished = sql(&query).unwrap_or_default();
+        finished == "t"
+    });
+    require(done, || {
+        format!("attempt {attempt}'s record never finished: {finished:?}")
+    })?;
+    Ok(format!(
+        "policy.json locks every terminal to {TERMINAL}, not writable by the student; \
+         two terminals at once, a task and a program outside one recorded ({} bytes, \
+         the 3MB of output kept to its head and tail); the outside list has only the \
+         program outside; the end finished the record",
+        text.len()
+    ))
+}
+
+/// A session pod killed mid-session keeps the record it had checkpointed:
+/// the next pod carries on from it, and both pods' terminals are in it.
+fn terminal_record_survives_a_killed_pod(e: &Env) -> Result<String> {
+    let me = student("killed");
+    own_session_policy(e, &me, serde_json::json!({}))?;
+    let base = format!("/courses/{}/assignments/{EXAMPLE_ID}/sessions", e.course);
+    let (id, _) = start_ready(&me, &base)?;
+    let since = time::OffsetDateTime::now_utc() - time::Duration::seconds(1);
+    closed(terminal(id, &["-c", "echo e2e-before-kill"], "")?)?;
+    in_workspace(id, "date > /home/student/workspace/e2e-killed.txt")?;
+    let daemon = DaemonForward::open(id)?;
+    record_saved(id, &daemon, since, 1)?;
+    drop(daemon);
+    // Typed after the checkpoint, so lost with the pod.
+    closed(terminal(id, &["-c", "echo e2e-lost-with-the-pod"], "")?)?;
+
+    ok(&mut kubectl(&[
+        "-n",
+        SESSIONS_NS,
+        "delete",
+        "pod",
+        &format!("ws-{id}"),
+        "--grace-period=0",
+        "--force",
+    ]))?;
+    let stopped = wait_for(Duration::from_secs(120), || {
+        api(&me, reqwest::Method::GET, &format!("{base}/mine"), None)
+            .is_ok_and(|(_, m)| m["session"]["session"] == "stopped")
+    });
+    require(stopped, || format!("session {id} never stopped"))?;
+
+    let (again, _) = start_ready(&me, &base)?;
+    require(again != id, || format!("the same session {id} again"))?;
+    let since = time::OffsetDateTime::now_utc() - time::Duration::seconds(1);
+    closed(terminal(again, &["-c", "echo e2e-after-kill"], "")?)?;
+    in_workspace(again, "date >> /home/student/workspace/e2e-killed.txt")?;
+    let daemon = DaemonForward::open(again)?;
+    let text = record_saved(again, &daemon, since, 2)?;
+    drop(daemon);
+    let output = section(&text, "Output");
+    require(
+        output.contains("e2e-before-kill") && output.contains("e2e-after-kill"),
+        || format!("the record after the kill: {text}"),
+    )?;
+    Ok(format!(
+        "session {id}'s checkpointed terminal survived its killed pod; session {again} \
+         carried on from it ({} bytes, both terminals){}",
+        text.len(),
+        if output.contains("e2e-lost-with-the-pod") {
+            ""
+        } else {
+            "; what came after the checkpoint went with the pod"
+        }
+    ))
+}
+
+/// `record_terminals` off: the terminal still works, unrecorded; nothing is
+/// saved, nothing's in `~/history`, and the pod's containers keep their own
+/// process lists.
+fn terminal_records_off_records_nothing(e: &Env) -> Result<String> {
+    let me = student("unrecorded");
+    own_session_policy(
+        e,
+        &me,
+        serde_json::json!({"params": {"record_terminals": false}}),
+    )?;
+    let base = format!("/courses/{}/assignments/{EXAMPLE_ID}/sessions", e.course);
+    let (id, _) = start_ready(&me, &base)?;
+    let said = closed(terminal(id, &["-c", "echo e2e-unrecorded"], "")?)?;
+    require(said.trim() == "e2e-unrecorded", || {
+        format!("the terminal said {said:?}")
+    })?;
+    in_workspace(id, "date > /home/student/workspace/e2e-unrecorded.txt")?;
+    let since = time::OffsetDateTime::now_utc() - time::Duration::seconds(1);
+    let daemon = DaemonForward::open(id)?;
+    let (state, checkpointed) = daemon.until(200, |s| {
+        rfc3339(&s["files"]["checkpoint"]["at"]).is_ok_and(|at| at >= since)
+    });
+    drop(daemon);
+    require(checkpointed && state["record"].is_null(), || {
+        format!("the daemon with record_terminals off: {state}")
+    })?;
+    let found = in_workspace(id, "find /home/student/history -name terminals.txt | wc -l")?;
+    let rows = sql(&format!(
+        "SELECT count(*) FROM terminal_records WHERE attempt_id = {}",
+        attempt_of(id)?
+    ))?;
+    let shared = ok(&mut kubectl(&[
+        "-n",
+        SESSIONS_NS,
+        "get",
+        "pod",
+        &format!("ws-{id}"),
+        "-o",
+        "jsonpath={.spec.shareProcessNamespace}",
+    ]))?;
+    require(
+        found.trim() == "0" && rows == "0" && shared.trim() != "true",
+        || {
+            format!(
+                "with record_terminals off: {found} terminals.txt, {rows} rows, \
+                 shareProcessNamespace {shared:?}"
+            )
+        },
+    )?;
+    Ok(format!(
+        "session {id} with record_terminals off: the terminal ran, unrecorded; a checkpoint \
+         but no record, no terminals.txt, no row; its containers' process lists apart"
     ))
 }
 
@@ -3685,6 +4065,24 @@ const CHECKS: &[Spec] = &[
     spec(
         "session_idle_checkpoints",
         session_idle_checkpoints,
+        &["example_validates"],
+        SESSIONS,
+    ),
+    spec(
+        "terminals_are_recorded",
+        terminals_are_recorded,
+        &["example_validates"],
+        SESSIONS,
+    ),
+    spec(
+        "terminal_record_survives_a_killed_pod",
+        terminal_record_survives_a_killed_pod,
+        &["example_validates"],
+        SESSIONS,
+    ),
+    spec(
+        "terminal_records_off_records_nothing",
+        terminal_records_off_records_nothing,
         &["example_validates"],
         SESSIONS,
     ),
