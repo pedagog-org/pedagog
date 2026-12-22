@@ -534,6 +534,7 @@ mod tests {
         let context = Context {
             targets: vec![Target::Any],
             requires: Default::default(),
+            missing: Default::default(),
         };
         let error = block_on(client.lock(&[], &context)).unwrap_err();
         assert!(

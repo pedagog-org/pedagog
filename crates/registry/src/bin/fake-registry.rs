@@ -85,7 +85,8 @@ impl Registry for Fake {
         }
     }
 
-    /// `ok.ext`'s pack also names `gone.ext`, which it leaves out with a note.
+    /// `ok.ext`'s pack also names `gone.ext`, which it leaves out with a note,
+    /// giving the context's reason when it has one.
     async fn lock(&self, wanted: &[Wanted], context: &Context) -> Result<Lock, Error> {
         if context.requires.get("vscode").map(String::as_str) == Some("1.0.0") {
             return Err(Error::Incompatible {
@@ -132,9 +133,14 @@ impl Registry for Fake {
                 depends: vec![],
                 files: [(Target::Any, file("dep.ext-0.1.0.vsix", None))].into(),
             });
+            let text = match context.missing.get("gone.ext") {
+                Some(missing) => format!("gone.ext is left out: {}", missing.why),
+                None => "gone.ext isn't in this registry, so it's left out".into(),
+            };
             notes.push(Note {
                 id: Some("ok.ext".into()),
-                text: "gone.ext isn't in this registry, so it's left out of the pack".into(),
+                label: Some("pack".into()),
+                text,
             });
         }
         Ok(Lock { locked, notes })

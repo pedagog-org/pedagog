@@ -98,6 +98,7 @@ mod tests {
                 context: Context {
                     targets: vec![Target::LinuxArm64, Target::Any],
                     requires: [("python".into(), "3.12".into())].into(),
+                    missing: Default::default(),
                 },
             },
         };

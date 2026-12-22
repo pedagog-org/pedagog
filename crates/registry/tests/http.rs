@@ -10,7 +10,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use pedagog_registry::v1::{
-    Call, CallError, Client, Context, Error, HttpRunner, Runner, SignalKind, Target, Wanted,
+    Call, CallError, Client, Context, Error, HttpRunner, Missing, Runner, SignalKind, Target,
+    Wanted,
 };
 use serde_json::Value;
 
@@ -122,6 +123,14 @@ fn every_operation_but_verify_round_trips() {
         let context = Context {
             targets: vec![Target::LinuxX64],
             requires: [("vscode".into(), "1.127.0".into())].into(),
+            missing: [(
+                "gone.ext".into(),
+                Missing {
+                    why: "its maker keeps it elsewhere".into(),
+                    remedy: None,
+                },
+            )]
+            .into(),
         };
         let lock = client.lock(&wanted, &context).await.unwrap();
         assert_eq!(lock.locked.len(), 2);
@@ -133,6 +142,10 @@ fn every_operation_but_verify_round_trips() {
             lock.notes[0].id.as_deref(),
             Some("ok.ext"),
             "notes come through"
+        );
+        assert_eq!(
+            lock.notes[0].text, "gone.ext is left out: its maker keeps it elsewhere",
+            "and what the registry lacks reaches it"
         );
 
         let signals = client.signals(&["old.ext".into()]).await.unwrap();

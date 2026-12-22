@@ -661,20 +661,23 @@ its `Cargo.lock`, so nothing changes in the interface's repo.
 - **One module per contract version** (`v1`, later `v2`). Each has the types, the
   `Registry` trait, `serve` and `Client`. Everything is async: an interface implements
   `Registry` with `async fn`s whose futures are `Send`, and `Client`'s calls are async
-  for every runner. New optional fields (such as the lock answer's `notes`, which
-  older interfaces don't send and older clients ignore) and new target or signal
+  for every runner. New optional fields (such as the lock answer's `notes` and
+  their `label`, or the context's `missing`, which older peers don't send and ignore) and new target or signal
   names don't change the number (unknown names are kept as `Other`); anything that
   breaks an older peer does.
 - **Four operations:** `versions` (what exists: pre-release, licence, targets, what it
   requires), `lock` (from what's wanted and the context, the exact files, dependencies
-  included, and `notes`: short sentences for people, each optionally about one package,
-  such as a pack member the registry doesn't have and left out), `verify` (does a downloaded file match its provenance) and `signals` (what
+  included, and `notes`: a few lines for people, each optionally about one package and
+  what it is (`label`: `extension pack`), such as a pack member the registry doesn't
+  have and left out), `verify` (does a downloaded file match its provenance) and `signals` (what
   the registry says: deprecated, delisted, a replacement). Errors are `NotFound`,
   `Incompatible`, `Unavailable { why, retry_after }` (seconds) and `Invalid`; a
   signature that doesn't match is an answer (`Verified::Mismatch`), not an error.
 - **Targets** are Pedagog's (`linux-arm64`, `linux-x64`, `any`); the registry maps each
   to its own variant and names it on the file. Toolchain and platform versions
   (`python: 3.12`, `vscode: 1.127.0`) go in the context's `requires`, not the target.
+  The context's `missing` (not sent when empty) is the recipe's list of packages the
+  registry lacks, each with `why` and an optional `remedy`, for the interface's notes.
   `core`'s ingredient `Target` is to adopt this one.
 - **Provenance** is optional: a `kind`, the signing `key`, the `signature` when it's a
   file apart (URL, sha256, size), and opaque `data` only the registry reads. Pedagog
@@ -768,8 +771,13 @@ its `Cargo.lock`, so nothing changes in the interface's repo.
   for now; reading the instance's comes with locks (step 5).
   hammer prints what it chose (`ms-python.python@2026.14.0 (newest that fits VS Code
   1.127.0)`), then the lock with the dependencies it pulled in, then the registry's
-  notes as warnings (`note: ms-python.python: Open VSX has no ms-python.vscode-pylance,
-  so it's left out of this pack`), on both paths.
+  notes as warnings, on both paths; a note's later lines are indented under its first:
+
+  ```text
+  note: extension pack ms-python.python: ms-python.vscode-pylance is left out.
+        Open VSX doesn't have it: Microsoft licenses Pylance only for its own VS Code.
+        For the same features, add detachhead.basedpyright (open source, on Open VSX).
+  ```
 - **`verify` stays local:** a Deployment can't mount the caller's folders, so `verify`
   over HTTP waits for builds from locks. A local build will verify with
   `Client::container`, so it needs podman or docker (`PEDAGOG_ENGINE`) and pulls each
@@ -794,7 +802,9 @@ warning "packages aren't installed yet: <names>" (`hammer plan` shows it too).
   pinned by digest, `build` from a Containerfile in the recipes, or both), `network`
   hosts (host rules as in `environment.network`: `example.com`, `*.example.com` for one
   label, `**.example.com` for any depth), `needs` (`platform:` kind, `toolchain:` id), `context.requires` templates
-  (`{platform.<key>}`, `{toolchain.<id>}`) and `install.build`/`install.session`
+  (`{platform.<key>}`, `{toolchain.<id>}`), `context.missing` (packages the registry
+  lacks: `why`, and an optional `remedy`, each a sentence, passed to the interface for
+  its notes) and `install.build`/`install.session`
   commands (`{file}`, `{files}`). A template may only name what `needs` declares, and
   every platform recipe of the needed kind must `provide` the keys it names.
 - **`recipes/packages/<registry>/<id>.yaml`:** `licence`, `cached` versions (`depends`,

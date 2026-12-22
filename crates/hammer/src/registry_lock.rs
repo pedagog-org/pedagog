@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use pedagog_core::recipe::primitives::PackageVersion;
 use pedagog_core::recipe::store::RecipeStore;
-use pedagog_registry::v1::{Context, Target, Version, Wanted};
+use pedagog_registry::v1::{Context, Missing, Target, Version, Wanted};
 
 /// A package to lock: `ID`, or `ID@VERSION` to pin one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +67,31 @@ pub fn context_requires(
     };
     requires.extend(overrides);
     Ok(requires)
+}
+
+/// What the registry's recipe says it lacks (`context.missing`), for the
+/// interface's notes; none without recipes or that recipe.
+pub fn context_missing(store: Option<&RecipeStore>, registry: &str) -> BTreeMap<String, Missing> {
+    let Some(recipe) = store.and_then(|store| {
+        store
+            .registries()
+            .into_iter()
+            .find(|r| r.id.as_str() == registry)
+    }) else {
+        return BTreeMap::new();
+    };
+    recipe
+        .context
+        .missing
+        .iter()
+        .map(|(id, missing)| {
+            let missing = Missing {
+                why: missing.why.clone(),
+                remedy: missing.remedy.clone(),
+            };
+            (id.clone(), missing)
+        })
+        .collect()
 }
 
 fn recipe_requires(
@@ -244,6 +269,7 @@ mod tests {
         Context {
             targets: vec![Target::LinuxX64, Target::LinuxArm64],
             requires: [("vscode".to_owned(), vscode.to_owned())].into(),
+            missing: Default::default(),
         }
     }
 
@@ -351,7 +377,7 @@ mod tests {
         let mut files = vec![(
             "registries/open-vsx.yaml".to_owned(),
             format!(
-                "id: open-vsx\nnamespace: vscode\ncontract: 1\ninterface: {{ image: \"ghcr.io/x/open-vsx:1@{digest}\" }}\nneeds: {{ platform: workspace }}\ncontext: {{ requires: {{ vscode: \"{{platform.vscode}}\" }} }}\ninstall: {{ build: \"i {{file}}\", session: \"i {{file}}\" }}\n"
+                "id: open-vsx\nnamespace: vscode\ncontract: 1\ninterface: {{ image: \"ghcr.io/x/open-vsx:1@{digest}\" }}\nneeds: {{ platform: workspace }}\ncontext: {{ requires: {{ vscode: \"{{platform.vscode}}\" }}, missing: {{ ms-python.vscode-pylance: {{ why: \"Not here.\", remedy: \"Add detachhead.basedpyright.\" }} }} }}\ninstall: {{ build: \"i {{file}}\", session: \"i {{file}}\" }}\n"
             ),
         )];
         for (n, vscode) in platforms.iter().enumerate() {
@@ -390,6 +416,24 @@ mod tests {
             error.contains("set HAMMER_RECIPES or pass --recipes"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn what_the_registry_lacks_comes_from_its_recipe() {
+        let one = store(&["1.127.0"]);
+        assert_eq!(
+            context_missing(Some(&one), "open-vsx"),
+            [(
+                "ms-python.vscode-pylance".to_owned(),
+                Missing {
+                    why: "Not here.".into(),
+                    remedy: Some("Add detachhead.basedpyright.".into()),
+                }
+            )]
+            .into()
+        );
+        assert!(context_missing(Some(&one), "pypi").is_empty());
+        assert!(context_missing(None, "open-vsx").is_empty());
     }
 
     #[test]
