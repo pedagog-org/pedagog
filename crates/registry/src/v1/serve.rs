@@ -126,9 +126,9 @@ async fn answer<R: Registry>(
         Operation::Versions { id } => serde_json::to_value(wire::Versions {
             versions: registry.versions(&id).await?,
         }),
-        Operation::Lock { wanted, context } => serde_json::to_value(wire::Lock {
-            locked: registry.lock(&wanted, &context).await?,
-        }),
+        Operation::Lock { wanted, context } => {
+            serde_json::to_value(registry.lock(&wanted, &context).await?)
+        }
         Operation::Verify {
             file,
             path,
@@ -150,7 +150,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::v1::{Context, File, Locked, Signal, Verified, Version, Wanted, block_on};
+    use crate::v1::{Context, File, Lock, Signal, Verified, Version, Wanted, block_on};
 
     /// Answers `versions` and refuses everything else as unavailable.
     struct OneTrick;
@@ -169,7 +169,7 @@ mod tests {
             }])
         }
 
-        async fn lock(&self, _: &[Wanted], _: &Context) -> Result<Vec<Locked>, Error> {
+        async fn lock(&self, _: &[Wanted], _: &Context) -> Result<Lock, Error> {
             Err(Error::Unavailable {
                 why: "down".into(),
                 retry_after: Some(5),

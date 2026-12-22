@@ -3,7 +3,7 @@
 //! registry's interface run here (`--local`, or no instance logged in).
 
 use pedagog_registry::v1::{
-    Client, ContainerRunner, Context, Locked, Signal, Target, Version, Wanted,
+    Client, ContainerRunner, Context, Locked, Note, Signal, Target, Version, Wanted,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -85,8 +85,10 @@ impl Via {
             "lock",
             serde_json::json!({ "wanted": wanted, "context": context }),
             |client| async move {
+                let lock = client.lock(wanted, context).await?;
                 Ok(LockAnswer {
-                    locked: client.lock(wanted, context).await?,
+                    locked: lock.locked,
+                    notes: lock.notes,
                     instance_targets: Vec::new(),
                 })
             },
@@ -148,10 +150,13 @@ struct VersionsAnswer {
     versions: Vec<Version>,
 }
 
-/// A lock, and the targets the instance builds for (none when run here).
+/// A lock, the interface's notes on it, and the targets the instance
+/// builds for (none when run here).
 #[derive(Deserialize)]
 pub struct LockAnswer {
     pub locked: Vec<Locked>,
+    #[serde(default)]
+    pub notes: Vec<Note>,
     #[serde(default)]
     pub instance_targets: Vec<Target>,
 }
@@ -188,6 +193,18 @@ pub fn target_notes(defaulted: bool, locked_for: &[Target], instance: &[Target])
             .map(|t| format!("warning: this instance runs {t}; this lock has no files for it")),
     );
     notes
+}
+
+/// A registry's notes on a lock, one warning line each:
+/// `note: <package>: <text>`, or `note: <text>` when about no one package.
+pub fn note_lines(notes: &[Note]) -> Vec<String> {
+    notes
+        .iter()
+        .map(|note| match &note.id {
+            Some(id) => format!("note: {id}: {}", note.text),
+            None => format!("note: {}", note.text),
+        })
+        .collect()
 }
 
 pub fn versions_lines(versions: &[Version]) -> Vec<String> {
@@ -324,6 +341,7 @@ mod tests {
         let (host, seen) = one_answer(
             "200 OK",
             r#"{"locked": [{"id": "a.b", "version": "1", "requested": true, "files": {}}],
+                "notes": [{"id": "a.b", "text": "c.d isn't on Open VSX, so it's left out of this pack"}],
                 "instance_targets": ["linux-arm64"]}"#,
         );
         let wanted = [Wanted {
@@ -337,6 +355,10 @@ mod tests {
         let answer = instance(&host).lock("open-vsx", &wanted, &context).unwrap();
         assert_eq!(answer.locked[0].id, "a.b");
         assert_eq!(answer.instance_targets, [Target::LinuxArm64]);
+        assert_eq!(
+            note_lines(&answer.notes),
+            ["note: a.b: c.d isn't on Open VSX, so it's left out of this pack"]
+        );
         let (line, body) = seen.recv().unwrap();
         assert_eq!(line, "POST /api/registries/open-vsx/lock HTTP/1.1");
         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -368,7 +390,7 @@ mod tests {
     }
 
     /// An engine standing in for podman: it records its arguments in
-    /// `args`, then answers with `answer` or fails.
+    /// `args`, then answers with `answer` (no single quotes) or fails.
     #[cfg(unix)]
     fn fake_engine(name: &str, answer: Option<&str>) -> (String, std::path::PathBuf) {
         use std::os::unix::fs::PermissionsExt;
@@ -408,6 +430,57 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(args).unwrap().trim(),
             "run --rm -i localhost/registry-open-vsx:dev signals"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_local_lock_shows_the_interfaces_notes() {
+        let (engine, args) = fake_engine(
+            "notes",
+            Some(
+                r#"{"contract":1,"ok":{"locked":[{"id":"ms-python.python","version":"2026.14.0","requested":true,"files":{}}],"notes":[{"id":"ms-python.python","text":"Open VSX has no ms-python.vscode-pylance, so this pack goes without it"},{"text":"about the whole lock"}]}}"#,
+            ),
+        );
+        let local = Via::Local {
+            engine,
+            image: "localhost/registry-open-vsx:dev".into(),
+            why: WhyLocal::Asked,
+        };
+        let wanted = [Wanted {
+            id: "ms-python.python".into(),
+            version: "2026.14.0".into(),
+        }];
+        let answer = local
+            .lock("open-vsx", &wanted, &Context::default())
+            .unwrap();
+        assert_eq!(
+            note_lines(&answer.notes),
+            [
+                "note: ms-python.python: Open VSX has no ms-python.vscode-pylance, so this pack goes without it",
+                "note: about the whole lock",
+            ]
+        );
+        assert!(answer.instance_targets.is_empty());
+        assert!(
+            std::fs::read_to_string(args)
+                .unwrap()
+                .trim()
+                .ends_with(" lock")
+        );
+
+        let (engine, _) = fake_engine("no-notes", Some(r#"{"contract":1,"ok":{"locked":[]}}"#));
+        let older = Via::Local {
+            engine,
+            image: "localhost/registry-open-vsx:old".into(),
+            why: WhyLocal::Asked,
+        };
+        let answer = older
+            .lock("open-vsx", &wanted, &Context::default())
+            .unwrap();
+        assert!(
+            note_lines(&answer.notes).is_empty(),
+            "an interface from before notes"
         );
     }
 

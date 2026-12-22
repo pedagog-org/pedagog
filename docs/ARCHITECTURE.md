@@ -661,12 +661,14 @@ its `Cargo.lock`, so nothing changes in the interface's repo.
 - **One module per contract version** (`v1`, later `v2`). Each has the types, the
   `Registry` trait, `serve` and `Client`. Everything is async: an interface implements
   `Registry` with `async fn`s whose futures are `Send`, and `Client`'s calls are async
-  for every runner. New optional fields and new target or signal
+  for every runner. New optional fields (such as the lock answer's `notes`, which
+  older interfaces don't send and older clients ignore) and new target or signal
   names don't change the number (unknown names are kept as `Other`); anything that
   breaks an older peer does.
 - **Four operations:** `versions` (what exists: pre-release, licence, targets, what it
   requires), `lock` (from what's wanted and the context, the exact files, dependencies
-  included), `verify` (does a downloaded file match its provenance) and `signals` (what
+  included, and `notes`: short sentences for people, each optionally about one package,
+  such as a pack member the registry doesn't have and left out), `verify` (does a downloaded file match its provenance) and `signals` (what
   the registry says: deprecated, delisted, a replacement). Errors are `NotFound`,
   `Incompatible`, `Unavailable { why, retry_after }` (seconds) and `Invalid`; a
   signature that doesn't match is an answer (`Verified::Mismatch`), not an error.
@@ -730,7 +732,7 @@ its `Cargo.lock`, so nothing changes in the interface's repo.
     manage Deployments and Services there, read pods and apply that policy; nothing
     else.
 - **Calls through the instance:** `POST /api/registries/<id>/versions` (`{id}`), `…/lock`
-  (`{wanted, context}`) and `…/signals` (`{ids}`) answer `{versions}`, `{locked,
+  (`{wanted, context}`) and `…/signals` (`{ids}`) answer `{versions}`, `{locked, notes,
   instance_targets}` and `{signals}`, for admins and course staff (a course's
   instructors and graders) of any course; students get 403. The api calls the
   registry's Service (`PEDAGOG_REGISTRY_URL`, default
@@ -765,7 +767,9 @@ its `Cargo.lock`, so nothing changes in the interface's repo.
   context is read from the local recipes (`HAMMER_RECIPES`, `--recipes`) on both paths
   for now; reading the instance's comes with locks (step 5).
   hammer prints what it chose (`ms-python.python@2026.14.0 (newest that fits VS Code
-  1.127.0)`), then the lock with the dependencies it pulled in.
+  1.127.0)`), then the lock with the dependencies it pulled in, then the registry's
+  notes as warnings (`note: ms-python.python: Open VSX has no ms-python.vscode-pylance,
+  so it's left out of this pack`), on both paths.
 - **`verify` stays local:** a Deployment can't mount the caller's folders, so `verify`
   over HTTP waits for builds from locks. A local build will verify with
   `Client::container`, so it needs podman or docker (`PEDAGOG_ENGINE`) and pulls each

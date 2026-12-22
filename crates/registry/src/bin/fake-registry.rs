@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use pedagog_registry::v1::{
-    self, Context, Download, Error, File, Locked, Opaque, Provenance, Registry, Signal, SignalKind,
-    Target, Verified, Version, Wanted,
+    self, Context, Download, Error, File, Lock, Locked, Note, Opaque, Provenance, Registry, Signal,
+    SignalKind, Target, Verified, Version, Wanted,
 };
 
 struct Fake;
@@ -85,7 +85,8 @@ impl Registry for Fake {
         }
     }
 
-    async fn lock(&self, wanted: &[Wanted], context: &Context) -> Result<Vec<Locked>, Error> {
+    /// `ok.ext`'s pack also names `gone.ext`, which it leaves out with a note.
+    async fn lock(&self, wanted: &[Wanted], context: &Context) -> Result<Lock, Error> {
         if context.requires.get("vscode").map(String::as_str) == Some("1.0.0") {
             return Err(Error::Incompatible {
                 why: "ok.ext 1.0.0 needs vscode ^1.90.0".into(),
@@ -121,6 +122,7 @@ impl Registry for Fake {
                 files,
             });
         }
+        let mut notes = Vec::new();
         if !locked.is_empty() {
             locked.push(Locked {
                 id: "dep.ext".into(),
@@ -130,8 +132,12 @@ impl Registry for Fake {
                 depends: vec![],
                 files: [(Target::Any, file("dep.ext-0.1.0.vsix", None))].into(),
             });
+            notes.push(Note {
+                id: Some("ok.ext".into()),
+                text: "gone.ext isn't in this registry, so it's left out of the pack".into(),
+            });
         }
-        Ok(locked)
+        Ok(Lock { locked, notes })
     }
 
     /// A signature here is `signed:` and then the file's contents.

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Context, Error, File, Locked, Signal, Version, Wanted};
+use super::{Context, Error, File, Signal, Version, Wanted};
 
 /// Read first, so another contract's request or answer is named as such
 /// rather than failing to parse.
@@ -73,10 +73,7 @@ pub(crate) struct Versions {
     pub versions: Vec<Version>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct Lock {
-    pub locked: Vec<Locked>,
-}
+// `lock` answers a `super::Lock`.
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Signals {
@@ -115,6 +112,28 @@ mod tests {
             })
         );
         assert_eq!(serde_json::from_value::<Request>(value).unwrap(), request);
+    }
+
+    #[test]
+    fn lock_answers_with_and_without_notes() {
+        let old: Response<crate::v1::Lock> =
+            serde_json::from_value(json!({ "contract": 1, "ok": { "locked": [] } })).unwrap();
+        let Outcome::Ok(old) = old.outcome else {
+            panic!("an interface from before notes");
+        };
+        assert!(old.notes.is_empty());
+
+        // How clients from before notes read the answer.
+        #[derive(Deserialize)]
+        struct BeforeNotes {
+            locked: Vec<crate::v1::Locked>,
+        }
+        let new: Response<BeforeNotes> = serde_json::from_value(json!({
+            "contract": 1,
+            "ok": { "locked": [], "notes": [{ "id": "a.b", "text": "c.d is left out" }] },
+        }))
+        .unwrap();
+        assert!(matches!(new.outcome, Outcome::Ok(BeforeNotes { locked }) if locked.is_empty()));
     }
 
     #[test]

@@ -123,11 +123,16 @@ fn every_operation_but_verify_round_trips() {
             targets: vec![Target::LinuxX64],
             requires: [("vscode".into(), "1.127.0".into())].into(),
         };
-        let locked = client.lock(&wanted, &context).await.unwrap();
-        assert_eq!(locked.len(), 2);
+        let lock = client.lock(&wanted, &context).await.unwrap();
+        assert_eq!(lock.locked.len(), 2);
         assert_eq!(
-            locked[0].files[&Target::LinuxX64].name,
+            lock.locked[0].files[&Target::LinuxX64].name,
             "ok.ext-1.0.0@linux-x64.vsix"
+        );
+        assert_eq!(
+            lock.notes[0].id.as_deref(),
+            Some("ok.ext"),
+            "notes come through"
         );
 
         let signals = client.signals(&["old.ext".into()]).await.unwrap();
