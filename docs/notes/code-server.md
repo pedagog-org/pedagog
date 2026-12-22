@@ -123,9 +123,11 @@ code-server.
 
 ### AllowedExtensions behavior
 
-Non-allowed extensions are **silently omitted** from marketplace search results — students
-see no error and receive no indication that filtering is happening. Installed extensions
-not in the allowlist are shown as disabled with no install/enable option.
+Non-allowed extensions still appear in marketplace search (seen on code-server 4.151),
+but can't be installed. Installed extensions not in the allowlist are shown as disabled,
+with "This extension is no longer available on the Extension Marketplace"; that's why the
+allowlist also names whatever installing the listed extensions pulled in (e.g.
+`ms-python.python` installs `ms-python.debugpy` and `ms-python.vscode-python-envs`).
 
 ### DisableAIFeatures and the command palette
 
@@ -159,7 +161,8 @@ duplicated here. Machine settings are only for settings that have no policy equi
 {
   "extensions.autoUpdate": false,
   "extensions.autoCheckUpdates": false,
-  "workbench.startupEditor": "none",
+  "workbench.startupEditor": "readme",
+  "workbench.secondarySideBar.defaultVisibility": "hidden",
   "workbench.tips.enabled": false,
   "workbench.welcomePage.walkthroughs.openOnInstall": false
 }
@@ -251,14 +254,10 @@ editor:
     lock: true                 # (future use — no native mechanism yet beyond AllowedExtensions)
 ```
 
-`AllowedExtensions` in `policy.json` = union of `install` + `allow`.
+`AllowedExtensions` in `policy.json` = union of `install` + `allow` + what installing them pulled in.
 
-**Marketplace UX with AllowedExtensions:** Non-allowed extensions are **silently omitted**
-from marketplace search and browse results. Students see no error and receive no
-indication that extensions are being filtered — the allowlist is invisible to them.
-Only extensions in the allowlist appear in search results and are installable.
-This means `allow` items are naturally discoverable without any extra
-communication; everything else simply doesn't appear.
+**Marketplace UX with AllowedExtensions:** non-allowed extensions still show in search
+and browse results, but only allowlisted ones can be installed.
 
 ---
 
