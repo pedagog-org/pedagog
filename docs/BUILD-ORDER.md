@@ -97,8 +97,7 @@ the lockfile.
 ```yaml
 toolchains:
   - gcc:13+gdb:12+valgrind:3      # shorthand: parent, then its addons
-  - id: python                    # object form, same meaning
-    version: "3.12"
+  - id: python:3.12               # object form, same meaning
     addons: [pytest:8]
 ```
 
@@ -134,7 +133,7 @@ refused unless **each** of those versions allows it, in one of two ways:
 - **In its recipe**, `coexist: true` means the recipe installs side by side (e.g. into
   `/opt/<id>-<version>`). This is the preferred way.
 - **In the assignment**, a trailing `!` on **every** entry for that version
-  (`gcc:13+gdb:15!`, or `allow_coexist: true` in object form) means "install it anyway".
+  (`gcc:13+gdb:15!`, or `id: gcc:13!` / `allow_coexist: true` in object form) means "install it anyway".
   The instructor takes responsibility: if the recipes overwrite each other, the image is
   broken.
 
