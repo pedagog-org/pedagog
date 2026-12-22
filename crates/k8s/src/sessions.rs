@@ -13,6 +13,12 @@
 //! read-only to the student. The daemon reads the workspace (read-only) and
 //! writes `~/history`, which the student reads but can't change.
 //!
+//! While the session's terminals are recorded (its `record_terminals` param),
+//! the daemon is told so and the pod shares one process namespace, so the
+//! daemon can list the programs run outside a terminal. It reads their
+//! command lines only: as another user, it can't read their memory, files or
+//! environment, nor can student code read the daemon's.
+//!
 //! An ended attempt whose daemon didn't send its final copy gets a Job that
 //! mounts its volume and sends it (see [`final_job`]).
 
@@ -73,6 +79,8 @@ const FINAL_DEADLINE_SECS: i64 = 15 * 60;
 /// A finished final-copy Job is removed after this; if its attempt still
 /// has no final copy, the controller makes another.
 const FINAL_KEPT_SECS: i32 = 10 * 60;
+/// The runtime param that turns terminal records on, as the pod gets it.
+pub const RECORD_TERMINALS: &str = "PEDAGOG_PARAM_RECORD_TERMINALS";
 /// The starter files in a session image.
 const STARTER_DIR: &str = "/pedagog/starter";
 /// The route's middleware that checks each request with the api (ForwardAuth).
@@ -238,6 +246,12 @@ pub(crate) fn session_pod(s: &SessionPod) -> Pod {
         "PEDAGOG_TOKEN_FILE".to_owned(),
         format!("{TOKEN_DIR}/{TOKEN_KEY}"),
     );
+    let records = s
+        .env
+        .iter()
+        .find(|(name, _)| name == RECORD_TERMINALS)
+        .cloned();
+    let recording = records.as_ref().is_some_and(|(_, v)| v == "true");
     // As the student, before any student code runs: the files it writes
     // are theirs.
     let refill = Container {
@@ -297,7 +311,10 @@ pub(crate) fn session_pod(s: &SessionPod) -> Pod {
                 "PEDAGOG_SNAPSHOT_EXCLUDE".into(),
                 s.snapshot_exclude.clone(),
             ),
-        ])),
+        ]
+        .into_iter()
+        .chain(records)
+        .collect::<Vec<_>>())),
         volume_mounts: Some(vec![
             token_mount,
             VolumeMount {
@@ -377,6 +394,7 @@ pub(crate) fn session_pod(s: &SessionPod) -> Pod {
                 },
             ]),
             restart_policy: Some("Always".into()),
+            share_process_namespace: recording.then_some(true),
             automount_service_account_token: Some(false),
             enable_service_links: Some(false),
             security_context: Some(PodSecurityContext {
@@ -918,6 +936,34 @@ mod tests {
             daemon["cpu"].0, "10m",
             "the daemon's own, not the session's"
         );
+    }
+
+    #[test]
+    fn recorded_terminals_share_the_process_list_with_the_daemon() {
+        let off = session_pod(&request()).spec.unwrap();
+        assert_eq!(off.share_process_namespace, None);
+        assert!(
+            !env_of(&off.containers[1])
+                .iter()
+                .any(|(n, _)| n == RECORD_TERMINALS),
+            "a platform without the param: nothing's recorded"
+        );
+        let mut on = request();
+        on.env.push((RECORD_TERMINALS.into(), "true".into()));
+        let spec = session_pod(&on).spec.unwrap();
+        assert_eq!(spec.share_process_namespace, Some(true));
+        assert!(env_of(&spec.containers[1]).contains(&(RECORD_TERMINALS.into(), "true".into())));
+        assert!(
+            env_of(&spec.containers[0]).contains(&(RECORD_TERMINALS.into(), "true".into())),
+            "the start-up script reads it too"
+        );
+        let mut turned_off = request();
+        turned_off
+            .env
+            .push((RECORD_TERMINALS.into(), "false".into()));
+        let spec = session_pod(&turned_off).spec.unwrap();
+        assert_eq!(spec.share_process_namespace, None);
+        assert!(env_of(&spec.containers[1]).contains(&(RECORD_TERMINALS.into(), "false".into())));
     }
 
     #[test]
