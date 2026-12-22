@@ -109,13 +109,17 @@ pub fn own_uid(proc_dir: &Path) -> Option<u32> {
 pub struct Sampler {
     /// Each process seen, by (pid, start): whether it's in a terminal.
     seen: HashMap<(u32, u64), bool>,
+    /// Processes outside a terminal seen once, with their command lines: a
+    /// terminal's profile script that's about to become `pedagog shell` looks
+    /// like one, so each waits a sample before it's listed.
+    pending: HashMap<(u32, u64), String>,
 }
 
 impl Sampler {
-    /// The new processes in `procs` run outside a terminal: each one's
-    /// command line and start (ticks since boot). `wrappers` are the open
-    /// terminals' wrappers, by pid; one that isn't `pedagog shell` is
-    /// ignored.
+    /// The processes run outside a terminal, listed from `procs`: each one's
+    /// command line and start (ticks since boot), a sample after it's first
+    /// seen (or once it's gone). `wrappers` are the open terminals'
+    /// wrappers, by pid; one that isn't `pedagog shell` is ignored.
     pub fn sample(&mut self, procs: &[Proc], wrappers: &[u32], own_uid: u32) -> Vec<(String, u64)> {
         let by_pid: HashMap<u32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
         let roots: HashSet<u32> = wrappers
@@ -123,22 +127,45 @@ impl Sampler {
             .copied()
             .filter(|pid| by_pid.get(pid).is_some_and(|p| is_wrapper(&p.args)))
             .collect();
+        let alive: HashSet<(u32, u64)> = procs.iter().map(|p| (p.pid, p.start)).collect();
         let mut found = Vec::new();
+        let gone: Vec<(u32, u64)> = self
+            .pending
+            .keys()
+            .filter(|k| !alive.contains(k))
+            .copied()
+            .collect();
+        for k in gone {
+            if let Some(command) = self.pending.remove(&k) {
+                found.push((command, k.1));
+            }
+        }
         let mut memo: HashMap<u32, bool> = HashMap::new();
         for p in procs {
-            if self.seen.contains_key(&(p.pid, p.start)) {
+            let key = (p.pid, p.start);
+            if let Some(command) = self.pending.remove(&key) {
+                let inside = self.in_terminal(p.pid, &by_pid, &roots, &mut memo);
+                self.seen.insert(key, inside);
+                if !inside {
+                    let now = p.args.join(" ");
+                    found.push((if now.is_empty() { command } else { now }, p.start));
+                }
+                continue;
+            }
+            if self.seen.contains_key(&key) {
                 continue;
             }
             let inside = self.in_terminal(p.pid, &by_pid, &roots, &mut memo);
-            self.seen.insert((p.pid, p.start), inside);
             let editor = p.args.first().is_some_and(|a| a.starts_with(CODE_SERVER));
-            if inside || editor || p.pid == 1 || p.uid == own_uid || p.args.is_empty() {
-                continue;
+            let skipped = editor || p.pid == 1 || p.uid == own_uid || p.args.is_empty();
+            if inside || skipped {
+                self.seen.insert(key, inside);
+            } else {
+                self.pending.insert(key, p.args.join(" "));
             }
-            found.push((p.args.join(" "), p.start));
         }
-        let alive: HashSet<(u32, u64)> = procs.iter().map(|p| (p.pid, p.start)).collect();
         self.seen.retain(|k, _| alive.contains(k));
+        found.sort_by_key(|(_, start)| *start);
         found
     }
 
@@ -278,6 +305,7 @@ mod tests {
             "/usr/bin/python3 -m pytest --collect-only",
         ));
         procs.push(proc(31, 22, STUDENT, "python3 helper.py"));
+        assert!(s.sample(&procs, &[20], DAEMON).is_empty(), "a sample later");
         let found = s.sample(&procs, &[20], DAEMON);
         assert_eq!(
             found,
@@ -285,13 +313,43 @@ mod tests {
             "only the one outside a terminal"
         );
         assert!(s.sample(&procs, &[20], DAEMON).is_empty(), "seen already");
-        // The pid used again by a new process is a new process.
+        // The pid used again by a new process is a new process; one gone
+        // before the next sample is still listed.
         procs.retain(|p| p.pid != 30);
         s.sample(&procs, &[20], DAEMON);
         let mut again = proc(30, 9, STUDENT, "/usr/bin/python3 -m pytest");
         again.start = 999;
         procs.push(again);
-        assert_eq!(s.sample(&procs, &[20], DAEMON).len(), 1);
+        s.sample(&procs, &[20], DAEMON);
+        procs.retain(|p| p.pid != 30);
+        assert_eq!(
+            s.sample(&procs, &[20], DAEMON),
+            [("/usr/bin/python3 -m pytest".to_owned(), 999)]
+        );
+    }
+
+    #[test]
+    fn a_terminals_profile_script_becoming_pedagog_shell_isnt_listed() {
+        let mut s = Sampler::default();
+        let mut procs = pod();
+        procs.push(proc(
+            50,
+            7,
+            STUDENT,
+            "/bin/sh /usr/local/bin/pedagog-terminal -c make",
+        ));
+        s.sample(&procs, &[20], DAEMON);
+        // It execs `pedagog shell` (the same process), which says it's a
+        // terminal's, then runs bash.
+        procs.iter_mut().find(|p| p.pid == 50).unwrap().args = vec![
+            "/opt/pedagog/bin/pedagog".into(),
+            "shell".into(),
+            "-c".into(),
+            "make".into(),
+        ];
+        procs.push(proc(51, 50, STUDENT, "/bin/bash -c make"));
+        assert!(s.sample(&procs, &[20, 50], DAEMON).is_empty());
+        assert!(s.sample(&procs, &[20, 50], DAEMON).is_empty());
     }
 
     #[test]
@@ -310,6 +368,7 @@ mod tests {
         let mut s = Sampler::default();
         let mut procs = pod();
         procs.push(proc(40, 9, STUDENT, "python3 sneaky.py"));
+        s.sample(&procs, &[20, 9], DAEMON);
         let found = s.sample(&procs, &[20, 9], DAEMON);
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].0, "python3 sneaky.py");
