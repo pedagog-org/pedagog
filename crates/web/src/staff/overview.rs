@@ -169,7 +169,8 @@ fn Page(
                     <span class="eyebrow">"Current build"</span>
                     {match current.clone() {
                         Some(b) => view! {
-                            <span class="row g-2"><span style="font-size: 20px; font-weight: 600">{b.id}</span>{validation_badge(&b).map(|v| view! { <Badge words=v/> })}</span>
+                            <span class="row g-2"><span style="font-size: 20px; font-weight: 600">{b.id}</span>{validation_badge(&b).map(|v| view! { <Badge words=v/> })}
+                                <BuildWarnings n=b.warnings href=format!("{}/builds/{}", ui_base, b.id)/></span>
                             <span class="small muted">{page.current_since.clone().map(|s| view! { "since "<When rfc3339=s/> })}</span>
                         }
                         .into_any(),
@@ -226,6 +227,19 @@ fn Page(
     }
 }
 
+/// A build's warnings as a count, linking to its page; nothing without any.
+#[component]
+fn BuildWarnings(n: usize, href: String) -> impl IntoView {
+    (n > 0).then(|| {
+        let said = format!("{n} {}", if n == 1 { "warning" } else { "warnings" });
+        view! {
+            <A href=href attr:class="badge b-warn build-warnings" attr:title="See them on the build’s page">
+                <span class="gl" aria-hidden="true">"!"</span>{said}
+            </A>
+        }
+    })
+}
+
 #[component]
 fn Builds(
     builds: Vec<BuildSummary>,
@@ -261,7 +275,7 @@ fn Builds(
                 <td class="nowrap"><When rfc3339=b.started_at.clone()/></td>
                 <td class="muted">{b.uploaded_by.clone().unwrap_or_else(|| "—".into())}</td>
                 <td><Badge words=build_badge(&b.build_status)/></td>
-                <td>{validation_badge(&b).map(|v| view! { <Badge words=v/> })}</td>
+                <td class="nowrap">{validation_badge(&b).map(|v| view! { <Badge words=v/> })}" "<BuildWarnings n=b.warnings href=href.clone()/></td>
                 <td>{b.current.then(|| view! { <span class="badge b-accent"><span class="gl" aria-hidden="true">"★"</span>"Current"</span> })}</td>
                 <td style="text-align: right" class="nowrap">
                     {(manages && b.usable).then(|| view! {
@@ -319,7 +333,7 @@ mod tests {
         );
     }
 
-    fn build(build: &str, validation: &str) -> BuildSummary {
+    pub(super) fn build(build: &str, validation: &str) -> BuildSummary {
         BuildSummary {
             id: 14,
             build_status: build.into(),
@@ -331,6 +345,7 @@ mod tests {
             rebuild_of: None,
             image_deleted: false,
             usable: false,
+            warnings: 0,
         }
     }
 
@@ -431,6 +446,70 @@ mod browser {
             .unwrap_or_else(|| panic!("no {words} button"))
             .unchecked_into::<web_sys::HtmlElement>()
             .click();
+    }
+
+    #[wasm_bindgen_test]
+    async fn a_builds_warnings_show_as_a_count_linking_to_its_page() {
+        let shown = |builds: Vec<BuildSummary>| {
+            let mut p: StaffAssignmentPage = serde_json::from_str(&page("ll", None)).unwrap();
+            p.assignment.current_build = Some(14);
+            p.builds = builds;
+            mount(move || {
+                view! {
+                    <Router>
+                        <Page page=p base="/courses/c/assignments/ll".into() manages=false
+                            picking=RwSignal::new(None) asking=RwSignal::new(None)/>
+                    </Router>
+                }
+            })
+        };
+        let build = |id: i64, warnings: usize| BuildSummary {
+            id,
+            current: id == 14,
+            warnings,
+            ..super::tests::build("succeeded", "passed")
+        };
+        let root = shown(vec![build(15, 1), build(14, 3), build(13, 0)]);
+        until("the builds", || !all(&root, "tbody tr").is_empty()).await;
+        let current = all(&root, ".card")
+            .into_iter()
+            .find(|c| {
+                c.text_content()
+                    .unwrap_or_default()
+                    .starts_with("Current build")
+            })
+            .expect("the Current build card");
+        let badge = current
+            .query_selector(".build-warnings")
+            .unwrap()
+            .expect("its warnings");
+        assert_eq!(badge.text_content().unwrap(), "!3 warnings");
+        assert_eq!(
+            badge.get_attribute("href").unwrap(),
+            "/courses/c/assignments/ll/builds/14"
+        );
+        let rows: Vec<String> = all(&root, "tbody .build-warnings")
+            .iter()
+            .map(|b| {
+                format!(
+                    "{} {}",
+                    b.get_attribute("href").unwrap(),
+                    b.text_content().unwrap()
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "/courses/c/assignments/ll/builds/15 !1 warning",
+                "/courses/c/assignments/ll/builds/14 !3 warnings"
+            ],
+            "build 13 has none"
+        );
+
+        let none = shown(vec![build(14, 0)]);
+        until("the builds", || !all(&none, "tbody tr").is_empty()).await;
+        assert!(all(&none, ".build-warnings").is_empty());
     }
 
     #[wasm_bindgen_test]

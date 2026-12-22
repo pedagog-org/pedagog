@@ -160,7 +160,16 @@ pub fn summary(b: &AssignmentBuild, current: Option<i64>) -> BuildSummary {
             && b.build_status == AssignmentBuildStatus::Succeeded
             && b.validation_status.is_usable()
             && !is_current,
+        warnings: b.upload_warnings.len()
+            + validation_results(b).map_or(0, |r| r.warnings().len() + r.notes().len()),
     }
+}
+
+/// A build's validation results, when it has them.
+fn validation_results(b: &AssignmentBuild) -> Option<Results> {
+    b.results
+        .as_deref()
+        .and_then(|r| serde_json::from_str(r).ok())
 }
 
 pub(crate) async fn find(
@@ -365,10 +374,7 @@ pub async fn build(
     let access = require(&state, &course, &current, Need::See).await?;
     let a = find(&state, &access.course.id, &slug).await?;
     let b = the_build(&state, &a, build).await?;
-    let results: Option<Results> = b
-        .results
-        .as_deref()
-        .and_then(|r| serde_json::from_str(r).ok());
+    let results = validation_results(&b);
     Ok(Json(BuildPage {
         build: summary(&b, a.current_build_id),
         course: a.course_id.clone(),
@@ -788,6 +794,11 @@ mod tests {
         assert_eq!(
             (older.id, older.usable, older.uploaded_by.as_deref()),
             (ids[1], true, Some("prof@ufl.edu"))
+        );
+        assert_eq!(
+            page.builds.iter().map(|b| b.warnings).collect::<Vec<_>>(),
+            [0, 4, 3, 3],
+            "the upload's, validation's and the notes; none while building"
         );
 
         let first: pedagog_core::api::BuildsPage =

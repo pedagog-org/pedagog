@@ -204,6 +204,7 @@ mod tests {
             rebuild_of: None,
             image_deleted,
             usable: true,
+            warnings: 0,
         }
     }
 

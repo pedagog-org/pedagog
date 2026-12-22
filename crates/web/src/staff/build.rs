@@ -10,7 +10,7 @@ use pedagog_core::results::Expect;
 
 use crate::cache::{Kind, invalidate, use_cached};
 use crate::components::results::{OpenAll, Test};
-use crate::components::{Badge, Failed, Loading, When};
+use crate::components::{Badge, Coded, Failed, Loading, When};
 use crate::describe::{Badge as Words, points};
 use crate::session::use_session;
 use crate::shell::Shell;
@@ -246,7 +246,7 @@ fn Warnings(upload: Vec<String>, validation: Vec<String>, notes: Vec<String>) ->
             view! {
                 <div class="stack g-1">
                     <span class="eyebrow">{label}</span>
-                    {warnings.into_iter().map(|w| view! { <span class="small">{w}</span> }).collect_view()}
+                    {warnings.into_iter().map(|w| view! { <span class="small"><Coded text=w/></span> }).collect_view()}
                     {after.map(|a| view! { <span class="small muted">{a}</span> })}
                 </div>
             }
@@ -431,6 +431,7 @@ mod browser {
                 rebuild_of: None,
                 image_deleted: false,
                 usable: true,
+                warnings: 0,
             },
             course: "c".into(),
             assignment: "ll".into(),
@@ -479,7 +480,7 @@ mod browser {
 
     #[wasm_bindgen_test]
     async fn what_the_tests_noted_on_the_solution_shows_with_validation() {
-        let note = "Your module _golden was ignored because a test helper has that name.";
+        let note = "Your module `_golden` was ignored because a test helper has that name.";
         let root = noted(&[], &[RAW_ERRORS], &[note]);
         until("the warnings", || !all(&root, ".alert-warn").is_empty()).await;
         assert_eq!(text(&root, ".alert-warn .strong"), "2 warnings");
@@ -493,9 +494,13 @@ mod browser {
         let shown = text(&root, ".alert-warn");
         let (_, noted) = shown.split_once("on the reference solution").unwrap();
         assert!(
-            noted.contains(note) && noted.contains("get the same note"),
+            noted.contains("Your module _golden was ignored")
+                && noted.contains("get the same note"),
             "{shown}"
         );
+        let code = all(&root, ".alert-warn code.inline");
+        assert_eq!(code.len(), 1, "backticks are code");
+        assert_eq!(code[0].text_content().unwrap(), "_golden");
     }
 
     #[wasm_bindgen_test]

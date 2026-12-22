@@ -555,6 +555,10 @@ pub struct BuildSummary {
     pub image_deleted: bool,
     /// It built and validated, and isn't current.
     pub usable: bool,
+    /// How many warnings its page shows: the upload's, validation's, and
+    /// what the tests noted on the reference solution.
+    #[serde(default)]
+    pub warnings: usize,
 }
 
 /// Where an assignment's students stand.
