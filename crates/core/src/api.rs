@@ -1420,6 +1420,28 @@ pub struct RestoreManifest {
     pub files: Vec<FileEntry>,
 }
 
+/// `GET /api/session/record` (the daemon): the attempt's terminal record so
+/// far (an earlier pod's, to carry on from) and how much output it keeps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordState {
+    /// The student's `terminal_output_limit`, in bytes.
+    pub limit: u64,
+    #[serde(default)]
+    pub record: Option<crate::terminals::TerminalRecord>,
+    /// The record is final: the attempt has ended and it was sent.
+    #[serde(default)]
+    pub finished: bool,
+}
+
+/// `PUT /api/session/record` (the daemon): the attempt's terminal record,
+/// with each checkpoint (replacing the last) and once as the attempt ends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordUpload {
+    #[serde(rename = "final")]
+    pub finished: bool,
+    pub record: crate::terminals::TerminalRecord,
+}
+
 /// `GET /api/session/stream` (the daemon, with its session's token): server-sent
 /// events, each named by one of these, with its JSON.
 pub mod stream {
@@ -1468,6 +1490,11 @@ pub struct StreamNotice {
 /// - `GET /v1/clock`: [`LocalClock`];
 /// - `GET /v1/restore`: [`LocalRestorable`];
 /// - `POST /v1/restore` ([`RestoreRequest`]): [`RestorePlan`];
+/// - `POST /v1/terminals` ([`TerminalOpen`]): [`TerminalOpened`], from
+///   `pedagog shell` as a terminal opens; 404 when terminals aren't
+///   recorded;
+/// - `POST /v1/terminals/{id}` ([`TerminalEvents`]): its commands and
+///   output, and that it closed;
 /// - later: `POST /v1/submit` and `/v1/end` (the command, step 9), passed
 ///   on to the api with the session's token.
 pub mod local {
@@ -1491,6 +1518,24 @@ pub struct LocalState {
     /// The workspace's copies: the latest checkpoint and what went wrong.
     #[serde(default)]
     pub files: LocalFiles,
+    /// The terminal record, when this session keeps one.
+    #[serde(default)]
+    pub record: Option<LocalRecord>,
+}
+
+/// The daemon's terminal record: it's on (`record_terminals`), so the
+/// student is told.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalRecord {
+    /// Terminals recorded this attempt, and programs run outside one.
+    pub terminals: u32,
+    pub outside: u32,
+    /// When it was last saved with the attempt (RFC 3339).
+    #[serde(default)]
+    pub saved_at: Option<String>,
+    /// Its text in `~/history`.
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 /// The daemon's copies of the workspace.
@@ -1567,6 +1612,48 @@ pub struct RestorePlan {
     pub write: Vec<String>,
     pub remove: Vec<String>,
     pub undo: Option<String>,
+}
+
+/// `POST /v1/terminals` on the daemon: a terminal opening. `pid` is the
+/// wrapper's own; the daemon checks it's `pedagog shell` and leaves what runs
+/// under it out of the programs outside a terminal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalOpen {
+    pub pid: u32,
+    /// What it runs (`-c`), for a task's or a debugger's terminal.
+    #[serde(default)]
+    pub command: Option<String>,
+}
+
+/// The terminal, recorded: `key` goes with its events, so only the wrapper
+/// that opened it adds to it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalOpened {
+    pub id: u64,
+    pub key: String,
+    /// `Terminal 3`.
+    pub label: String,
+}
+
+/// `POST /v1/terminals/{id}` on the daemon: what happened in the terminal
+/// since the last, and its exit once it closed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalEvents {
+    pub key: String,
+    #[serde(default)]
+    pub events: Vec<TerminalEvent>,
+    #[serde(default)]
+    pub closed: bool,
+    #[serde(default)]
+    pub exit: Option<i32>,
+}
+
+/// When (Unix ms, the pod's clock) and what: output, or a command line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TerminalEvent {
+    Output { ms: i64, text: String },
+    Command { ms: i64, line: String },
 }
 
 /// `GET /v1/clock` on the daemon: the server's time, mirrored.
