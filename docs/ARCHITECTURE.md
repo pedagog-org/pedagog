@@ -949,7 +949,7 @@ resolves; `testing:` takes only `framework` and `isolation`.
 | Framework | Language | How |
 | --- | --- | --- |
 | `pytest:N` | Python | pedagog-pytest |
-| `pytest:N` | C and C++ | pedagog-pytest's native module (planned: [plan](plans/2026-12-21-cpp-testing.md)) |
+| `pytest:N` | C and C++ | pedagog-pytest with the `pedagog-c-cpp` addon of gcc (`gcc:13+pedagog-c-cpp:1`), all at test time (planned: [plan](plans/2026-12-21-cpp-testing.md)) |
 
 ### Results YAML Format
 

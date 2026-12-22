@@ -1,14 +1,17 @@
-# Testing C and C++ assignments (pedagog-pytest's native module)
+# Testing C and C++ assignments (pedagog-c-cpp)
 
-C and C++ tests run through a native module in pedagog-pytest. Authors write ordinary
-tests; a rewriter built on Clang splits each test into a **runner**, which contains the
+C and C++ tests run through **pedagog-c-cpp**, a package beside pedagog-pytest (same repo,
+released together), installed by an addon of the C/C++ compilers. Authors write ordinary
+tests; a rewriter built on libclang splits each test into a **runner**, which contains the
 student's code and runs only the calls into it, and a **validator**, which never contains
-student code and decides every check. The authors' README draft is
-[2026-12-21-cpp-testing-README-draft.md](2026-12-21-cpp-testing-README-draft.md); it is
-the surface this plan builds.
+student code and decides every check. Everything happens at run time, inside
+`/pedagog/bin/run-tests`; pedagog itself doesn't change. The authors' README draft is
+[2026-12-21-cpp-testing-README-draft.md](2026-12-21-cpp-testing-README-draft.md); it is the
+surface this plan builds.
 
-- **Status:** draft for review. This revision replaces the first design (checks run inside
-  the student's process and reported over fd 3), after the review questions Q90–Q150.
+- **Status:** draft for review. The second revision (runner and validator) stands; this one
+  renames the package, adds the `INSECURE_` spellings, and moves all work to run time
+  (Q159–Q171).
 - **Consumers:** an original C++ AVL tree, UCF HSPT 2022 problems (one assignment each),
   and an original C memory allocator (see Worked examples).
 
@@ -19,51 +22,72 @@ the surface this plan builds.
 - **C fails differently.** A segfault, an infinite loop or a leak must fail one case, with
   what it printed and where it crashed, not the whole run.
 - **Complexity and memory are part of the grade** in data structures and OS courses.
-- **In-process checks can't be trusted.** The first design linked tests with the student's
-  code: the student's code could read the expected values out of its own process and write
-  "passed" lines itself. Python's process isolation doesn't allow that, and C and C++
-  shouldn't either.
-- **Authors must not have to think about it.** Asking them to split tests into "run" and
-  "validate" halves, or mark secrets, would make every test harder to write and easy to get
-  wrong. The split has to come from the test code itself, exactly, not from guesses.
+- **In-process checks can't be trusted.** Linking tests with the student's code lets that
+  code read the expected values and report "passed" itself. Python's process isolation
+  doesn't allow that, and C and C++ shouldn't either.
+- **Authors must not have to think about it.** The split has to come from ordinary test
+  code, exactly, not from markers or guesses. Where something can't be verified, the
+  spelling says so (`INSECURE_`), and a plain spelling there is an error.
+- **pedagog stays framework-agnostic.** Its renderer, platforms and OS layers know nothing
+  about C or C++; a test framework is an addon that runs at test time.
+- **Only who needs it pays for it.** Python assignments get no libclang, no Rust module and
+  no C headers.
 - **Parity:** every pedagog-pytest feature exists for C and C++, through one scoring engine.
 
 ## Decisions
 
-### Approved earlier (Q63, Q66, first review)
+### Packaging and run time (Q159–Q171)
 
-- pytest drives it, through a native module in pedagog-pytest, released as **3.2.0**
-  (additive; results format 3 unchanged).
-- Student code compiles once per submission, as `runner`, with fixed flags. A build that
-  fails is one clear failure (`run.status: error`), not one per test.
-- **One process per test case,** as `runner`, with limits on time, memory and output; a
-  crash fails only its case, with the signal, what it printed and a sanitizer report.
-- **Complexity:** structure invariants; operation counting (`Counted<T>`, `count_ops`,
-  `expect_grows_like`); then timing at doubling sizes against the reference solution, on
-  the same machine, with generous slack. The reference build compiles on each grading run
-  for now.
-- **Memory:** AddressSanitizer + UBSan per case; LeakSanitizer at exit **reports** leaks
-  (doesn't fail); counting wrappers for `check_no_leaks` and `memory_usage`; valgrind
-  opt-in.
-- **I/O tests** as a folder convention with an optional `cases.yaml`; a case with no
-  `cases.yaml` is pass/fail, **0 points**, like an undecorated Python test.
-- **Special checks** in Python only.
-- Build settings in **`tests/native.yaml`**; assignments list **`python:3.12` next to
-  `gcc:13`** (the helper rides with python).
-- **`pedagog.hpp` is MIT** so authors can ship it in starters.
-- An optional **"Compiles cleanly"** test (`warnings: { points: n }`).
-- **`pedagog-test`** for students comes later.
-- **HSPT:** the public packet and judge data, one assignment per problem, the problem's
-  pages as a PDF in the starter, and credit in the assignment's and the starter's READMEs.
-- **A spike comes first** (step 0).
+- **The name is `pedagog-c-cpp`,** never "native": other languages may follow, each its own
+  package. Python module `pedagog_c_cpp`; headers `pedagog.hpp` (C++) and `pedagog.h` (C);
+  config `tests/c-cpp.yaml`.
+- **A separate package (Q171),** in `pedagog-org/python-pytest`, released with
+  pedagog-pytest. It's installed only through an addon of the C/C++ compilers,
+  `toolchains: [python:3.12, gcc:13+pedagog-c-cpp:1]`. If tests have a `c-cpp.yaml` and the
+  addon isn't installed, `run-tests` stops: "these tests need the pedagog-c-cpp addon: add
+  `+pedagog-c-cpp:1` to your gcc toolchain".
+- **Everything at run time (Q166 no, Q167):** no build hook, no renderer stage, no pedagog
+  core change. When `run-tests` finds `tests/c-cpp.yaml`, the C/C++ runner rewrites the
+  tests, compiles the validators (as `grader`), compiles the student's files once (as
+  `runner`), links each case, runs runner and validator, and scores. The same path serves
+  validation (`run-tests --code /pedagog/solution`), grading pods, a student's workspace
+  (visible tests) and hammer locally. Each grading pod redoes the rewrite and the validator
+  compiles; caching comes later, only if the spike shows it's needed.
+- **The rewriter (Q169)** is a Rust crate in the same repo, with two features: `python` (a
+  PyO3 module the C/C++ runner imports in-process) and `cli` (`pedagog-rewrite tests/ out/`,
+  which writes both programs of every test for authors to read). maturin builds the wheels
+  per architecture (Linux x86_64 and aarch64, abi3 for Python 3.10+) in the release
+  workflow. PyO3 and maturin are approved.
+- **libclang is loaded at run time (Q170),** through clang-sys's `runtime` feature, never
+  bundled. The addon's recipe installs the version we need from the OS's packages (Ubuntu
+  22.04: libclang 15). The module checks the version at startup and fails clearly if it's
+  wrong. libclang 15 has no `clang_getCursorBinaryOperatorKind` (17+), so operator kinds are
+  read from tokens; the spike confirms 15 exposes every construct we need.
+- **Insecure spellings (Q159):** whatever the validator can't verify is spelled `INSECURE_`
+  (macros), `insecure::` (C++ functions) or `pedagog_insecure_` (C functions). A plain
+  spelling on a risky pattern is an upload error naming the insecure form:
+  - two student values compared → `INSECURE_EXPECT_EQ` (with their own `==`);
+  - a student's yes/no → `INSECURE_EXPECT_TRUE`;
+  - checks in flow driven by student values → `insecure::follow(…)`;
+  - measurements in the student's process → `INSECURE_TIMING_TEST`,
+    `insecure::memory_usage()`, `INSECURE_EXPECT_NO_LEAKS() { … }`.
+
+  Sanitizers stay a safety net: a memory error they find fails the case.
+- **Versions:** pedagog-pytest 3.1.1 is released. The C/C++ release is pedagog-pytest
+  **3.2.0** (it learns to find the C/C++ runner) together with **pedagog-c-cpp 1.0.0**
+  (I/O tests and special checks; recipe `pedagog-c-cpp:1`, requiring pedagog-pytest ≥ 3.2).
+  Unit tests follow as pedagog-c-cpp 1.1.0, the same recipe major.
+- **Order (Q163):** spike → the steps for I/O grading → the HSPT problems → the rest.
+- **Python parity the other way (Q160)** (default all-or-nothing scoring, `EXPECT_SAME`,
+  the insecure rule) gets its own plan later.
 
 ### The split (Q126–Q150)
 
-- **Three layers, one link.** The orchestrator (pedagog-pytest, as `grader`) builds and
-  launches cases, applies limits, runs I/O tests and Python checks, and scores. For each
-  unit-test case it starts a runner (as `runner`, containing the student's code) and a
-  validator (as `grader`, never containing student code), joined by one ordered, two-way
-  link (a Unix socketpair).
+- **Three layers, one link.** The orchestrator (pedagog-c-cpp's pytest plugin, as `grader`)
+  builds and launches cases, applies limits, runs I/O tests and Python checks, and scores.
+  For each unit-test case it starts a runner (as `runner`, containing the student's code)
+  and a validator (as `grader`, never containing student code), joined by one ordered,
+  two-way link (a Unix socketpair).
 - **Follow the test code.** Both programs run *all* of the test's code. The only
   difference: calls into the assignment's code run only in the runner, which sends their
   results; the validator gets them through generated stand-ins and evaluates every check
@@ -78,21 +102,21 @@ the surface this plan builds.
 - **Validator-only values (Q146):** test values that never go directly to student code (not
   an argument, address never taken) exist only in the validator, as do values used only
   in checks. Any expression reading them is computed by the validator; when the runner
-  needs it (say, `if (guess == secret)`), it asks over the link. No markers.
+  needs one (say, `if (guess == secret)`), it asks over the link. No markers.
 - **Escaped test data (Q145):** test data passed by address or non-const reference, and what
   is reachable through test-allocated blocks (test `malloc`/`new` tracked by size), is
   hashed in the runner after every student call, destructors included. Changed contents
   are sent, and the validator updates its copy. Blocks the test never reads again aren't
   tracked; `guarded_arena` memory is handed over and read remotely.
-- **Stand-ins (Q148)** are generated at build time from the starter's headers (or
-  `interface:` in `native.yaml`, e.g. `tests/interface.hpp`), never from the submission,
-  so the validator contains no student-written text and builds once per build. Same names
-  and signatures; their bodies read the link:
+- **Stand-ins (Q148)** are generated from the starter's headers (or `interface:` in
+  `c-cpp.yaml`, e.g. `tests/interface.hpp`), never from the submission, so the validator
+  contains no student-written text. Same names and signatures; their bodies read the link:
   - value results → typed values; `void` → "returned";
   - objects and pointers → object ids or null, so `== nullptr` and `p == q` work;
   - exceptions → type and `what()`, rethrown so the test's `try`/`catch` follows;
   - callbacks (test lambdas passed to student code) → "called with …"; the validator calls
-    its own copy, so checks inside callbacks work;
+    its own copy, so checks inside callbacks work, and `Counted<T>`'s comparisons are
+    counted on the validator's side (Q162);
   - `operator<<` → text; iterators, templates, free functions, statics and `extern` globals
     are stand-ins too;
   - field reads of assignment types (`n->key`) are rewritten in both copies at the same
@@ -110,16 +134,10 @@ the surface this plan builds.
   doesn't touch student code at all is an upload error.
 - **Side effects in checks (Q139)** are hoisted into a variable before the check, run in
   both programs, left to right.
-- **Risk spellings (Q143):** anything that could weaken a check warns, unless the author
-  uses the spelling that accepts the risk:
-  - comparing two student values → `EXPECT_AGREE` (also how two student objects are
-    compared: with their own `==`);
-  - a student's yes/no worth points (`t.is_balanced()`) → `EXPECT_CLAIM`;
-  - checks inside flow driven by student values, which could run zero times →
-    `follow(…)`.
-- **Static checks** (at upload, and locally through hammer): control flow inside authors'
-  own macros is refused (Q127: "write it out, or use a function"); pointers in checks only
-  as null, identity or `EXPECT_ALIGNED`, and check-only locals move to the validator automatically (Q128).
+- **Static checks** (at upload, and locally through hammer): the insecure rule above;
+  control flow inside authors' own macros is refused (Q127: "write it out, or use a
+  function"); pointers in checks only as null, identity or `EXPECT_ALIGNED` (Q162), and
+  check-only locals move to the validator automatically (Q128).
 - **Exceptions (Q129):** `EXPECT_THROWS_AS`/`EXPECT_NOTHROW`; any other exception escaping
   a test fails the case, naming it.
 - **Randomness (Q134):** `rand()`, `std::random_device` and `time()` in test code are
@@ -128,85 +146,106 @@ the surface this plan builds.
 - **Threads (Q137):** checks and test control flow only on the test's main thread; student
   code may use threads. Documented; concurrency testing is a later ticket.
 - **The reference (Q102):** the validator doesn't need `solution/`. It's used for
-  `EXPECT_SAME` (compared with the solution's value at the same check and occurrence,
-  recorded from a run of the solution at build time), for timing, and for validating the
-  assignment as today. One reference; comparators (`same_items`, `within`) and predicates
-  (`EXPECT_THAT`) cover several right answers. Named extra references (`solutions/brute/`)
-  are deferred.
+  `EXPECT_SAME`, for timing, and for validating the assignment as today. One reference;
+  comparators (`same_items`, `within`) and predicates (`EXPECT_THAT`) cover several right
+  answers. Named extra references (`solutions/brute/`) are deferred.
 - **Builds (Q138/Q98):** each case compiles as its own small translation unit; the
   student's files compile once per submission, and cases link against them.
 - **Timing (Q149)** counts only time inside student calls, in the runner; the link is
   buffered (flushed when full, at case end, or when the runner needs an answer).
-- **The rewriter (Q126/Q130/Q131)** is Rust, using clang-sys (libclang; dependency
-  approved), in the test framework's repo, released with `pedagog.hpp` and the
-  orchestrator. It runs in a separate build stage, not in grading or session images; hammer
-  runs the same parse and checks locally, in the same container image.
+- **Scoring blocks (Q162):** `POINTS(n, reason) { … }` and `…_ON(item, …)`, one spelling for
+  C and C++. A test with `points` and no scoring calls earns all of them when every check
+  passes (Q91).
 - **C (Q132)** works the same way, with tests written in C: `EXPECT_EQ_N` for arrays whose
   length isn't in the type, `EXPECT_ABORTS`/`EXPECT_EXITS` instead of exceptions, `goto`
   labels emit lockstep events, `setjmp`/`longjmp` are refused, plain structs are serialized
   from their fields.
-- **No seccomp (Q120):** the runner holds no secrets. uid separation, file modes, the
-  pod's limits and its network policy are enough (Security model).
-- **Default scoring (Q91):** a test with `points` and no scoring calls earns all of them
-  when every check passes.
-- **doctest is dropped** (Q74 revisited): see "Our own macros" below.
+- **No seccomp (Q120):** the runner holds no secrets (Security model).
+- **No doctest:** the validator evaluates checks with our own macros, and the rewriter knows
+  each check's sides from the AST, so it prints both values itself; each process runs one
+  test, so no registry or test runner is needed.
+
+### Approved earlier (Q63, Q66, first review)
+
+- Student code compiles once per submission, as `runner`, with fixed flags. A build that
+  fails is one clear failure (`run.status: error`), not one per test.
+- **One process per test case** (here, a runner and its validator), with limits on time,
+  memory and output; a crash fails only its case, with the signal, what it printed and a
+  sanitizer report.
+- **Complexity:** structure invariants; operation counting (`Counted<T>`, `count_ops`,
+  `expect_grows_like`); then timing at doubling sizes against the reference, on the same
+  machine, with generous slack.
+- **Memory:** AddressSanitizer + UBSan per case; LeakSanitizer at exit **reports** leaks
+  (doesn't fail); counting wrappers behind the insecure memory helpers; valgrind opt-in.
+- **I/O tests** as a folder with an optional `cases.yaml`; with no `cases.yaml` a case is
+  pass/fail, **0 points**, like an undecorated Python test.
+- **Special checks** in Python only. `pedagog.hpp`/`pedagog.h` are MIT.
+- An optional **"Compiles cleanly"** test; **`pedagog-test`** for students later.
+- **HSPT:** the public packet and judge data, one assignment per problem, the problem's
+  pages as a PDF in the starter, credit in the assignment's and the starter's READMEs.
 
 ## Design
 
-### Where it lives
+### Packages and recipe
 
-- **pedagog-pytest** (`pedagog-org/python-pytest`, the `test-frameworks/python-pytest`
-  submodule) gains:
-  - `pedagog_pytest.native`: the orchestrator (Python);
-  - `native/include/pedagog.hpp` (MIT) and the link runtime both programs link;
-  - `native/rewrite/`: the rewriter, a Rust crate with clang-sys;
-  - its release: the wheel (with `pedagog.hpp`) plus a multi-arch **rewriter image**
-    (`ghcr.io/pedagog-org/pedagog-native-rewrite`, Ubuntu 24.04 with libclang 18, the
-    rewriter binary), pushed by the repo's CI like the registry interfaces' images.
-- **recipes:** `toolchains/ubuntu-22/pedagog-pytest/3.yaml` pins the 3.2.0 bundle and the
-  rewriter image's digest.
-- **pedagog core:** the Containerfile renderer adds the rewrite stage when the upload's
-  tests have a `native.yaml` (below); `hammer` runs the rewriter image for local checks.
+| Piece | Where | Ships |
+| --- | --- | --- |
+| pedagog-pytest 3.2.0 | `python-pytest` repo, `src/pedagog_pytest` | `run-tests` finds `tests/c-cpp.yaml`, loads pedagog-c-cpp's plugin from its install path, or fails naming the addon |
+| pedagog-c-cpp 1.0.0 | same repo, `c-cpp/` | the Python orchestrator and pytest plugin (`pedagog_c_cpp`), the headers (MIT), the link runtime's sources, the PyO3 rewriter module; wheels per architecture |
+| `pedagog-rewrite` | same crate, `cli` feature | a release binary per architecture, for authors |
+| recipe `toolchains/ubuntu-22/pedagog-c-cpp/1.yaml` | recipes | installs `libclang1-15` and `libclang-common-15-dev` (clang's builtin headers) and unpacks the wheel into `/opt/pedagog/c-cpp`; gcc 12 and 13 declare it as an addon |
 
-### The build (once per assignment build)
+- **No order constraint on python:** the addon unpacks its wheel (a zip) into
+  `/opt/pedagog/c-cpp` rather than installing it with pip, so it doesn't need python or the
+  pedagog-pytest venv to exist yet. pedagog-pytest adds that path when it loads the plugin.
+- **One wheel per architecture:** the PyO3 module is built abi3 (Python 3.10+), so it
+  works with whichever python the assignment picks.
 
-1. **Rewrite stage** (`FROM` the pinned rewriter image): `COPY` the tests and the interface
-   headers (the starter's, or `interface:`); the rewriter parses each test file with
-   libclang, runs the static checks, and writes per case: the runner copy (C or C++ source
-   with no expected values), the validator copy, the stand-ins, and a manifest (every
-   test's metadata, items, parts, visibility, limits). Errors fail the build with the file
-   and line.
-2. **The assignment image** `COPY --from` the stage's outputs (sources only, so nothing
-   built on another distro reaches the image), then a `RUN` step compiles each validator
-   with the assignment's own compiler, as root, into grader-only files (0700, owner
-   `grader`), and deletes the validator sources. Runner copies stay readable: they contain
-   nothing secret.
-3. **Recording for `EXPECT_SAME`:** in the same `RUN` step, each case's runner copy is
-   linked against the solution and run with its validator, recording the values at each
-   `EXPECT_SAME`; the recording is grader-only.
-4. **Validation** is unchanged: `run-tests --code /pedagog/solution`.
+### A run (validation, grading, workspace, hammer)
 
-### A grading run
-
-1. **Compile the student's code** once (`exec` as `runner`; sanitized and optimized
-   objects). If it fails: `run.status: error` with the diagnostics, sanitized for
-   students; no case runs.
-2. **Each unit case:** compile its runner copy and link it with the student's objects (as
-   `runner`); a link error fails the cases that call the missing name ("your code doesn't
-   define `AVL<int>::remove(int)`, which the tests call").
-3. **Run it:** the orchestrator creates a socketpair, starts the validator (as `grader`)
-   with one end, and passes the other end to the runner server with the `exec` request
+1. **Find the config.** `run-tests` (as root) sees `tests/c-cpp.yaml`, checks the addon is
+   installed, and starts pytest as `grader` with the C/C++ plugin; the runner server
+   starts as `runner`, as today.
+2. **Rewrite** (as `grader`, in its private work dir): the plugin loads libclang (checking
+   its version) and the rewriter module, parses each test file against the interface, runs
+   the static checks, and writes per case the runner copy, the validator copy, the
+   stand-ins, and a manifest (metadata, items, parts, visibility, limits). A static error
+   fails the run (validation reports it; locally, hammer prints it).
+3. **Compile the validators** (as `grader`); they stay in the grader's work dir (0700).
+4. **Compile the student's code** once (`exec` as `runner`; sanitized and optimized
+   objects). If it fails: `run.status: error` with the diagnostics, sanitized for students;
+   no case runs.
+5. **Each unit case:** the grader `put`s its runner copy into the runner's scratch dir; the
+   runner compiles it and links it with the student's objects. A link error fails the cases
+   that call the missing name ("your code doesn't define `AVL<int>::remove(int)`, which the
+   tests call").
+6. **Run it:** the orchestrator creates a socketpair, starts the validator (as `grader`)
+   with one end, and passes the other to the runner server with the `exec` request
    (`SCM_RIGHTS`), which starts the runner with limits in a fresh scratch directory. The
-   validator reports check outcomes and scoring calls to the orchestrator on its own pipe
-   (trusted); the orchestrator replays them into `scoring.py`'s `Rubric`/`Score` tree.
-4. **Ends:** the case ends when the validator finishes. A runner crash or a timeout ends
-   it early: points earned stand, later checks are unevaluated, and the error says which
-   student call was running.
-5. **I/O cases and Python checks** don't use the link: the grader sends stdin and
-   compares outputs itself.
+   validator reports check outcomes and scoring calls to the orchestrator on its own pipe;
+   the orchestrator replays them into `scoring.py`'s `Rubric`/`Score` tree.
+7. **Ends:** the case ends when the validator finishes. A runner crash or timeout ends it
+   early: points earned stand, later checks are unevaluated, and the error names the
+   student call that was running.
+8. **I/O cases and Python checks** don't use the link: the grader sends stdin and compares
+   outputs itself.
 
-The runner server gains `exec(argv, stdin, limits, link_fd)`, `put` and `remove`
-(writing a case's runner copy into its scratch directory).
+The runner server gains `exec(argv, stdin, limits, link_fd)`, `put` and `remove`.
+
+### The reference: `EXPECT_SAME` and timing
+
+There's no build step to record into, so the reference runs where it's needed:
+
+- **In the same pod, before the student's cases.** For each case with `EXPECT_SAME` or a
+  timing test, the orchestrator compiles that case's runner copy against `/pedagog/solution`
+  and runs it with its validator, **both as `grader`** (the solution is trusted, and the
+  runner user must not read it). It keeps the values at each `EXPECT_SAME` occurrence, and
+  the reference's times, in memory for the student's run.
+- **Costs** one more compile and run per such case, which timing needed anyway. No storage
+  and no platform change.
+- **If the spike shows it's too slow:** keep the validation run's values with the build (a
+  generic "files a validation leaves for grading" feature in jobs, fetched by grading pods'
+  `fetch-context`). That is a platform change, so it waits until it's needed.
 
 ### The link protocol
 
@@ -220,19 +259,12 @@ Length-prefixed binary frames, in order, buffered both ways:
 | runner | `escaped(block, bytes)`: changed test data after a call |
 | both | `decision(line, kind, value)`: compared in lockstep |
 | runner | `ask(expr)`: needs a validator-only value; the validator answers |
-| runner | `timing(ns)`, `memory(stats)`, `sanitizer(report)` (◐, below) |
+| runner | `insecure(timing, memory, leaks)`: the insecure measurements |
+| runner | `sanitizer(report)` |
 | runner | `stdout_mark`: output so far belongs before this point, so the case's stdout interleaves student and test output at call boundaries |
 
 Malformed frames, unknown ids, or a value of the wrong type fail the case ("your program
 sent something the test didn't expect at insert_test.cpp:12").
-
-### Our own macros, not doctest
-
-The validator evaluates checks with `pedagog.hpp`'s macros, and the rewriter already knows
-each check's sides from Clang's AST, so it prints both values itself. Each process runs one
-test, so no test registry or runner is needed. What doctest would add (assert set,
-expression decomposition, test runner) is covered, and its macros would have to be
-rewritten anyway. Dropping it removes a dependency.
 
 ### Parity table
 
@@ -247,7 +279,7 @@ rewritten anyway. Dropping it removes a dependency.
 | `award`, `set`, `nil`, `attempt`, `check` block, step ids | `AWARD`, `SET`, `NIL`, `ATTEMPT`, `POINTS(n, reason) { }`, `step("id")`, `…_ON(item, …)` | each case is a check step |
 | `assert` with message → feedback | `EXPECT_*(…, "message")` | `message:` per case |
 | parametrize ids `id[param]` | `PEDAGOG_TEST_EACH` | one test per case |
-| stdout capture, 1 MiB | student output plus test output, interleaved at calls | the diff |
+| stdout capture, 1 MiB | student and test output, interleaved at calls | the diff |
 | `error`/`error-sanitized` | check values, crashes, sanitizer reports, sanitized | the diff |
 | `run.status: error` | the student's code doesn't compile | same |
 | fresh process per test | a runner and a validator per case | a process per case |
@@ -257,12 +289,12 @@ rewritten anyway. Dropping it removes a dependency.
 **Not clean, and what we do:**
 
 - **`award`/`set`/`nil`/`attempt` in I/O tests:** no code to call them; use a Python check.
-- **Computed metadata:** options must be constant expressions (Clang evaluates them);
+- **Computed metadata:** options must be constant expressions (libclang evaluates them);
   `PEDAGOG_TEST_EACH` covers loops.
-- **`isolation: in-process`:** meaningless for native tests; `hammer upload` warns that it
+- **`isolation: in-process`:** meaningless for C/C++ tests; `hammer upload` warns that it
   has no effect.
-- **New conveniences** (default all-or-nothing scoring, `EXPECT_SAME`, `EXPECT_AGREE`,
-  `EXPECT_CLAIM`, risk warnings) don't exist in Python yet (open question 2).
+- **New conveniences** (default all-or-nothing scoring, `EXPECT_SAME`, the insecure rule)
+  don't exist in Python yet (Q160, its own plan).
 
 ### Limits per case
 
@@ -282,35 +314,30 @@ rewritten anyway. Dropping it removes a dependency.
 - Crash reports name the signal in words, the student call that was running, what was
   printed, and the sanitizer's frames in the student's files only.
 - Counting wrappers (`operator new`/`delete`; `--wrap=malloc,free,calloc,realloc` for C)
-  record live blocks, peak and allocation sites in the runner.
-
-### Measurements in the runner (◐)
-
-Timing, `memory_usage`, `check_no_leaks`, `live_bytes` and sanitizer reports are measured
-in the student's process and sent, so a student could forge them. Using those helpers is the
-author choosing that risk (README marks them ◐). `Counted<T>` is not one of them: its
-comparisons are test code called back from student code, so they run in the validator and
-are counted there.
+  record live blocks, peak and allocation sites in the runner, for the insecure helpers.
 
 ### Security model
 
 - **What the runner contains:** the student's code, and its case's runner copy: the calls
   into the student's code with their arguments, control flow, and the values it needs. No
-  expected values, no other case, no validator-only values (they're asked for one at a
-  time, and only when the test's own flow needs them).
-- **What it can't read:** `/pedagog/tests`, `/pedagog/solution`, the validators and the
-  `EXPECT_SAME` recording (grader-only files), I/O expected outputs (never leave the
-  grader). It can't `ptrace` the validator (another uid).
+  expected values, no other case, no validator-only values (asked for one at a time, and
+  only when the test's own flow needs them).
+- **What it can't read:** `/pedagog/tests`, `/pedagog/solution`, the grader's work dir (the
+  rewritten validators, the compiled validators, the reference's values), I/O expected
+  outputs (they never leave the grader). It can't `ptrace` the validator (another uid).
 - **How forging fails:** there's no "passed" message; the validator decides every check
-  against values only it holds. Sending made-up values only helps if they're right, and
-  the runner never sees what right is. Diverging from the test's flow fails at the next
-  decision. Malformed frames fail the case.
-- **What's left:** the ◐ measurements, and the bits a test's own flow reveals by asking
-  (a guessing game reveals what it's meant to). A student can always break their own
-  grading.
+  against values only it holds. Made-up values only help if they're right, and the runner
+  never sees what right is. Diverging from the test's flow fails at the next decision.
+  Malformed frames fail the case.
+- **What's left is spelled `INSECURE_`:** measurements in the student's process, a student's
+  own yes/no, student-to-student comparisons, student-driven loops. Plus the bits a test's
+  own flow reveals by asking (a guessing game reveals what it's meant to). A student can
+  always break their own grading.
 - **The validator contains no student text:** stand-ins come from the starter, so a
   student header can't `#include "/pedagog/solution/…"` or `#embed` anything into a
   grader-run program. The runner copy compiles as `runner`, with only its own case present.
+- **libclang parses only the tests and the starter's headers,** as `grader`; never the
+  submission.
 - **Why no seccomp:** it would protect secrets in the runner, and there are none. uid
   separation and file modes guard the files, the pod's limits guard the node, and its
   network policy denies egress. Seccomp would add a policy to maintain without protecting
@@ -329,30 +356,24 @@ are counted there.
   didn't define) or the harness broke.
 - **I/O test:** one test per entry or case, each case a check step; the diff in `error`.
 - **Run error:** student code that doesn't compile → `run.status: error`, recorded by
-  pedagog as a `load` error with the diagnostics.
+  pedagog as a `load` error with the diagnostics. A static error in the tests is also a run
+  error, which fails validation with the file and line.
 - **Nested feedback:** parts become format-3 `parts`, unchanged.
 
 ### Validation
 
-At upload (the rewrite stage, and `hammer` locally):
+Static (in every run's rewrite, so validation and `hammer` locally both report them):
 
-- the static checks (errors) and risk warnings (Limits of unit tests, in the README);
+- the static checks and the insecure rule (README, "Limits of unit tests");
 - every name the tests call is declared in the interface; options are constant; test
   names unique per file;
 - every `.in` has a `.out`; every `cases.yaml` glob matches; no case in two tests.
 
-At build validation:
+In the validation run:
 
 - the solution compiles cleanly and passes everything not marked `expect(fail)`;
-- `EXPECT_SAME` recorded a value at every occurrence;
 - warnings: timing tests whose reference time at the largest size is under 50 ms; I/O
   tests worth no points.
-
-### Toolchains
-
-- gcc 13 brings ASan, UBSan and LSan (`libgcc-13-dev`); clang isn't needed in the image.
-  libclang lives only in the rewriter image.
-- valgrind is already a gcc addon.
 
 ## Worked examples
 
@@ -363,11 +384,11 @@ Students implement `AVL<K>` and a command interpreter (`insert 5`, `delete 5`, `
 
 ```text
 avl-cpp/
-  assignment.yml       # upload; toolchains [gcc:13, python:3.12]; framework pytest:3
+  assignment.yml       # upload; toolchains [python:3.12, gcc:13+pedagog-c-cpp:1]; framework pytest:3
   starter/  avl.hpp avl.tpp interpreter.hpp interpreter.cpp main.cpp Makefile samples/
   solution/ (the same files)
   tests/
-    native.yaml        # language c++17, sources ["*.cpp"], program main.cpp
+    c-cpp.yaml         # language c++17, sources ["*.cpp"], program main.cpp
     unit/
       checks.hpp           # is_avl(), height_bound(): the author's own helpers
       insert_test.cpp  rotation_test.cpp  delete_test.cpp
@@ -397,7 +418,7 @@ PEDAGOG_TEST("Rotations", points(8), number("1.2")) {
 }
 ```
 
-How it splits:
+How it splits (`pedagog-rewrite` shows both):
 
 - **runner copy:** `t.insert(30)` … ; `send(t.root()->key)`; `is_avl`'s field reads
   (`n->left`, `n->key`) are sent as they happen; the loop decisions are sent.
@@ -415,14 +436,14 @@ PEDAGOG_TEST("Find is O(log n) comparisons", points(4), number("3.1")) {
     });
 }
 
-PEDAGOG_TIMING_TEST("Insert is fast", sizes(1 << 14, 1 << 17), slack(4), points(2), number("3.2")) {
+INSECURE_TIMING_TEST("Insert is fast", sizes(1 << 14, 1 << 17), slack(4), points(2), number("3.2")) {
     AVL<int> t;
     for (int k : shuffled(n, 7)) t.insert(k);
 }
 
 // tests/unit/memory_test.cpp
 PEDAGOG_TEST("Destructor frees every node", points(4), number("4.1")) {
-    check_no_leaks([&] { AVL<int> t; for (int k : shuffled(500, 1)) t.insert(k); });
+    INSECURE_EXPECT_NO_LEAKS() { AVL<int> t; for (int k : shuffled(500, 1)) t.insert(k); }
 }
 ```
 
@@ -430,7 +451,8 @@ What students see for each outcome is in the README draft's "What students see".
 
 ### 2. UCF HSPT 2022 (contest problems, C or C++)
 
-Unchanged from the first revision: I/O only, so the rewriter isn't involved.
+I/O only, so the rewriter and libclang aren't involved; these come right after the I/O
+steps.
 
 ```text
 hspt22-<problem>/
@@ -439,7 +461,7 @@ hspt22-<problem>/
   starter/ README.md (credit)  <problem>.pdf  sample.in sample.out
   solution/<problem>.cpp
   tests/
-    native.yaml        # language: auto; defaults.stack_mb: 64
+    c-cpp.yaml         # language: auto; defaults.stack_mb: 64
     io/ cases.yaml  sample.in sample.out  judge.in judge.out
 ```
 
@@ -468,7 +490,7 @@ size_t mm_largest_free(void);
 
 ```c
 // tests/unit/policy_test.c
-#include <pedagog.h>      /* the C header */
+#include <pedagog.h>
 #include "mm.h"
 
 PEDAGOG_TEST("Best fit takes the smallest hole that fits", points(4), number("2.2")) {
@@ -489,93 +511,101 @@ PEDAGOG_TEST("Blocks are aligned", points(2), number("1.1")) {
 }
 ```
 
-- Pointer checks are null, identity (`== small`) or `EXPECT_ALIGNED`; a check like
-  `p < q` is refused.
-- **No overlaps:** the test writes a pattern into each block (escaped writes through
-  student pointers are remote writes in C) and checks it after later calls.
+- Pointer checks are null, identity (`== small`) or `EXPECT_ALIGNED`; `p < q` is refused.
+- **No overlaps:** the test writes a pattern into each block (writes through student
+  pointers are remote in C) and checks it after later calls.
 - **Coalescing:** fill the arena with 64-byte blocks, free two neighbours, and expect
   `mm_alloc(128)` to return the first one's address (only a coalesced hole fits it).
-- **Fragmentation:** traces with known peak live bytes; `mm_largest_free()` and the
-  highest address handed out give utilization, against the author's thresholds,
-  validated against the solution.
-- **Timed stress:** `PEDAGOG_TIMING_TEST` over 2¹⁴ to 2¹⁷ random operations, slack 8.
-- `memory_usage(...).malloc_calls == 0` (◐) checks the arena is used instead of `malloc`.
+- **Fragmentation:** traces with known peak live bytes; `mm_largest_free()` and the highest
+  address handed out give utilization, against the author's thresholds, validated against
+  the solution.
+- **Timed stress:** `INSECURE_TIMING_TEST` over 2¹⁴ to 2¹⁷ random operations, slack 8.
+- `pedagog_insecure_memory_usage(…).malloc_calls == 0` checks the arena is used instead of
+  `malloc`.
 
 ## Alternatives considered
 
 - **In-process checks reporting over fd 3** (the first revision). Simple, but the student's
-  code shares the process: it can read expected values and write "passed" lines. Rejected
-  for that.
+  code shares the process: it can read expected values and write "passed" lines.
 - **Observe and compare in-process:** the runner runs the whole test and records student
   values; a checker compares them afterwards. The test's flow would need the expected
-  values in the runner (an `if` on a check result), and flow that depends on student values
-  can't be checked afterwards. Rejected.
+  values in the runner, and flow that depends on student values can't be checked
+  afterwards.
 - **`RUN { }` / `VALIDATE { }` blocks written by authors.** Exact, but every test gets
-  harder to write, and a mistake leaks or breaks silently. The rewriter derives the same
-  split from ordinary code.
+  harder to write, and a mistake leaks or breaks silently.
 - **Compiler coverage instrumentation** to compare control flow. Sees branches taken, but
-  doesn't separate expected values from the runner. Rejected.
+  doesn't keep expected values out of the runner.
 - **A validator that re-runs the test against `solution/`** and compares. Diverges whenever
-  flow depends on student values, and every assignment would need a solution that's
-  deterministic in the same way. Rejected; the solution is used only for `EXPECT_SAME`.
+  flow depends on student values, and needs a solution that's deterministic in the same
+  way. The solution is used only for `EXPECT_SAME` and timing.
 - **Taint-based slicing** to decide what goes where. Over- or under-approximates (guesses);
-  the user asked for exact. Declarations in the interface files are exact.
-- **Seccomp on the runner.** Nothing secret to protect there (Security model).
+  declarations in the interface files are exact.
+- **Seccomp on the runner.** Nothing secret to protect there.
 - **Stand-ins from the student's headers.** The validator would contain student text (an
-  `#include` of the solution, `#embed`), and would rebuild per submission.
-- **The rewriter in Python** (libclang's Python bindings). Possible, but untyped AST
-  handling for this much code is fragile; Rust with clang-sys is typed and matches pedagog.
-  It's a separate image either way, so Python buys no packaging.
-- **doctest** (MIT; approved in Q74): no longer needed (Our own macros).
-- **GoogleTest (BSD-3-Clause, death tests), Criterion (MIT, forks per test), Catch2
-  (BSL-1.0):** all check inside the student's process, none splits tests, and each is a
-  compiled library to package for the Pis; death tests and Criterion's forks isolate
-  crashes, which our per-case processes already do.
+  `#include` of the solution, `#embed`).
+- **A build-time rewrite stage in pedagog's renderer** (the second revision). Would make
+  pedagog's renderer know about one test framework, and grading pods would depend on what
+  the image build did. Run time keeps pedagog agnostic and gives every place (validation,
+  grading, workspace, hammer) one code path.
+- **A rewriter image (ghcr) or bundled libclang.** A second artifact to pin and keep
+  multi-arch, and about 100 MB of libclang in every image. The OS's libclang package,
+  loaded at run time, is maintained by the distribution.
+- **C/C++ inside pedagog-pytest** (one package). Every Python assignment would carry
+  libclang, the Rust module and the headers.
+- **The rewriter in Python** (libclang's Python bindings). Untyped AST handling for this
+  much code is fragile; Rust with clang-sys is typed and matches pedagog.
+- **doctest** (approved in Q74): not needed once the validator evaluates checks itself.
+- **GoogleTest (BSD-3-Clause), Criterion (MIT), Catch2 (BSL-1.0):** all check inside the
+  student's process and none splits tests; their crash isolation is what our per-case
+  processes already give.
 - **A native runner instead of pytest:** a second results writer and scorer; parity would
   drift, and Python special checks would be impossible.
-- **valgrind only:** no recompilation, but 20–50× slower, which breaks timing and time
-  limits on the Pis. Kept as an opt-in per test.
+- **valgrind only:** 20–50× slower, which breaks timing and time limits on the Pis. Kept as
+  an opt-in per test.
 
 ## Open questions
 
-1. **◐ measurements:** treat using `check_no_leaks`, `memory_usage` or timing as accepting
-   the risk (recommended: the helper's name is the choice, documented), or require a
-   `_TRUSTING` spelling as for `EXPECT_AGREE`?
-2. **Python parity the other way:** port the new conveniences (default all-or-nothing
-   scoring, `EXPECT_SAME`, agree/claim warnings) to Python in 3.2.0, or in a later release?
-   Recommended: later, as its own plan.
-3. **The rewriter image's home:** a ghcr image pinned by digest in the pedagog-pytest
-   recipe (recommended, like registry interfaces), or a tarball ingredient that a stage
-   unpacks onto an Ubuntu 24.04 base?
+1. **The config's name.** `tests/c-cpp.yaml` (as above), or one generic file for every
+   language, `tests/pedagog.yaml` with a `c-cpp:` section? The generic file keeps one
+   place for a multi-language assignment; the per-language file makes it obvious which
+   package an assignment needs. Recommended: `c-cpp.yaml`, since each language is its own
+   addon.
+2. **Run-time cost on a Pi:** the rewrite, the validator compiles and the per-case compiles
+   happen in every grading pod. If the spike shows minutes rather than seconds, which first:
+   precompiled headers, caching the rewrite and validators per build (a jobs change), or
+   compiling cases in parallel?
 
 ## Rollback
 
-- Opt-in: only uploads whose tests have `native.yaml` get the rewrite stage or use the
-  module. Python assignments don't change.
-- The renderer's stage is behind that check; reverting the core PR removes it.
-- Pin `pedagog-pytest/3.yaml` back to 3.1.0 and remove the C/C++ examples. Assignments
-  built with 3.2.0 keep their images until rebuilt.
+- Opt-in: only tests with `c-cpp.yaml` use it, and only images with the addon carry it.
+  Python assignments don't change, and pedagog itself has no C/C++ code to revert.
+- Remove the `pedagog-c-cpp` recipe (and the gcc recipes' addon entry) and the examples;
+  pedagog-pytest 3.2.0's only change is finding the plugin, so it can stay, or its recipe
+  can go back to the 3.1.1 bundle.
 
 ## Steps (PRs)
 
-Hours are rough estimates for one person, including tests.
+Hours are **agent hours** (agents write the code and tests; for scale, three pedagog-pytest
+bug fixes with tests took an agent about 20 minutes). They'll be re-estimated after the
+spike (Q165).
 
 | # | Repo, branch | What | Hours |
 | --- | --- | --- | --- |
-| 0 | spike (not merged) | libclang 18 via clang-sys on aarch64 and x64 exposes every construct we need (binary operator kinds, `CXXOperatorCall`, lambdas, range-for, templates; what stays "unexposed" and the fallback); ASan on the Pis' kernels; LSan in a grading pod; link throughput on a Pi (messages/s, buffered); per-case compile time with sanitizers | 24 |
-| 1 | python-pytest `feat/native-exec` | runner `exec`/`put`/`remove`, limits, capped outputs, link fd passing | 12 |
-| 2 | python-pytest `feat/native-build` | `native.yaml`, compiling the student's code, diagnostics and their sanitizer, "Compiles cleanly" | 12 |
-| 3 | python-pytest `feat/native-io` | I/O folder, `cases.yaml` (items, parts, scoring), comparators, Python check functions | 12 |
-| 4 | python-pytest `feat/native-link` | `pedagog.hpp`/`pedagog.h`: macros, options, values, the link runtime for both sides, lockstep, framing | 32 |
-| 5 | python-pytest `feat/native-rewrite` | the rewriter: parse, classify by interface, both copies, hoisting, lockstep events, validator-only values and `ask`, escaped data, static checks and risk warnings, manifest | 70 |
-| 6 | python-pytest `feat/native-standins` | stand-ins from the interface: classes, templates, iterators, exceptions, callbacks, `operator<<`, plain data, lossless conversions, `auto` pinning | 45 |
-| 7 | python-pytest `feat/native-orchestrate` | per-case compile and launch, validator report → `scoring.py`, crashes, timeouts, stdout interleaving, results | 24 |
-| 8 | python-pytest `feat/native-c` | C tests: `EXPECT_EQ_N`, aborts/exits, remote pointers, `goto` events, struct serialization | 24 |
-| 9 | python-pytest `feat/native-measure` | `Counted<T>`, `count_ops`, `expect_grows_like`, memory wrappers, `guarded_arena`, timing and the reference build, valgrind | 24 |
-| 10 | python-pytest `feat/native-same` | `EXPECT_SAME` recording at build; `program`/`io_case`/`unit_case` fixtures; README from the reviewed draft; release 3.2.0 and the rewriter image (multi-arch CI) | 20 |
-| 11 | pedagog `feat/native-build-stage` | the renderer's rewrite stage and validator `RUN` step; `hammer upload`'s local checks through the rewriter image | 16 |
-| 12 | recipes | pin 3.2.0 and the image; examples `avl-cpp`, `allocator-c`; `hspt22-<problem>` one PR each (4 h each) | 24 + 4/problem |
-| 13 | pedagog `test/native-e2e` | submodule bumps (merge commits for recipes), ARCHITECTURE, an e2e grading `avl-cpp` in kind with a passing, a segfaulting, a forging and a non-compiling submission | 12 |
+| 0 | spike (not merged) | libclang 15 via clang-sys `runtime` on aarch64 and x86_64 exposes every construct (operator kinds from tokens, `CXXOperatorCall`, lambdas, range-for, templates; what stays unexposed); PyO3 abi3 wheel on aarch64; ASan on the Pis' kernels; LSan in a grading pod; link throughput on a Pi; per-case compile time and the run-time cost of rewrite + validators | 5 |
+| 1 | python-pytest `feat/c-cpp-package` | the `pedagog-c-cpp` package skeleton and plugin; pedagog-pytest 3.2.0's `run-tests` finding it, or failing with the addon's name | 3 |
+| 2 | python-pytest `feat/c-cpp-exec` | runner `exec`/`put`/`remove`, limits, capped outputs, link fd passing | 3 |
+| 3 | python-pytest `feat/c-cpp-build` | `c-cpp.yaml`, compiling the student's code, diagnostics and their sanitizer, "Compiles cleanly" | 3 |
+| 4 | python-pytest `feat/c-cpp-io` | I/O folder, `cases.yaml` (items, parts, scoring), comparators, Python check functions and fixtures; release pedagog-pytest 3.2.0 and pedagog-c-cpp 1.0.0 (I/O only) | 4 |
+| 5 | recipes | the `pedagog-c-cpp` addon recipe (libclang only once unit tests ship); `hspt22-<problem>`, one PR each | 2 + 1 per problem |
+| 6 | python-pytest `feat/c-cpp-link` | `pedagog.hpp`/`pedagog.h`: macros, options, values, the link runtime for both sides, lockstep, framing | 6 |
+| 7 | python-pytest `feat/c-cpp-rewrite` | the rewriter crate (`python` and `cli` features): parse, classify by interface, both copies, hoisting, lockstep events, validator-only values and `ask`, escaped data, static checks and the insecure rule, manifest; maturin wheels in the release workflow | 12 |
+| 8 | python-pytest `feat/c-cpp-standins` | stand-ins from the interface: classes, templates, iterators, exceptions, callbacks, `operator<<`, plain data, lossless conversions, `auto` pinning | 8 |
+| 9 | python-pytest `feat/c-cpp-orchestrate` | rewrite and validator compile at run time, per-case compile and launch, validator report → `scoring.py`, crashes, timeouts, stdout interleaving, results | 5 |
+| 10 | python-pytest `feat/c-cpp-c` | C tests: `EXPECT_EQ_N`, aborts/exits, remote pointers, `goto` events, struct serialization | 5 |
+| 11 | python-pytest `feat/c-cpp-measure` | `Counted<T>`, `count_ops`, `expect_grows_like`, the insecure helpers (memory, leaks, timing), `guarded_arena`, the in-pod reference run, `EXPECT_SAME`, valgrind | 5 |
+| 12 | python-pytest `feat/c-cpp-release` | README from the reviewed draft; pedagog-c-cpp 1.1.0 with unit tests | 2 |
+| 13 | recipes | the addon recipe with libclang 15; examples `avl-cpp` and `allocator-c` | 3 |
+| 14 | pedagog `test/c-cpp-e2e` | submodule bumps (merge commits for recipes), ARCHITECTURE, an e2e grading `avl-cpp` in kind with a passing, a segfaulting, a forging and a non-compiling submission | 3 |
 
-About 350 hours before the HSPT problems. Steps 1–3 don't depend on the rewriter and give
-I/O grading (all the contest problems) early.
+About 73 agent hours with four HSPT problems. Steps 1–5 give I/O grading and the contest
+problems before any of the rewriter exists.

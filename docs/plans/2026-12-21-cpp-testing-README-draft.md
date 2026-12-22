@@ -1,10 +1,10 @@
-# C and C++ tests (pedagog-pytest's native module)
+# pedagog-c-cpp
 
-> **Draft for review**, written as the README this module would ship with. Nothing here
+> **Draft for review**, written as the README this package would ship with. Nothing here
 > is built yet. Plan: [2026-12-21-cpp-testing.md](2026-12-21-cpp-testing.md).
 
-Tests for C and C++ assignments, with everything the Python helper has: rubric items,
-parts, extra credit, clamps, numbers, visibility, `solution_expect`, time limits and
+Tests for C and C++ assignments, with everything pedagog-pytest has for Python: rubric
+items, parts, extra credit, clamps, numbers, visibility, `solution_expect`, time limits and
 feedback. Three kinds, from least code to most:
 
 | Kind | You write | Good for |
@@ -22,12 +22,15 @@ for this; the few things it changes for you are under [Limits](#limits-of-unit-t
 ```yaml
 # assignment.yml
 environment:
-  toolchains: [gcc:13, python:3.12]   # the helper rides with python
+  toolchains: [python:3.12, gcc:13+pedagog-c-cpp:1]   # the addon brings this package
 testing:
   framework: pytest:3
 ```
 
-## Building: `tests/native.yaml`
+Without the `pedagog-c-cpp` addon, a run with C or C++ tests stops with a message saying to
+add it.
+
+## Building: `tests/c-cpp.yaml`
 
 ```yaml
 language: c++17          # c11 | c17 | c++17 | c++20 | auto (by extension: .c, .cpp)
@@ -48,6 +51,7 @@ warnings: ~              # { points: 2 } adds a "Compiles cleanly" test
   student's code" to the tests. It's read from the starter, never from the submission.
 - Cases run on the **sanitized build** (`-O1 -g -fsanitize=address,undefined`) unless they
   say `build(optimized)` (`-O2`); timing tests always use the optimized build.
+- `pedagog-rewrite tests/ out/` writes both programs of every test, to see what runs where.
 
 ## Unit tests
 
@@ -77,10 +81,8 @@ Every `EXPECT_` records a failure and goes on; its `REQUIRE_` form stops the tes
 | `EXPECT_EQ`, `_NE`, `_LT`, `_LE`, `_GT`, `_GE` | `EXPECT_EQ(t.height(), 3);` floats compare within a relative 1e-9 |
 | `EXPECT_EQ(a, b, within(tol))` | `EXPECT_EQ(mean(v), 2.5, within(1e-6));` |
 | `EXPECT_THAT(value, predicate)` | `EXPECT_THAT(t.keys(), same_items({1, 2, 3}));` `is_sorted()`, `within(x, tol)`, `contains(x)`, `all_of(pred)` |
-| `EXPECT_SAME(expr)` | `EXPECT_SAME(t.preorder());` equal to what the reference solution gave at this check |
+| `EXPECT_SAME(expr)` | `EXPECT_SAME(t.preorder());` equal to what the reference solution gives at this check |
 | `EXPECT_TRUE` / `EXPECT_FALSE` | `EXPECT_TRUE(is_avl(t.root()));` a yes/no your code computes |
-| `EXPECT_CLAIM(expr)` | `EXPECT_CLAIM(t.is_balanced());` a yes/no the student's code answers |
-| `EXPECT_AGREE(a, b)` | `EXPECT_AGREE(copy, t);` two student values, compared with their own `==` |
 | `EXPECT_THROWS_AS(expr, T)` / `EXPECT_NOTHROW(expr)` | `EXPECT_THROWS_AS(t.min(), std::out_of_range);` |
 | `EXPECT_ALIGNED(p, n)` | `EXPECT_ALIGNED(mm_alloc(7), 16);` |
 | `EXPECT_EQ_N(p, expected, n)` | C: `EXPECT_EQ_N(sorted, (int[]){1, 2, 3}, 3);` arrays whose length isn't in the type |
@@ -154,23 +156,36 @@ PEDAGOG_TEST_EACH(int n, (10, 1000, 100000), "Insert {n} keys", points(2), id("i
 | Helper | Example |
 | --- | --- |
 | `shuffled(n, seed)`, `random_ints(n, seed)` | the same values every run (`rand()`, `time()` and `std::random_device` in tests are seeded too, apart from the student's) |
-| `Counted<T>` | `AVL<Counted<int>> t;` a key that counts its comparisons, copies and moves |
+| `Counted<T>` | `AVL<Counted<int>> t;` a key that counts its comparisons, copies and moves, on your side |
 | `counting_less<T>` | `std::set<int, counting_less<int>> s;` the same, as a comparator |
 | `count_ops(…)` | `auto ops = count_ops([&] { t.find(5); }); EXPECT_LE(ops.comparisons, 40);` |
 | `expect_grows_like(model, sizes, fn)` | `expect_grows_like(log_n, sizes(1 << 10, 1 << 16), [&](size_t n) { return finds_cost(n); });` models `constant`, `log_n`, `n`, `n_log_n`, `n_squared`; `slack(x)`, default 2 |
-| `check_no_leaks(fn)` ◐ | `check_no_leaks([&] { AVL<int> t; fill(t, 100); });` fails if what `fn` allocated is still allocated, naming where |
-| `memory_usage(fn)` ◐ | `EXPECT_LT(memory_usage([&] { … }).peak_bytes, 1 << 20);` also `live_bytes`, `allocations`, `malloc_calls` |
 | `guarded_arena(bytes)` | `auto a = guarded_arena(1 << 20);` memory handed to the student whose surroundings crash on touch |
-| `follow(range)` | `for (int k : follow(t.keys())) EXPECT_GT(k, 0);` a loop the student's code drives (see Limits) |
 
-◐ Measured inside the student's process, so a student could report false numbers, as
-timing could. Count operations with `Counted<T>` where you can: that count is kept on your
-side.
+### Insecure checks
+
+Some things can only be measured or answered inside the student's process, so the
+student's code could fake them. Those spellings start with `INSECURE_` (macros),
+`insecure::` (C++) or `pedagog_insecure_` (C), so choosing one is choosing that risk.
+Using a plain spelling where only an insecure one fits is an upload error that names it.
+
+| Insecure form | Example | Because |
+| --- | --- | --- |
+| `INSECURE_EXPECT_EQ(a, b)` | `INSECURE_EXPECT_EQ(copy, t);` | both sides are the student's (compared with their own `==`) |
+| `INSECURE_EXPECT_TRUE(expr)` | `INSECURE_EXPECT_TRUE(t.is_balanced());` | a yes/no the student's code answers |
+| `insecure::follow(range)` | `for (int k : insecure::follow(t.keys())) EXPECT_GT(k, 0);` | the student's values drive the loop; it could run zero times |
+| `INSECURE_EXPECT_NO_LEAKS() { … }` | `INSECURE_EXPECT_NO_LEAKS() { AVL<int> t; fill(t, 100); }` | allocations are counted in the student's process |
+| `insecure::memory_usage(fn)` | `EXPECT_LT(insecure::memory_usage([&] { … }).peak_bytes, 1 << 20);` also `live_bytes`, `allocations`, `malloc_calls` | the same |
+| `INSECURE_TIMING_TEST` | below | the clock runs in the student's process |
+
+C spells the functions `pedagog_insecure_memory_usage(…)` and so on.
+
+Sanitizers aren't checks: a memory error found by one always fails the case.
 
 ### Timing tests
 
 ```cpp
-PEDAGOG_TIMING_TEST("Insert is O(log n)", sizes(1 << 14, 1 << 17), slack(4), points(4)) {
+INSECURE_TIMING_TEST("Insert is O(log n)", sizes(1 << 14, 1 << 17), slack(4), points(4)) {
     AVL<int> t;
     for (int k : shuffled(n, 7)) t.insert(k);    // only time inside the student's calls counts
 }
@@ -178,29 +193,32 @@ PEDAGOG_TIMING_TEST("Insert is O(log n)", sizes(1 << 14, 1 << 17), slack(4), poi
 
 Run at doubling sizes against the reference solution, built the same way and on the same
 machine. Passes if the student's time stays within `slack` of the reference's at each size
-and grows no faster.
+and grows no faster. Count operations with `Counted<T>` where you can: counts are exact,
+and kept on your side.
 
 ### C
 
-Tests for C assignments are written in C, the same way, with `#include <pedagog.h>`. Differences: `EXPECT_EQ_N` for
-arrays, `EXPECT_ABORTS`/`EXPECT_EXITS` instead of exceptions, and `setjmp`/`longjmp` are
-refused.
+Tests for C assignments are written in C, the same way, with `#include <pedagog.h>`.
+Differences: `EXPECT_EQ_N` for arrays, `EXPECT_ABORTS`/`EXPECT_EXITS` instead of
+exceptions, and `setjmp`/`longjmp` are refused.
 
 ## Limits of unit tests
 
-pedagog follows your code exactly; these are the few things it can't follow. Each is
-reported when you upload (and by `hammer` locally), never guessed.
+pedagog follows your code exactly; these are the few things it can't follow. Each is an
+upload error (also from `hammer` locally), never a guess.
 
-| Not allowed or warned | Do instead |
+| Refused | Do instead |
 | --- | --- |
-| A check that doesn't touch the student's code (error) | check the student's results; plain asserts about your own data belong in your helpers |
-| Comparing two student values with `EXPECT_EQ` (warning) | `EXPECT_AGREE`, which says you accept that both sides are theirs |
-| A student's yes/no worth points, like `EXPECT_TRUE(t.is_balanced())` (warning) | check it yourself (`is_avl(t.root())`), or `EXPECT_CLAIM` |
-| Checks in a loop the student's values drive, which might run zero times (warning) | loop over your own data, check the size first, or `follow(…)` |
-| Pointers in checks other than null, identity and `EXPECT_ALIGNED` (error) | compare what they point to |
-| `if`, loops or `return` inside your own macros (error) | write it out, or use a function |
-| Checks or test logic on threads other than the test's own (error) | student code may use threads; testing concurrency comes later |
-| A student value that doesn't fit the interface's type, e.g. `2.5` where it says `int` (fails the case, naming the function and both types) | |
+| A check that doesn't touch the student's code | check the student's results; asserts about your own data belong in your helpers |
+| `EXPECT_EQ` between two student values | `INSECURE_EXPECT_EQ` |
+| A student's yes/no worth points, like `EXPECT_TRUE(t.is_balanced())` | check it yourself (`is_avl(t.root())`), or `INSECURE_EXPECT_TRUE` |
+| Checks in a loop the student's values drive | loop over your own data, or `insecure::follow(…)` |
+| Pointers in checks other than null, identity and `EXPECT_ALIGNED` | compare what they point to |
+| `if`, loops or `return` inside your own macros | write it out, or use a function |
+| Checks or test logic on threads other than the test's own | student code may use threads; testing concurrency comes later |
+
+At run time, a student value that doesn't fit the interface's type (`2.5` where it says
+`int`) fails the case, naming the function and both types.
 
 ## I/O tests
 
@@ -252,7 +270,7 @@ Ordinary pedagog-pytest tests, with the student's program as a fixture:
 
 ```python
 from pedagog_pytest import Score, rubric_item
-from pedagog_pytest.native import io_case
+from pedagog_c_cpp import io_case
 
 @rubric_item("Prints any shortest route", points=10)
 def test_routes(score: Score, program):
@@ -280,12 +298,12 @@ def check(case, run) -> bool | str:                # True, or what's wrong
 - **Check whole values.** `EXPECT_EQ(t.inorder(), want)` catches more than checking the
   size and the first key.
 - **Check properties yourself, not the student's report of them.** Walk the tree with
-  your own `is_avl(t.root())` rather than trusting `t.is_balanced()`.
+  your own `is_avl(t.root())` rather than asking `t.is_balanced()`.
 - **Compare collections whole,** with `same_items` when order doesn't matter.
 - **Loop over your own data.** `for (int k : keys) EXPECT_TRUE(t.contains(k));` can't run
   zero times; a loop over the student's `t.keys()` can.
 - **Use `EXPECT_SAME` for long outputs** instead of pasting the reference's answer.
-- **Count, then time.** Operation counts are exact; time only what can't be counted.
+- **Count, then time.** Operation counts are exact and secure; timing is neither.
 - **One idea per test, numbered,** with a message on each check that says what's wrong in
   the student's terms.
 - **Keep secrets in your own variables.** Values that never reach the student's code stay
@@ -335,5 +353,5 @@ call". Students see only their own files in traces: never the tests' source or a
 
 ## Licences
 
-`pedagog.hpp` is MIT, so you can ship it in starters; the rest of pedagog-pytest is
-AGPL-3.0.
+`pedagog.hpp` and `pedagog.h` are MIT, so you can ship them in starters; the rest of
+pedagog-c-cpp is AGPL-3.0, like pedagog-pytest.
