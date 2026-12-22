@@ -404,6 +404,10 @@ pub struct MyResults {
     /// file, line and message).
     #[serde(default)]
     pub detail: Option<String>,
+    /// What the tests noted about the run (e.g. a module of theirs they
+    /// ignored), graded or not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     /// When graded.
     pub results: Option<crate::view::StudentView>,
     /// Which submission counts isn't said: their highest-scoring one counts,
@@ -633,6 +637,10 @@ pub struct BuildPage {
     #[serde(default)]
     pub upload_warnings: Vec<String>,
     pub validation_warnings: Vec<String>,
+    /// What the tests noted running the reference solution; a student whose
+    /// files are named the same gets the same notes.
+    #[serde(default)]
+    pub validation_notes: Vec<String>,
     pub build_ms: Option<i64>,
     pub validation_ms: Option<i64>,
     /// Each phase's log length, while its log is kept (`…/log?phase=`).
@@ -943,6 +951,9 @@ pub struct StaffStudentPage {
     pub earlier: Option<EarlierRun>,
     pub run_output: Option<String>,
     pub run_output_sanitized: Option<String>,
+    /// The run's notes, which the student sees too.
+    #[serde(default)]
+    pub notes: Vec<String>,
     #[serde(default)]
     pub warnings: Vec<String>,
     pub stages: Option<Vec<StageScore>>,

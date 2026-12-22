@@ -52,6 +52,10 @@ pub struct Run {
         skip_serializing_if = "String::is_empty"
     )]
     pub output_sanitized: String,
+    /// What students should know about the run that isn't a test's result,
+    /// e.g. a module of theirs the tests ignored (pedagog-pytest 3.1.1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -482,6 +486,14 @@ impl Results {
         warnings
     }
 
+    /// The run's notes for students, whether or not it completed.
+    pub fn notes(&self) -> &[String] {
+        self.run
+            .as_ref()
+            .map(|r| r.notes.as_slice())
+            .unwrap_or_default()
+    }
+
     /// What stopped the run, for students: the sanitized report, if the helper
     /// wrote one.
     pub fn run_error_for_students(&self) -> Option<&str> {
@@ -699,6 +711,7 @@ mod tests {
             status: RunStatus::Error,
             output: "SyntaxError".into(),
             output_sanitized: String::new(),
+            notes: vec![],
         });
         assert_eq!(r.run_error().as_deref(), Some("SyntaxError"));
         assert_eq!(r.run_error_for_students(), None, "nothing sanitized");
@@ -723,6 +736,36 @@ mod tests {
             v1.tests[0].error, "ImportError: no linked_list",
             "output reads as error"
         );
+    }
+
+    #[test]
+    fn run_notes_parse_and_are_kept_with_the_results() {
+        let none: Results = serde_json::from_str(V2).unwrap();
+        assert!(none.notes().is_empty(), "older helpers write none");
+        assert!(
+            !serde_json::to_string(&none).unwrap().contains("notes"),
+            "none stored"
+        );
+        let yaml = "\
+format: 3
+run:
+  status: complete
+  output: ''
+  notes:
+    - Your module _golden was ignored because a test helper has that name.
+summary: {score: 0, total: 0}
+tests: []
+";
+        let r: Results = serde_yaml::from_str(yaml).unwrap();
+        assert!(r.problems().is_empty(), "{:?}", r.problems());
+        assert_eq!(
+            r.notes(),
+            ["Your module _golden was ignored because a test helper has that name."]
+        );
+        let stored: Results = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        assert_eq!(stored.notes(), r.notes(), "stored as the results are");
+        let v1: Results = serde_yaml::from_str(EXAMPLE).unwrap();
+        assert!(v1.notes().is_empty(), "no run at all");
     }
 
     const EXAMPLE: &str = "\
