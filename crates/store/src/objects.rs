@@ -221,6 +221,13 @@ pub fn workspace_manifest_key(sha256: &str) -> String {
     format!("files/manifests/{sha256}.json")
 }
 
+/// Where an attempt's terminal record is kept: its latest checkpoint's, or
+/// its final one (never replaced).
+pub fn terminal_record_key(attempt: i64, finished: bool) -> String {
+    let which = if finished { "final" } else { "checkpoint" };
+    format!("terminal-records/{attempt}/{which}.json")
+}
+
 /// Object key for one phase's log of a build attempt (`build` or `validation`), gzipped.
 pub fn build_log_key(build: i64, phase: &str) -> String {
     format!("logs/builds/{build}/{phase}.log.gz")

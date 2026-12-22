@@ -1,6 +1,7 @@
 //! Postgres access (`feature = "db"`): generic pool/migration infra here, the
 //! per-domain queries in submodules (`accounts`, `builds`, `assignments`,
-//! `submissions`, `queue`, `sessions`, `snapshots`, `registries`).
+//! `submissions`, `queue`, `sessions`, `snapshots`, `terminals`,
+//! `registries`).
 
 use std::str::FromStr;
 
@@ -21,6 +22,7 @@ pub mod registries;
 pub mod sessions;
 pub mod snapshots;
 pub mod submissions;
+pub mod terminals;
 
 /// Max pooled connections for a single service replica.
 pub const MAX_CONNECTIONS: u32 = 5;

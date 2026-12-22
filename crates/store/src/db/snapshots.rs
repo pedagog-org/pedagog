@@ -311,7 +311,7 @@ pub async fn set_build_excludes<'e>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::db::sessions::tests::{starting, student, workspace};
     use crate::db::sessions::{self, Change, EndedHow, StopReason, start};
@@ -329,7 +329,11 @@ mod tests {
 
     /// A started (and admitted) attempt of a new student's: (assignment,
     /// user, attempt, session).
-    async fn running(pool: &PgPool, name: &str, host: &str) -> sqlx::Result<(i64, i64, i64, i64)> {
+    pub(crate) async fn running(
+        pool: &PgPool,
+        name: &str,
+        host: &str,
+    ) -> sqlx::Result<(i64, i64, i64, i64)> {
         let (a, build) = workspace(pool, "{}").await?;
         let user = student(pool, name).await?;
         let s = start(pool, &starting(a, user, build, host))
