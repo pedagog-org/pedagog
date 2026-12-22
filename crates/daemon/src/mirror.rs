@@ -136,6 +136,7 @@ impl Mirror {
             workspace_up: self.workspace_up,
             notices: self.notices.iter().cloned().collect(),
             files: self.files.clone(),
+            record: None,
         }
     }
 }
