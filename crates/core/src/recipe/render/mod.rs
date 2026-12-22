@@ -111,7 +111,7 @@ pub enum BuildPhase {
     Assignment,
     #[strum(serialize = "OS CLEANUP")]
     OsCleanup,
-    /// The test framework's options, when the assignment sets any.
+    /// The test framework's options (`{}` without any), with testing.
     #[strum(serialize = "FRAMEWORK OPTIONS")]
     FrameworkOptions,
     #[strum(serialize = "ASSIGNMENT FILES")]

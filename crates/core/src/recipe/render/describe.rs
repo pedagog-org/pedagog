@@ -179,13 +179,12 @@ fn runtime_node(
     }
     node.push(field("network", &network.to_string()));
     if let Some(t) = testing {
-        let options = match t.options {
-            Some(_) => format!("; options in {FRAMEWORK_OPTIONS}"),
-            None => String::new(),
-        };
         node.push(field(
             "testing",
-            &format!("{} (isolation: {}{options})", t.framework, t.isolation),
+            &format!(
+                "{} (isolation: {}; options in {FRAMEWORK_OPTIONS})",
+                t.framework, t.isolation
+            ),
         ));
     }
     node
@@ -582,7 +581,9 @@ Assignment: hw1
             "{out}"
         );
         assert!(
-            out.contains("testing: pytest:1 (isolation: process)"),
+            out.contains(
+                "testing: pytest:1 (isolation: process; options in /pedagog/framework.yaml)"
+            ),
             "{out}"
         );
         if let ImageSpec::Full { testing, .. } = &mut spec {

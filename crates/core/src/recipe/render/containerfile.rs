@@ -23,7 +23,7 @@ impl Render for Containerfile {
     //   3. toolchain    — each requested toolchain, in listed order
     //   4. assignment   — the assignment's own build steps
     //   5. os_cleanup   — OS build cleanup
-    //   6. framework options — `/pedagog/framework.yaml`, when the assignment sets any
+    //   6. framework options — `/pedagog/framework.yaml` (`{}` without options), with testing
     //   7. files        — archive starter/tests/solution; last, so editing tests
     //                     only rebuilds this layer
     // Then runtime metadata: EXPOSE ports, then USER + ENTRYPOINT (see render_runtime).
@@ -99,12 +99,14 @@ fn render_phases(to: &mut String, plan: &BuildPlan, from: FromSource) {
     render_phase(to, BuildPhase::OsCleanup, &[&plan.os_cleanup]);
 }
 
-/// Writes the framework's options, unread, where its `run-tests` finds them.
-/// In the session stage on a workspace, so the grading image has them too.
+/// Writes the framework's options, unread, where its `run-tests` finds them:
+/// `{}` when the assignment sets none, so authors always find the file. In the
+/// session stage on a workspace, so the grading image has them too.
 fn render_framework_options(to: &mut String, testing: Option<&Testing>) {
-    let Some(yaml) = testing.and_then(|t| t.options.as_deref()) else {
+    let Some(testing) = testing else {
         return;
     };
+    let yaml = testing.options.as_deref().unwrap_or("{}\n");
     let _ = writeln!(
         to,
         "\n# ===== PHASE: {} =====",
@@ -833,7 +835,7 @@ mod tests {
     }
 
     #[test]
-    fn an_upload_gets_framework_options_and_no_options_means_no_file() {
+    fn an_upload_gets_framework_options_and_no_options_means_an_empty_map() {
         let out = with_options(
             false,
             "{ id: c-cpp:1, options: { defaults: { stack_mb: 64 } } }",
@@ -843,11 +845,23 @@ mod tests {
             written_options(&with_options(false, "{ id: c-cpp:1, options: {} }")),
             "{}\n"
         );
-        for absent in ["c-cpp:1", "{ id: c-cpp:1 }"] {
-            let out = with_options(true, absent);
-            assert!(!out.contains("FRAMEWORK OPTIONS"), "{absent}: {out}");
-            assert!(!out.contains(FRAMEWORK_OPTIONS), "{absent}: {out}");
+        for absent in ["pytest:3", "c-cpp:1", "{ id: c-cpp:1 }"] {
+            assert_eq!(
+                written_options(&with_options(true, absent)),
+                "{}\n",
+                "{absent}"
+            );
         }
+        let mut spec =
+            full_spec(&["code-server"], vec![], NetworkSpec::Allow).with_files(all_files());
+        if let ImageSpec::Full { testing, .. } = &mut spec {
+            *testing = None;
+        }
+        let out = Containerfile::render(&spec, &opts(None, FromSource::PrebuiltBase)).to_string();
+        assert!(
+            !out.contains(FRAMEWORK_OPTIONS),
+            "no framework, no file: {out}"
+        );
     }
 
     #[test]

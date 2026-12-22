@@ -15,7 +15,7 @@ Every assignment image is built in this order. Each phase is one or more `RUN` l
 | 3 | **TOOLCHAIN** | Each toolchain in the order listed, each followed by its addons; what a toolchain requires comes before it | Toolchain recipes `steps` |
 | 4 | **ASSIGNMENT** | The assignment's own build steps | Assignment `environment.steps` |
 | 5 | **OS CLEANUP** | Package caches and other build leftovers removed | OS recipe `hooks.build.cleanup` |
-| 6 | **FRAMEWORK OPTIONS** | `testing.framework`'s `options`, as YAML → `/pedagog/framework.yaml` (root, `0644`); skipped without `options` | `assignment.yml` |
+| 6 | **FRAMEWORK OPTIONS** | `testing.framework`'s `options`, as YAML → `/pedagog/framework.yaml` (root, `0644`); `{}` without `options`; skipped without `testing:` | `assignment.yml` |
 | 7 | **ASSIGNMENT FILES** | `starter/` → `/pedagog/starter` (root, read-only); on `upload`, also `tests/` and `solution/` → `/pedagog/tests`, `/pedagog/solution` (`grader:grader`, `0700`) | The archive's directories (`files:` in `assignment.yml` names them) |
 | — | **RUNTIME** | `EXPOSE` ports, `USER student`, exec-form `ENTRYPOINT` (none on `upload`: it has no session) | Platform recipe `entrypoint` / `ports` |
 | 8 | **GRADING FILES** | `workspace` only: `tests/` and `solution/` → `/pedagog/tests`, `/pedagog/solution` (`grader:grader`, `0700`), in the `grading` stage | The archive's directories |
