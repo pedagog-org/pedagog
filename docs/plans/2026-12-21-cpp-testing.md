@@ -25,7 +25,7 @@ surface this plan builds and the first thing to review.
 - **The docs are stale here.** ARCHITECTURE's "Supported Test Frameworks" lists Catch2 and
   cargo test as handled, and its YAML schema shows `type: catch2` with `build:`/`binary:`;
   `Testing` (`crates/core/src/recipe/assignment.rs`) refuses those keys, and only
-  `pytest:N` exists. This plan corrects that section (step 9).
+  `pytest:N` exists. This PR corrects those sections.
 
 ## Decisions (approved in Q63)
 
@@ -45,6 +45,31 @@ surface this plan builds and the first thing to review.
 - **Easy to author:** unit tests in C++ only, with metadata macros; I/O tests as a folder
   convention; Python only for special checks.
 
+## Decisions (answered on review, 2026-12-21)
+
+- **The README draft stays as written;** it becomes the module's README in step 7.
+- **The C++ header is MIT** (`pedagog_pytest/native/include/`), so authors can ship it in
+  starters; the rest of pedagog-pytest stays AGPL-3.0.
+- **Version 3.2.0:** additive, results format 3 unchanged.
+- **Assignments list `python:3.12` next to `gcc:13`;** the helper rides with python, with no
+  resolver change.
+- **Build settings live in `tests/native.yaml`;** pedagog core doesn't change.
+- **Leaks at exit are reported, not failed** (`leaks: report` by default); points for memory
+  management come from `check_no_leaks`.
+- **I/O cases with no `cases.yaml` are worth 0 points** (pass/fail only), like an
+  undecorated Python test. Validation warns about I/O tests worth no points.
+- **The timing reference build compiles on each grading run** for now; its cost on a Pi is
+  measured in the spike, and baking it into the image can come later.
+- **`pedagog-test` for students comes later,** after the first course run.
+- **An optional "Compiles cleanly" test:** `warnings: { points: 2 }` in `native.yaml` adds a
+  test that passes when the student's files compile without warnings.
+- **A spike comes first** (step 0): ASan on the Pis' aarch64 kernels (39-bit address space)
+  and LeakSanitizer under the grading pod's seccomp profile. If LSan can't run there,
+  `leaks:` falls back to the counting wrappers.
+- **HSPT problems:** the public packet and judge data are used, one assignment per problem,
+  with the problem's pages from the packet as a PDF in the starter and credit in the
+  assignment's and the starter's READMEs (Q66).
+
 ## Design
 
 ### Where it lives
@@ -62,7 +87,7 @@ surface this plan builds and the first thing to review.
   and parity would drift. See Alternatives.
 - **The assignment lists python beside gcc** (`toolchains: [gcc:13, python:3.12]`): the
   helper rides with the first toolchain that offers it (`resolve/mod.rs`), and only python
-  does. No resolver change. (Open question 6.)
+  does. No resolver change. (Decided.)
 
 ### One engine for every language (parity)
 
@@ -94,7 +119,7 @@ they do in Python.
 | `@rubric(R, id, name)` | `PEDAGOG_RUBRIC_TEST(R, name, id(..))` | `items:` | |
 | `Rubric` + `item(...)` | `PEDAGOG_RUBRIC(R, item(...), ...)` | `items: [{name, points, cases}]` | |
 | `part(name, points, worth, id, clamp, extra_credit, score, feedback, rubric)` | `part(member, R, name, points(..), worth(..), ...)` | `parts:` under an item | up to 8 levels |
-| undecorated test: pass/fail, 0 of 0 | `PEDAGOG_TEST(name)` | `points: 0` | I/O default is 1 point (open question 9) |
+| undecorated test: pass/fail, 0 of 0 | `PEDAGOG_TEST(name)` | `points: 0` | also the I/O default, with no `cases.yaml` |
 | `@number` | `number("1.1")` | `number:` | same sort order |
 | `@visibility(level)` / per part incl. `name=` | `visibility(after_end)`, `visibility(error(hidden), name(hidden))`, `hidden(..)` | `visibility:` | same defaults |
 | `@solution_expect(Expect.FAIL)` | `expect(fail)` | `expect: fail` | |
@@ -145,7 +170,7 @@ tests/
 ```
 
 - `native.yaml` lives in `tests/`, not `assignment.yml`: the test framework owns it, and
-  pedagog core needs no change (open question 7).
+  pedagog core needs no change (decided).
 - pytest collects `unit/*.cpp` and `io/` through `pytest_collect_file`, so all three kinds
   share one run, one numbering and one results file.
 
@@ -213,8 +238,8 @@ The pod's own limits stay the backstop; a case that hits them makes the run an
   function`; no addresses, harness or libstdc++ frames, or absolute paths; compiler
   diagnostics for their files only, capped at 20; doctest's decomposed values without the
   test's expression text.
-- **Leaks:** LeakSanitizer at exit adds a report to the case (`leaks: report`, the default)
-  or fails it (`leaks: fail`). Points for memory management come from `check_no_leaks`,
+- **Leaks:** LeakSanitizer at exit adds a report to the case (`leaks: report`, the default,
+  decided) or fails it (`leaks: fail`). Points for memory management come from `check_no_leaks`,
   which uses the counting wrappers, so they don't depend on LSan.
 - **Counting wrappers:** the header replaces global `operator new`/`delete`; for C,
   `-Wl,--wrap=malloc,--wrap=free,--wrap=calloc,--wrap=realloc` on the student's objects.
@@ -243,8 +268,8 @@ The pod's own limits stay the backstop; a case that hits them makes the run an
    about 9× against 64×, so the default separates them. Feedback is one step per size:
    "n = 131072: 41 ms (reference 12 ms) ✓".
 
-The reference build costs one more compile of the timing files per grading run (open
-question 10).
+The reference build costs one more compile of the timing files per grading run (decided
+for now; measured in the spike).
 
 ### Security model
 
@@ -267,13 +292,13 @@ solution, and can only break its own grading. For compiled code:
   - the manifest comes from the grader's parse of the source, not the binary, so a
     student can't change points, items, clamps or visibility, only claim checks;
   - group by disclosure: a file is one binary, and validation warns when a file mixes tests
-    whose stdout or error are visible with ones where they aren't (open question 4);
+    whose stdout or error are visible with ones where they aren't (open question 3);
     restricted files run last, with sweeps;
   - a compile error in a file shows with that file's error visibility, since a student
     header could `#embed` the file and print it through `static_assert`;
   - the submission's source is in staff's hands: a cheat that writes the protocol is in
     plain sight, and a scan could flag submissions mentioning the harness's names or fd 3
-    (open question 3);
+    (open question 2);
   - I/O tests and special checks are judged in the grader, as strong as Python's isolation.
 - **Docs say it plainly:** the README's Security section, and ARCHITECTURE.
 
@@ -418,6 +443,7 @@ PEDAGOG_TEST("Space is O(n)", points(2), number("4.2")) {
 defaults: { compare: lines, timeout: 2 }
 tests:
   - cases: "*"            # basic, mixed, empty: a test each, 1 point
+    points: 1
     number: "6"
   - name: Large random session
     cases: "hidden/*"
@@ -593,35 +619,16 @@ PEDAGOG_TEST("Freeing neighbours coalesces them", points(4), number("3.1")) {
 
 ## Open questions
 
+Still being discussed with the user:
+
 1. **doctest as a dependency:** MIT, one header, vendored in pedagog-pytest and pinned by
-   sha256; slow-moving (2.4.x). Approve it, or prefer our own header or utest.h?
-2. **The header's licence:** pedagog-pytest is AGPL-3.0. Authors may want to ship
-   `pedagog/test.hpp` in starters so students can run visible tests. License `include/`
-   MIT (doctest already is)? Recommended: yes.
-3. **Self-reported unit-test results:** accept with the mitigations above and say so in the
-   docs, or also add a scan that flags submissions mentioning the harness? Recommended:
-   docs now; the scan later, flag only, never auto-fail.
-4. **A unit file mixing disclosure levels:** warn (recommended: easier to author) or refuse?
-5. **Version:** 3.2.0 (additive, recommended) or 4.0.0?
-6. **Python in C images:** list `python:3.12` in the assignment (recommended for now), or
-   have gcc recipes offer the helper and install python themselves?
-7. **Build settings:** `tests/native.yaml` (recommended: no core change) or `testing:` keys
-   in `assignment.yml`?
-8. **Leaks at exit:** report (recommended; points come from `check_no_leaks`) or fail?
-9. **I/O cases with no `cases.yaml`:** 1 point each (recommended: easy to author), or
-   0 points like an undecorated Python test?
-10. **Timing's reference build:** compile it every grading run (recommended to start;
-    measure the cost on a Pi), or later bake it into the image with a build hook?
-11. **HSPT redistribution:** the packet and judge data are public, with credit in both
-    READMEs. Is the recipes repo public, and should we ask UCF before committing judge
-    data and PDFs there? Which exact source do we cite?
-12. **Spike risks on the Pis:** ASan on the nodes' kernels (aarch64, 39-bit address space)
-    and LeakSanitizer under the grading pod's seccomp profile. If LSan can't run there,
-    `leaks:` falls back to the counting wrappers.
-13. **Students running visible tests in a workspace:** a `pedagog-test` command over the
-    same module? Later, after the first course run.
-14. **Compiler warnings:** shown nowhere today. Add an optional "Compiles cleanly" test
-    (`warnings: { points: 2 }`)?
+   sha256; slow-moving (2.4.x). It gives the assert set and expression decomposition
+   (`CHECK(a == b)` showing both values). Approve it, or prefer our own header or utest.h?
+2. **Self-reported unit-test results:** student code linked with the tests can read that
+   test file and claim its own checks passed. Accept with the mitigations above and say so
+   in the docs, or also add a scan that flags submissions mentioning the harness?
+   Recommended: docs now; the scan later, flag only, never auto-fail.
+3. **A unit file mixing disclosure levels:** warn (recommended: easier to author) or refuse?
 
 ## Rollback
 
@@ -655,5 +662,5 @@ PEDAGOG_TEST("Freeing neighbours coalesces them", points(4), number("3.1")) {
 8. **recipes:** pin the 3.2.0 bundle; examples `avl-cpp`, `allocator-c`, then
    `hspt22-<problem>` one PR each.
 9. **pedagog:** submodule bumps (merge commits, not squash, for recipes), ARCHITECTURE's
-   testing sections corrected, and an e2e that grades `avl-cpp` in kind, including a
+   native-module docs, and an e2e that grades `avl-cpp` in kind, including a
    segfaulting and a non-compiling submission.

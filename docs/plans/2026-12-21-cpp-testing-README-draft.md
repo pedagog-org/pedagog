@@ -198,7 +198,7 @@ tests/io/
 ```
 
 Every `.in` with a `.out` is a case, run once on its own. With no `cases.yaml`, each case
-is a test worth 1 point, compared line by line.
+is a pass/fail test worth 0 points (like an undecorated Python test), compared line by line.
 
 ```yaml
 # tests/io/cases.yaml
