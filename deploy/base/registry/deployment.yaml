@@ -5,6 +5,9 @@ metadata:
   namespace: pedagog-data
 spec:
   replicas: 1
+  # One pod on a ReadWriteOnce volume: stop the old one before the new starts.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: registry
