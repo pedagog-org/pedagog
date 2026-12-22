@@ -5,16 +5,19 @@
 
 Tests for C and C++ assignments, with everything the Python helper has: rubric items,
 parts, extra credit, clamps, numbers, visibility, `solution_expect`, time limits and
-feedback. Three ways to write them, from least code to most:
+feedback. Three kinds, from least code to most:
 
 | Kind | You write | Good for |
 | --- | --- | --- |
-| **I/O tests** | `tests/io/NAME.in` and `NAME.out`, and optionally `cases.yaml` | programs that read stdin and print: contest problems, command interpreters |
-| **Unit tests** | C++ in `tests/unit/*.cpp` | calling functions and classes directly, in C or C++ |
+| **I/O tests** | `tests/io/NAME.in` and `NAME.out`, optionally `cases.yaml` | programs that read stdin and print: contest problems, interpreters |
+| **Unit tests** | ordinary C or C++ tests in `tests/unit/` | calling the student's functions and classes directly |
 | **Special checks** | Python in `tests/test_*.py` | outputs with several right answers, custom judges |
 
-Every test case runs in its own process as the unprivileged `runner` user, with limits on
-time, memory and output. A crash fails only that case.
+Write unit tests as you normally would. pedagog splits each one into two programs: a
+**runner**, which holds the student's code and runs only the calls into it, and a
+**validator**, which holds your expected values and decides every check. The student's
+code never sees what you expect, and can't claim a check passed. You don't mark anything
+for this; the few things it changes for you are under [Limits](#limits-of-unit-tests).
 
 ```yaml
 # assignment.yml
@@ -26,93 +29,100 @@ testing:
 
 ## Building: `tests/native.yaml`
 
-The student's code is compiled once, with fixed flags, before any test runs. If it doesn't
-compile, the run stops with one clear message (the compiler's errors in their files); no
-test is run.
-
 ```yaml
 language: c++17          # c11 | c17 | c++17 | c++20 | auto (by extension: .c, .cpp)
-sources: ["*.cpp"]       # the student's files to compile
+sources: ["*.cpp"]       # the student's files; compiled once per submission
 program: main.cpp        # has main(): used by I/O tests, left out of unit tests
-flags: [-Wall]           # added to the fixed flags
+interface: ~             # default: the starter's headers. Else e.g. tests/interface.hpp
+flags: [-Wall]
 link: [-lm]
-defaults:                # per case; each test can override
-  timeout: 10            # seconds
-  memory_mb: 256
-  output_kb: 1024        # stdout and stderr each
-  stack_mb: 8
+defaults: { timeout: 10, memory_mb: 256, output_kb: 1024, stack_mb: 8 }
 sanitizers: fail         # fail | report | off  (AddressSanitizer + UBSan)
 leaks: report            # fail | report | off  (LeakSanitizer at exit)
+warnings: ~              # { points: 2 } adds a "Compiles cleanly" test
 ```
 
-Each case runs on the **sanitized build** (`-O1 -g -fsanitize=address,undefined`) unless it
-asks for the **optimized build** (`-O2`; `build: optimized`), which timing tests always use.
+- If the student's code doesn't compile, nothing runs, and they see the compiler's errors
+  for their own files.
+- **The interface** is what students implement: every name declared in it is "the
+  student's code" to the tests. It's read from the starter, never from the submission.
+- Cases run on the **sanitized build** (`-O1 -g -fsanitize=address,undefined`) unless they
+  say `build(optimized)` (`-O2`); timing tests always use the optimized build.
 
 ## Unit tests
 
 ```cpp
 // tests/unit/insert_test.cpp
-#include <pedagog/test.hpp>
-#include "avl.hpp"                       // the student's header
+#include <pedagog.hpp>
+#include "avl.hpp"
 
-PEDAGOG_TEST("Insert keeps balance", points(10), id("insert"), number("1.1")) {
+PEDAGOG_TEST("Insert keeps keys in order", points(5), number("1.1")) {
     AVL<int> t;
-    score.check(4, "ascending inserts", [&] {
-        for (int i = 0; i < 100; ++i) t.insert(i);
-        REQUIRE_MESSAGE(is_avl(t), "the tree is out of balance after inserting 0..99");
-    });
-    score.check(6, "1000 random inserts", [&] { /* ... */ });
-}
-
-PEDAGOG_TEST("Empty tree has height 0") {    // no points: pass/fail only, 0 of 0
-    CHECK(AVL<int>().height() == 0);
+    for (int k : {5, 3, 8}) t.insert(k);
+    EXPECT_EQ(t.size(), 3);
+    EXPECT_EQ(t.inorder(), std::vector<int>{3, 5, 8}, "inorder() should list keys sorted");
 }
 ```
 
-A test is one rubric item, scored through `score`, like `@rubric_item`. Asserts are
-[doctest](#licences)'s: `CHECK` (record and go on), `REQUIRE` (stop the test),
-`CHECK_EQ`, `CHECK_THROWS_AS`, `REQUIRE_MESSAGE` and the rest. A failed assert's message
-becomes feedback; its values go to the error.
+A test with `points` and no scoring calls earns all of them when every check passes. A
+test without `points` is pass/fail, worth 0.
+
+### Checks
+
+Every `EXPECT_` records a failure and goes on; its `REQUIRE_` form stops the test (or the
+`POINTS` block it's in). An optional last argument is a message, shown as feedback.
+
+| Check | Example |
+| --- | --- |
+| `EXPECT_EQ`, `_NE`, `_LT`, `_LE`, `_GT`, `_GE` | `EXPECT_EQ(t.height(), 3);` floats compare within a relative 1e-9 |
+| `EXPECT_EQ(a, b, within(tol))` | `EXPECT_EQ(mean(v), 2.5, within(1e-6));` |
+| `EXPECT_THAT(value, predicate)` | `EXPECT_THAT(t.keys(), same_items({1, 2, 3}));` `is_sorted()`, `within(x, tol)`, `contains(x)`, `all_of(pred)` |
+| `EXPECT_SAME(expr)` | `EXPECT_SAME(t.preorder());` equal to what the reference solution gave at this check |
+| `EXPECT_TRUE` / `EXPECT_FALSE` | `EXPECT_TRUE(is_avl(t.root()));` a yes/no your code computes |
+| `EXPECT_CLAIM(expr)` | `EXPECT_CLAIM(t.is_balanced());` a yes/no the student's code answers |
+| `EXPECT_AGREE(a, b)` | `EXPECT_AGREE(copy, t);` two student values, compared with their own `==` |
+| `EXPECT_THROWS_AS(expr, T)` / `EXPECT_NOTHROW(expr)` | `EXPECT_THROWS_AS(t.min(), std::out_of_range);` |
+| `EXPECT_ALIGNED(p, n)` | `EXPECT_ALIGNED(mm_alloc(7), 16);` |
+| `EXPECT_EQ_N(p, expected, n)` | C: `EXPECT_EQ_N(sorted, (int[]){1, 2, 3}, 3);` arrays whose length isn't in the type |
+| `EXPECT_ABORTS(expr)` / `EXPECT_EXITS(expr, code)` | C: `EXPECT_ABORTS(stack_pop(&s));` |
+
+Any other exception that escapes a test fails it, naming the exception.
+
+### Scoring
+
+| Call | Example |
+| --- | --- |
+| `POINTS(n, reason) { … }` | `POINTS(3, "1000 random inserts") { … }` earns 3 if every check inside passes; a failure ends only the block |
+| `POINTS(n, reason, step("id"))` | names the step, to follow it across runs |
+| `AWARD(n, reason)` | `AWARD(FULL);` `AWARD(-1, "one global");` |
+| `SET(n, reason)` | `SET(0.5 * FULL);` replaces the total (shows in the trace) |
+| `NIL()` | no points, no feedback, not attempted |
+| `ATTEMPT()` | marks attempted-work extra credit attempted |
+| `…_ON(item, …)` | `POINTS_ON(stable, 1, "equal keys") { … }`, `AWARD_ON(a4.col, 0.5)`: on a rubric item or part |
+
+Points earned before a crash or timeout stand.
 
 ### Test options
 
-Every option is a literal (the grader reads them from your source, so it knows each
-test's points even when the student's code doesn't link).
+Options are constant expressions.
 
 | Option | Example | Default |
 | --- | --- | --- |
 | `points(n)` | `points(10)` | 0: pass/fail only |
-| `id("x")` | `id("insert")` | none |
-| `number("x")` | `number("1.1")` | unnumbered, after numbered ones |
+| `id("x")` / `number("x")` | `id("insert")`, `number("1.1")` | none; unnumbered tests come last |
 | `visibility(level)` | `visibility(after_end)` | `visible`, but `error` `after_end` |
-| `visibility(part(level), ...)` | `visibility(error(hidden), stdout(after_end), name(hidden))` | |
+| `visibility(part(level), …)` | `visibility(error(hidden), stdout(after_end), name(hidden))` | |
 | `hidden()` / `hidden(level)` | `hidden(after_publish)`: score hidden until results are released | |
 | `expect(fail)` | the reference solution should fail this one | `expect(pass)` |
-| `timeout(s)` | `timeout(2)`; `0` disables (the run's deadline still applies) | `defaults.timeout` |
-| `memory_mb(n)` | `memory_mb(64)` | `defaults.memory_mb` |
-| `build(optimized)` / `build(valgrind)` | run on the `-O2` build, or under valgrind memcheck (20× the time limit) | sanitized |
-| `clamp(lo, hi)` | `clamp(unbounded, 0)` for a penalty item | `clamp(0, full)` |
-| `extra_credit(kind)` | `extra_credit(bonus)` or `extra_credit(attempted_work)` | none |
+| `timeout(s)`, `memory_mb(n)` | `timeout(2)`; `0` disables (the run's deadline still applies) | `defaults` |
+| `build(kind)` | `build(optimized)`, `build(valgrind)` (memcheck, 20× the time limit) | sanitized |
+| `clamp(lo, hi)` | `clamp(unbounded, 0)` for a penalty | `clamp(0, FULL)` |
+| `extra_credit(kind)` | `extra_credit(bonus)`, `extra_credit(attempted_work)` | none |
 
 Levels: `visible`, `hidden`, `after_end`, `after_publish`. Parts: `score`, `feedback`,
 `stdout`, `error`, `name`.
 
-### Scoring calls
-
-On `score`, or on any item or part of a rubric:
-
-| Call | Example |
-| --- | --- |
-| `check(points, reason, fn)` | `score.check(3, "1000 values", [&] { REQUIRE(sorted(v)); });` adds 3 if `fn` finishes; a failed assert is recorded and the test goes on, ending as failed |
-| `check(points, reason, step("id"), fn)` | `score.check(1, "empty", step("empty"), [&] { ... });` names the step |
-| `award(points, reason)` | `score.award(full);` `score.award(-1, "one global");` |
-| `set(points, reason)` | `score.set(fraction * 4);` replaces the total (shows in the trace) |
-| `nil()` | `score.nil();` no points, no feedback, not attempted |
-| `attempt()` | `scores.reverse.attempt();` marks attempted-work extra credit attempted |
-
-Awards made before a crash or timeout stand.
-
-### Rubrics and parts
+### Rubrics, parts, and one test per value
 
 ```cpp
 PEDAGOG_RUBRIC(Sorting,
@@ -120,71 +130,77 @@ PEDAGOG_RUBRIC(Sorting,
     item(stable,  "keeps equal elements in order", points(1), extra_credit(bonus)),
     item(late,    "late-file penalty", clamp(unbounded, 0)));
 
-PEDAGOG_RUBRIC_TEST(Sorting, "sort()", id("sort"), number("2")) {
-    scores.correct.check(1, "empty list", [&] { REQUIRE(sort({}).empty()); });
-    scores.correct.check(3, "1000 values", [&] { REQUIRE(is_sorted(sort(data))); });
+PEDAGOG_RUBRIC_TEST(Sorting, "sort()", id("sort")) {
+    POINTS_ON(correct, 4, "1000 values") { EXPECT_THAT(sort(data), is_sorted()); }
 }
 
-PEDAGOG_RUBRIC(Bases, part(col, ColumnSpace, "Column space", feedback(after_end)));
 PEDAGOG_RUBRIC(PartB,
     part(a2, Bases, "A2", worth(2)),              // Bases rescaled to 2 points
     part(a4, Bases, "A4 (given)", points(0.5)));  // 0.5 of its own, plus Bases
-```
 
-`item(...)` and `part(...)` take the options above plus `worth(n)` (parts), and
-`score(level)` / `feedback(level)` to hide a part longer than its test. Parts nest up to 8
-levels.
-
-### One test per value
-
-```cpp
 PEDAGOG_TEST_EACH(int n, (10, 1000, 100000), "Insert {n} keys", points(2), id("insert-n")) {
     AVL<int> t;
     for (int k : shuffled(n, 7)) t.insert(k);
-    REQUIRE(t.size() == n);
+    EXPECT_EQ(t.size(), n);
 }
 ```
 
-Three tests, each in its own process: ids `insert-n[10]`, `insert-n[1000]`, `insert-n[100000]`.
+`item` and `part` take the options above, plus `worth(n)` (parts) and `score(level)` /
+`feedback(level)` to hide a part longer than its test. Parts nest 8 levels.
+`PEDAGOG_TEST_EACH` makes one test per value, each in its own process (`insert-n[10]`, …).
 
 ### Helpers
 
 | Helper | Example |
 | --- | --- |
+| `shuffled(n, seed)`, `random_ints(n, seed)` | the same values every run (`rand()`, `time()` and `std::random_device` in tests are seeded too, apart from the student's) |
 | `Counted<T>` | `AVL<Counted<int>> t;` a key that counts its comparisons, copies and moves |
-| `count_ops(fn)` | `auto ops = count_ops([&] { t.find(5); }); CHECK(ops.comparisons <= 40);` |
 | `counting_less<T>` | `std::set<int, counting_less<int>> s;` the same, as a comparator |
-| `expect_grows_like(model, sizes, fn)` | `expect_grows_like(log_n, sizes(1 << 10, 1 << 16), [&](size_t n) { return ops_per_find(n); });` |
-| `check_no_leaks(fn)` | `check_no_leaks([&] { AVL<int> t; fill(t, 100); });` fails if anything `fn` allocated is still allocated |
-| `memory_usage(fn)` | `auto m = memory_usage([&] { ... }); CHECK(m.peak_bytes < 1 << 20);` also `live_bytes`, `allocations`, `malloc_calls` |
-| `live_bytes()` | inside a measurement: bytes allocated and not freed so far |
-| `guarded_arena(bytes)` | `auto a = guarded_arena(1 << 20);` memory whose surroundings crash on touch (for allocators) |
-| `shuffled(n, seed)` / `random_ints(n, seed)` | the same values on every run |
+| `count_ops(…)` | `auto ops = count_ops([&] { t.find(5); }); EXPECT_LE(ops.comparisons, 40);` |
+| `expect_grows_like(model, sizes, fn)` | `expect_grows_like(log_n, sizes(1 << 10, 1 << 16), [&](size_t n) { return finds_cost(n); });` models `constant`, `log_n`, `n`, `n_log_n`, `n_squared`; `slack(x)`, default 2 |
+| `check_no_leaks(fn)` ◐ | `check_no_leaks([&] { AVL<int> t; fill(t, 100); });` fails if what `fn` allocated is still allocated, naming where |
+| `memory_usage(fn)` ◐ | `EXPECT_LT(memory_usage([&] { … }).peak_bytes, 1 << 20);` also `live_bytes`, `allocations`, `malloc_calls` |
+| `guarded_arena(bytes)` | `auto a = guarded_arena(1 << 20);` memory handed to the student whose surroundings crash on touch |
+| `follow(range)` | `for (int k : follow(t.keys())) EXPECT_GT(k, 0);` a loop the student's code drives (see Limits) |
 
-Models for `expect_grows_like`: `constant`, `log_n`, `n`, `n_log_n`, `n_squared`, with
-`slack(x)` (default 2) for how far the measured growth may exceed the model's.
+◐ Measured inside the student's process, so a student could report false numbers, as
+timing could. Count operations with `Counted<T>` where you can: that count is kept on your
+side.
 
 ### Timing tests
 
-Timed against the reference solution, built the same way and run on the same machine, at
-doubling sizes. A test passes if the student's time stays within `slack` of the
-reference's at each size and grows no faster.
-
 ```cpp
 PEDAGOG_TIMING_TEST("Insert is O(log n)", sizes(1 << 14, 1 << 17), slack(4), points(4)) {
-    AVL<int> t;                       // n is the size; timer measures CPU time
-    auto keys = shuffled(n, 7);
-    timer.measure([&] { for (int k : keys) t.insert(k); });
+    AVL<int> t;
+    for (int k : shuffled(n, 7)) t.insert(k);    // only time inside the student's calls counts
 }
 ```
 
-Counting operations (`count_ops`) is exact and noise-free; prefer it, and time only what
-can't be counted.
+Run at doubling sizes against the reference solution, built the same way and on the same
+machine. Passes if the student's time stays within `slack` of the reference's at each size
+and grows no faster.
 
-### C code
+### C
 
-Test C the same way, from C++: include the student's header in `extern "C" { }` if it
-doesn't do so itself. Set `language: c17`; the tests still compile as C++.
+Tests for C assignments are written in C, the same way, with `#include <pedagog.h>`. Differences: `EXPECT_EQ_N` for
+arrays, `EXPECT_ABORTS`/`EXPECT_EXITS` instead of exceptions, and `setjmp`/`longjmp` are
+refused.
+
+## Limits of unit tests
+
+pedagog follows your code exactly; these are the few things it can't follow. Each is
+reported when you upload (and by `hammer` locally), never guessed.
+
+| Not allowed or warned | Do instead |
+| --- | --- |
+| A check that doesn't touch the student's code (error) | check the student's results; plain asserts about your own data belong in your helpers |
+| Comparing two student values with `EXPECT_EQ` (warning) | `EXPECT_AGREE`, which says you accept that both sides are theirs |
+| A student's yes/no worth points, like `EXPECT_TRUE(t.is_balanced())` (warning) | check it yourself (`is_avl(t.root())`), or `EXPECT_CLAIM` |
+| Checks in a loop the student's values drive, which might run zero times (warning) | loop over your own data, check the size first, or `follow(…)` |
+| Pointers in checks other than null, identity and `EXPECT_ALIGNED` (error) | compare what they point to |
+| `if`, loops or `return` inside your own macros (error) | write it out, or use a function |
+| Checks or test logic on threads other than the test's own (error) | student code may use threads; testing concurrency comes later |
+| A student value that doesn't fit the interface's type, e.g. `2.5` where it says `int` (fails the case, naming the function and both types) | |
 
 ## I/O tests
 
@@ -193,34 +209,28 @@ tests/io/
   cases.yaml        # optional
   basic.in          # the program's stdin
   basic.out         # the stdout it must print
-  hidden/big.in
-  hidden/big.out
+  hidden/big.in     hidden/big.out
 ```
 
-Every `.in` with a `.out` is a case, run once on its own. With no `cases.yaml`, each case
-is a pass/fail test worth 0 points (like an undecorated Python test), compared line by line.
+Every `.in` with a `.out` is a case, run on its own. With no `cases.yaml`, each case is a
+pass/fail test worth 0 points (like an undecorated Python test), compared line by line.
 
 ```yaml
 # tests/io/cases.yaml
-defaults:
-  compare: lines          # exact | lines | tokens | float(1e-6) | check_routes.py::check
-  timeout: 2
+defaults: { compare: lines, timeout: 2 }
 tests:
-  - cases: "basic*"       # one test per case, named after it, ids io[basic1], ...
+  - cases: "basic*"       # one test per case, named after it: io[basic1], ...
     points: 1
-    number: "1"
   - name: Judge data      # one test for all its cases
     cases: "hidden/*"
     points: 10
-    scoring: all          # all | each (points split evenly); default each
+    scoring: all          # all | each (points split evenly; default)
     visibility: { stdout: hidden, error: hidden }
     build: optimized
-    memory_mb: 256
   - name: Contest problem # items and parts, as in a rubric
     items:
       - { name: samples, cases: "sample*", points: 0 }
       - { name: judge data, cases: "judge*", points: 10, scoring: all }
-      - { name: large input, cases: "large*", points: 2, extra_credit: bonus }
 ```
 
 | Key | Meaning |
@@ -229,18 +239,16 @@ tests:
 | `name` | one test for all matched cases; without it, one test per case (`{case}` in a name is the case) |
 | `id`, `number`, `points`, `visibility`, `expect`, `timeout`, `memory_mb`, `build`, `clamp`, `extra_credit` | as in unit tests |
 | `scoring` | `each`: every case is worth its share; `all`: points only when every case passes |
-| `items` / `parts` | a rubric: each with `name`, `cases`, `points`, and the keys above; parts nest |
-| `compare` | `exact`; `lines` (ignores trailing spaces and blank lines at the end); `tokens` (any whitespace); `float(tol)`; or a Python check |
+| `items` / `parts` | a rubric: each with `name`, `cases`, `points` and the keys above; parts nest |
+| `compare` | `exact`; `lines` (ignores trailing spaces and blank lines at the end); `tokens`; `float(tol)`; or a Python check, `check_routes.py::check` |
 | `exit_code` | `0` (default: anything else fails) or `any` |
 | `args` | command-line arguments |
 
-Each case is a step of its test's feedback, named after the case; the difference goes to
-the error.
+Each case is a step of its test's feedback; the difference goes to the error.
 
 ## Special checks (Python)
 
-For anything the folder can't say. A test here is an ordinary pedagog-pytest test, with
-the student's program as a fixture:
+Ordinary pedagog-pytest tests, with the student's program as a fixture:
 
 ```python
 from pedagog_pytest import Score, rubric_item
@@ -254,39 +262,51 @@ def test_routes(score: Score, program):
         with score.check(points=5, reason=name):
             run.require_ok()                       # a crash, timeout or exit code fails here
             assert is_shortest_route(case.input, run.stdout), "not a shortest route"
-```
 
-Or, from `cases.yaml`, a check function (`compare: check_routes.py::check`):
-
-```python
-def check(case, run) -> bool | str:   # True, or a message saying what's wrong
+# or, from cases.yaml (compare: check_routes.py::check):
+def check(case, run) -> bool | str:                # True, or what's wrong
     return is_shortest_route(case.input, run.stdout) or "not a shortest route"
 ```
 
 | Python helper | Example |
 | --- | --- |
 | `program` fixture | `program.run(stdin=b"insert 5\n", args=["-v"], timeout=2, memory_mb=64, build="optimized")` |
-| `Run` | `run.stdout`, `run.stderr`, `run.exit_code`, `run.signal`, `run.timed_out`, `run.sanitizer_report`, `run.cpu_seconds`, `run.require_ok()` |
-| `io_case(name)` | `case.input`, `case.expected` (bytes) |
-| `unit_case(file, name)` | `unit_case("insert_test.cpp", "Insert keeps balance").run()` reuses a C++ case's result in a Python rubric |
+| `Run` | `.stdout`, `.stderr`, `.exit_code`, `.signal`, `.timed_out`, `.sanitizer_report`, `.cpu_seconds`, `.require_ok()` |
+| `io_case(name)` | `.input`, `.expected` (bytes) |
+| `unit_case(file, name)` | `unit_case("insert_test.cpp", "Insert keeps keys in order").run()`: a unit test's result, inside a Python rubric |
+
+## Writing effective tests
+
+- **Check whole values.** `EXPECT_EQ(t.inorder(), want)` catches more than checking the
+  size and the first key.
+- **Check properties yourself, not the student's report of them.** Walk the tree with
+  your own `is_avl(t.root())` rather than trusting `t.is_balanced()`.
+- **Compare collections whole,** with `same_items` when order doesn't matter.
+- **Loop over your own data.** `for (int k : keys) EXPECT_TRUE(t.contains(k));` can't run
+  zero times; a loop over the student's `t.keys()` can.
+- **Use `EXPECT_SAME` for long outputs** instead of pasting the reference's answer.
+- **Count, then time.** Operation counts are exact; time only what can't be counted.
+- **One idea per test, numbered,** with a message on each check that says what's wrong in
+  the student's terms.
+- **Keep secrets in your own variables.** Values that never reach the student's code stay
+  on your side automatically, even in an `if`.
 
 ## What students see
 
 The same five parts as Python tests (`score`, `feedback`, `stdout`, `error`, `name`).
-Illustrative, as `hammer results show` would print them:
+Illustrative:
 
 ```text
-1.1  Insert keeps balance                         10 / 10
-     ✓ ascending inserts (4)   ✓ 1000 random inserts (6)
+1.1  Insert keeps keys in order                    5 / 5
 
 1.2  Rotations                                     4 / 8
      ✓ right rotation (4)
      ✗ left-right rotation (4): the root should be 20 after inserting 30, 10, 20
-     Error: insert_test.cpp:41: CHECK( 10 == 20 ) failed
+     Error: rotation_test.cpp:41: t.root()->key was 10, expected 20
 
 1.4  Delete rebalances                             2 / 6
      ✓ delete a leaf (2)
-     Crashed: heap-use-after-free (AddressSanitizer)
+     Crashed in your code during t.remove(5) (delete_test.cpp:30): heap-use-after-free
        avl.cpp:88, in AVL<int>::remove_node(Node*, int)
        avl.cpp:121, in AVL<int>::remove(int)
      Printed before it crashed: removing 5
@@ -298,28 +318,22 @@ Illustrative, as `hammer results show` would print them:
      ✗ nothing left allocated (4): 3 blocks (144 bytes) still allocated
        allocated at avl.cpp:42, in AVL<int>::insert(int)
 
+2.1  Height after deletes                          0 / 2
+     Your program went a different way than the test at delete_test.cpp:57 (while):
+     its memory may be corrupted.
+
 io[basic2]                                         0 / 1
      Error: line 4 differs
        expected: 7 3 12
        printed:  7 12 3
 ```
 
-If the code doesn't compile, nothing runs, and students see the compiler's messages for
-their own files: `avl.cpp:57:12: error: 'heigth' was not declared in this scope`. A
-link error names what's missing: "your code doesn't define `AVL<int>::remove(int)`,
-which the tests call".
-
-Students see only their own files in traces and diagnostics: never the tests' source,
-the harness's frames, or addresses.
-
-## Security
-
-Unit tests are compiled into one program with the student's code, so that code can read
-the test file it's linked with and could report results of its own. It can't read any
-other test file, the I/O expected outputs, or the solution. Put tests whose details must
-stay hidden in their own file (validation warns about a file that mixes them). I/O tests
-and special checks are judged outside the student's process.
+Code that doesn't compile: "The tests couldn't run with your code", then their compiler
+errors (`avl.cpp:57:12: error: 'heigth' was not declared in this scope`). A missing
+function is named: "your code doesn't define `AVL<int>::remove(int)`, which the tests
+call". Students see only their own files in traces: never the tests' source or addresses.
 
 ## Licences
 
-The header (`pedagog/test.hpp`) builds on doctest (MIT), included with it.
+`pedagog.hpp` is MIT, so you can ship it in starters; the rest of pedagog-pytest is
+AGPL-3.0.
