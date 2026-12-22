@@ -28,6 +28,10 @@ _Avoid_: Rerun, re-evaluate
 Said of results graded on a build that isn't the assignment's current build, even when that build's files are identical. Outdated results still count until the submission is regraded.
 _Avoid_: Stale, old results
 
+**Run note**:
+Something the tests tell a student about their whole run rather than one test, such as a module of theirs the tests ignored because a test helper has its name. Students always see their run's notes.
+_Avoid_: Run warning, message
+
 **Score-only test**:
 A test whose score students see, but not its name or details.
 _Avoid_: Partially hidden test
