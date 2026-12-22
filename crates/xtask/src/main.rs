@@ -1690,6 +1690,78 @@ metadata:
         }
     }
 
+    /// Every YAML document under `deploy/`, with its `kind` and `metadata.name`.
+    fn deploy_docs() -> Vec<(String, String, String)> {
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.extension().is_some_and(|x| x == "yaml") {
+                    out.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(&root().join("deploy"), &mut files);
+        let mut docs = Vec::new();
+        for f in files {
+            let text = std::fs::read_to_string(&f).unwrap();
+            for doc in text.split("\n---\n") {
+                let kind = doc.lines().find_map(|l| l.strip_prefix("kind: "));
+                let name = doc
+                    .lines()
+                    .skip_while(|l| *l != "metadata:")
+                    .find_map(|l| l.strip_prefix("  name: "));
+                if let (Some(kind), Some(name)) = (kind, name) {
+                    docs.push((
+                        kind.trim().to_owned(),
+                        name.trim().to_owned(),
+                        doc.to_owned(),
+                    ));
+                }
+            }
+        }
+        docs
+    }
+
+    // RWO is per node, so a rolling update can run two pods on one volume.
+    #[test]
+    fn deployments_on_a_read_write_once_volume_recreate() {
+        let docs = deploy_docs();
+        let rwo: Vec<&str> = docs
+            .iter()
+            .filter(|(kind, _, doc)| {
+                kind == "PersistentVolumeClaim" && doc.contains("ReadWriteOnce")
+            })
+            .map(|(_, name, _)| name.as_str())
+            .collect();
+        assert!(rwo.contains(&"postgres-pvc"), "{rwo:?}");
+        let mut checked = Vec::new();
+        for (kind, name, doc) in &docs {
+            let claims_rwo = doc.lines().any(|l| {
+                l.trim()
+                    .strip_prefix("claimName: ")
+                    .is_some_and(|c| rwo.contains(&c.trim()))
+            });
+            if kind != "Deployment" || !claims_rwo {
+                continue;
+            }
+            assert!(
+                doc.contains("\n  strategy:\n    type: Recreate\n"),
+                "{name} mounts a ReadWriteOnce volume but isn't Recreate"
+            );
+            checked.push(name.as_str());
+        }
+        for (kind, name, doc) in &docs {
+            if kind == "Deployment" && checked.contains(&name.as_str()) {
+                assert!(!doc.contains("RollingUpdate"), "a patch makes {name} roll");
+            }
+        }
+        checked.sort_unstable();
+        assert_eq!(checked, ["postgres", "registry"]);
+    }
+
     #[test]
     fn images_are_named_after_their_file() {
         assert_eq!(
