@@ -467,7 +467,10 @@ A platform param marked `runtime: true` isn't baked into the image: it's resolve
 - **Refused at load:** another type, a name that can't be an environment variable, runtime params on a platform without a session, and any build step, entrypoint or port that uses one (`{terminal}`: its value isn't known at build).
 - **Shown generically:** the tab lists them from those fields alone; Pedagog never needs to know what one means.
 
-The workspace platform's are `file_uploads` and `file_downloads` (default off, grouped as File transfer) and `terminal` (default on). Its entrypoint is `/usr/local/bin/pedagog-start`, which refuses to start without `true` or `false` for each, adds `--disable-file-uploads`/`--disable-file-downloads` to code-server's arguments for those off, and makes `/usr/local/bin/pedagog-shell` the shell. That's the student's login shell too: it runs bash only while `PEDAGOG_PARAM_TERMINAL` is `true`. Like the `nologin` shell it replaces, it blocks the terminal's default shell, not a terminal profile a student points at `/bin/bash` themselves; only a code-server patch would close that.
+The workspace platform's are `file_uploads` and `file_downloads` (default off, grouped as File transfer) and `terminal` (default on). Its entrypoint is `/usr/local/bin/pedagog-start`, which refuses to start without `true` or `false` for each, adds `--disable-file-uploads`/`--disable-file-downloads` to code-server's arguments for those off, and makes `/usr/local/bin/pedagog-shell` the shell. That's the student's login shell too: it runs bash only while `PEDAGOG_PARAM_TERMINAL` is `true`. Like the `nologin` shell it replaces, it blocks the terminal's default shell, not a terminal profile a student points at `/bin/bash` themselves. The fork's policy patch makes the terminal-profile settings
+(`terminal.integrated.defaultProfile.linux`, `automationProfile.linux`, `profiles.linux`)
+lockable by `policy.json`; the recipes set them to `pedagog-shell` with terminal records
+(sessions step 8c).
 
 ### Toolchains and Addons
 
@@ -541,12 +544,18 @@ ingredients:
   - output: code-server.deb
     files:
       linux-arm64:
-        sha256: 19831ffc…
-        github: { repo: pedagog-org/code-server, asset: code-server_4.127.0-pedagog.1_arm64.deb, tag: v4.127.0-pedagog.1 }
+        sha256: 3b1c99d2…
+        github: { repo: pedagog-org/code-server, asset: code-server_4.151.0-pedagog.1_arm64.deb, tag: v4.151.0-pedagog.1 }
       linux-x64:
-        sha256: 92a1b4a3…
-        github: { repo: pedagog-org/code-server, asset: code-server_4.127.0-pedagog.1_amd64.deb, tag: v4.127.0-pedagog.1 }
+        sha256: fba7fd09…
+        github: { repo: pedagog-org/code-server, asset: code-server_4.151.0-pedagog.1_amd64.deb, tag: v4.151.0-pedagog.1 }
 ```
+
+- **code-server releases:** pedagog runs its fork pedagog-org/code-server
+  (`v<upstream>-pedagog.N`), pinned by sha256 in recipes' `platforms/ubuntu-22/workspace.yaml`.
+  To merge upstream, cut, audit, publish or roll back a release, see
+  [`PEDAGOG-RELEASING.md`](https://github.com/pedagog-org/code-server/blob/main/PEDAGOG-RELEASING.md)
+  in the fork.
 
 - **Name release assets exactly:** an exact `asset` downloads straight from the release
   (`github.com/<repo>/releases/download/<tag>/<asset>`). A pattern (`*`) needs GitHub's API
@@ -675,7 +684,7 @@ its `Cargo.lock`, so nothing changes in the interface's repo.
   signature that doesn't match is an answer (`Verified::Mismatch`), not an error.
 - **Targets** are Pedagog's (`linux-arm64`, `linux-x64`, `any`); the registry maps each
   to its own variant and names it on the file. Toolchain and platform versions
-  (`python: 3.12`, `vscode: 1.127.0`) go in the context's `requires`, not the target.
+  (`python: 3.12`, `vscode: 1.151.0`) go in the context's `requires`, not the target.
   The context's `missing` (not sent when empty) is the recipe's list of packages the
   registry lacks, each with `why` and an optional `remedy`, for the interface's notes.
   `core`'s ingredient `Target` is to adopt this one.
@@ -763,14 +772,14 @@ its `Cargo.lock`, so nothing changes in the interface's repo.
   target; `ID@VERSION` pins one, and one that doesn't fit is an error naming the newest
   that does. The context's `requires` comes from the recipes: the registry recipe's
   `context.requires` (`vscode: "{platform.vscode}"`) filled from the platform it needs
-  (`provides: { vscode: "1.127.0" }`); platforms that disagree, or no recipes, need
+  (`provides: { vscode: "1.151.0" }`); platforms that disagree, or no recipes, need
   `--requires K=V` (advanced, hidden from `-h`, applied over the recipes' values). The
   targets default to `linux-x64` and `linux-arm64`; `--target` narrows them, and
   through an instance a lock leaving out the instance's target is warned about. The
   context is read from the local recipes (`HAMMER_RECIPES`, `--recipes`) on both paths
   for now; reading the instance's comes with locks (step 5).
   hammer prints what it chose (`ms-python.python@2026.14.0 (newest that fits VS Code
-  1.127.0)`), then the lock with the dependencies it pulled in, then the registry's
+  1.151.0)`), then the lock with the dependencies it pulled in, then the registry's
   notes as warnings, on both paths; a note's later lines are indented under its first:
 
   ```text
@@ -813,7 +822,7 @@ warning "packages aren't installed yet: <names>" (`hammer plan` shows it too).
   range; `reason`: `licence`, `security`, `broken`, `end-of-life`; `note`; `since`),
   `cleared` (`signal`, the exact `value` reviewed, `since`, `by`, `note`) and
   `alternatives`. A recipe may only yank or clear.
-- **Platform recipes** declare `provides` (`vscode: "1.127.0"`) for registries' context.
+- **Platform recipes** declare `provides` (`vscode: "1.151.0"`) for registries' context.
 - **`resolve_packages`** finds each package's registry and checks it: the platform the
   registry needs; its toolchain, inferred when the assignment selects exactly one
   (addons count), otherwise named; an exact version; no yank; not listed twice for one
