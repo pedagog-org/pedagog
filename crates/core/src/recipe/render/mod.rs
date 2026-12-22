@@ -27,6 +27,9 @@ pub enum LayerSource {
     Toolchain {
         tc: ToolchainRef,
         origins: Vec<ToolchainOrigin>,
+        /// Not picked by the assignment: added for the toolchains requiring
+        /// it, at the newest version they all accept.
+        newest_accepted: bool,
     },
     Assignment(AssignmentId),
     OsCleanup(OsId),
@@ -38,17 +41,32 @@ impl LayerSource {
         match self {
             LayerSource::Os(id) => format!("OS: {id}"),
             LayerSource::Platform(kind) => format!("Platform: {kind}"),
-            LayerSource::Toolchain { tc, origins } => {
-                let addon_of: Vec<String> = origins
+            LayerSource::Toolchain {
+                tc,
+                origins,
+                newest_accepted,
+            } => {
+                let why: Vec<String> = origins
                     .iter()
-                    .filter(|o| matches!(o, ToolchainOrigin::AddonOf(_)))
+                    .filter(|o| !matches!(o, ToolchainOrigin::TopLevel))
                     .map(ToString::to_string)
                     .collect();
-                if addon_of.is_empty() {
-                    format!("Toolchain: {tc}")
-                } else {
-                    format!("Toolchain: {tc} ({})", addon_of.join(", "))
+                let mut label = format!("Toolchain: {tc}");
+                if !why.is_empty() {
+                    label.push_str(&format!(" ({})", why.join(", ")));
                 }
+                if *newest_accepted {
+                    let requirers = origins
+                        .iter()
+                        .filter(|o| matches!(o, ToolchainOrigin::RequiredBy(_)))
+                        .count();
+                    label.push_str(if requirers > 1 {
+                        " (newest they accept)"
+                    } else {
+                        " (newest it accepts)"
+                    });
+                }
+                label
             }
             LayerSource::Assignment(id) => format!("Assignment: {id}"),
             LayerSource::OsCleanup(id) => format!("OS Cleanup: {id}"),
@@ -56,12 +74,13 @@ impl LayerSource {
     }
 }
 
-/// Why a toolchain is in the image: listed directly, or chosen as an addon of
-/// another toolchain.
+/// Why a toolchain is in the image: listed directly, chosen as an addon of
+/// another toolchain, or required by one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolchainOrigin {
     TopLevel,
     AddonOf(ToolchainRef),
+    RequiredBy(ToolchainRef),
 }
 
 impl std::fmt::Display for ToolchainOrigin {
@@ -69,6 +88,7 @@ impl std::fmt::Display for ToolchainOrigin {
         match self {
             ToolchainOrigin::TopLevel => f.write_str("listed directly"),
             ToolchainOrigin::AddonOf(parent) => write!(f, "addon of {parent}"),
+            ToolchainOrigin::RequiredBy(requirer) => write!(f, "required by {requirer}"),
         }
     }
 }

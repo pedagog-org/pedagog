@@ -339,7 +339,11 @@ mod tests {
 
     fn toolchain(r: &str, origins: Vec<ToolchainOrigin>) -> Layer {
         layer(
-            LayerSource::Toolchain { tc: tc(r), origins },
+            LayerSource::Toolchain {
+                tc: tc(r),
+                origins,
+                newest_accepted: false,
+            },
             &[Some("Install")],
         )
     }

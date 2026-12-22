@@ -33,6 +33,21 @@ pub enum ResolveError {
         /// Selected toolchains offering other versions of the helper.
         offered_by: Vec<(ToolchainRef, Vec<Version>)>,
     },
+    /// A picked toolchain requires another at versions the assignment doesn't pick.
+    RequiredVersionRefused {
+        requirer: ToolchainRef,
+        id: ToolchainId,
+        accepted: Vec<Version>,
+        /// The versions picked instead, with why each is there.
+        picked: Vec<(Version, Vec<ToolchainOrigin>)>,
+    },
+    /// Toolchains require one the assignment doesn't pick, at no common version.
+    RequirementsDisagree {
+        id: ToolchainId,
+        requirers: Vec<(ToolchainRef, Vec<Version>)>,
+    },
+    /// Toolchains that each need another installed first, back to the first.
+    RequiresCycle(Vec<ToolchainRef>),
     InvalidParams(String),
     Interpolation {
         context: String,
@@ -89,7 +104,7 @@ impl fmt::Display for ResolveError {
             ),
             ResolveError::ToolchainNotFound { tc, os, origin } => {
                 write!(f, "toolchain {tc} ")?;
-                if let ToolchainOrigin::AddonOf(_) = origin {
+                if *origin != ToolchainOrigin::TopLevel {
                     write!(f, "({origin}) ")?;
                 }
                 write!(f, "not found for os {:?}", os.as_str())
@@ -126,6 +141,62 @@ impl fmt::Display for ResolveError {
                 }
                 Ok(())
             }
+            ResolveError::RequiredVersionRefused {
+                requirer,
+                id,
+                accepted,
+                picked,
+            } => {
+                write!(
+                    f,
+                    "{} {} works with {id} {}, but ",
+                    requirer.id,
+                    requirer.version,
+                    either(accepted)
+                )?;
+                let by_assignment: Vec<Version> = picked
+                    .iter()
+                    .filter(|(_, origins)| {
+                        origins
+                            .iter()
+                            .any(|o| !matches!(o, ToolchainOrigin::RequiredBy(_)))
+                    })
+                    .map(|(v, _)| v.clone())
+                    .collect();
+                if by_assignment.is_empty() {
+                    let added: Vec<String> = picked
+                        .iter()
+                        .map(|(v, origins)| {
+                            let by: Vec<String> = origins.iter().map(ToString::to_string).collect();
+                            format!("{id} {v} is installed, {}", by.join(", "))
+                        })
+                        .collect();
+                    f.write_str(&added.join("; "))
+                } else {
+                    write!(f, "the assignment picks {id} {}", both(&by_assignment))
+                }
+            }
+            ResolveError::RequirementsDisagree { id, requirers } => {
+                write!(f, "no version of {id} suits every toolchain requiring it:")?;
+                for (tc, accepted) in requirers {
+                    write!(
+                        f,
+                        "\n  {} {} works with {id} {}",
+                        tc.id,
+                        tc.version,
+                        either(accepted)
+                    )?;
+                }
+                Ok(())
+            }
+            ResolveError::RequiresCycle(cycle) => {
+                let path: Vec<String> = cycle.iter().map(ToString::to_string).collect();
+                write!(
+                    f,
+                    "toolchains each need another installed first: {}",
+                    path.join(" → ")
+                )
+            }
             ResolveError::InvalidParams(msg) => write!(f, "invalid platform params: {msg}"),
             ResolveError::Interpolation { context, message } => {
                 write!(f, "interpolation error in {context}: {message}")
@@ -155,6 +226,15 @@ impl ResolveError {
     pub fn help(&self) -> Option<String> {
         match self {
             ResolveError::VersionConflict { id, entries } => Some(conflict_help(id, entries)),
+            ResolveError::RequiredVersionRefused { id, accepted, .. } => Some(format!(
+                "pick {} in `toolchains:`",
+                either(
+                    &accepted
+                        .iter()
+                        .map(|v| format!("{id}:{v}"))
+                        .collect::<Vec<_>>()
+                )
+            )),
             ResolveError::MissingTarget { recipe, missing } => Some(format!(
                 "Builds run on the processor of the machine that builds (linux-arm64 or linux-x64). Add a {} file under `files:` for {} in {recipe}'s recipe.",
                 missing.target, missing.output
@@ -210,7 +290,7 @@ fn write_conflict(
                         .unwrap_or_default();
                     format!("{origin} (allows {allowed})")
                 }
-                ToolchainOrigin::TopLevel => origin.to_string(),
+                ToolchainOrigin::TopLevel | ToolchainOrigin::RequiredBy(_) => origin.to_string(),
             })
             .collect();
         let yes_no = |b: bool| if b { "yes" } else { "no" };
@@ -271,6 +351,24 @@ fn common_versions(entries: &[ConflictEntry]) -> Option<Vec<Version>> {
     Some(sets.fold(first, |acc, set| {
         acc.into_iter().filter(|v| set.contains(v)).collect()
     }))
+}
+
+/// `a, b or c`.
+fn either(items: &[impl ToString]) -> String {
+    joined(items, "or")
+}
+
+/// `a, b and c`.
+fn both(items: &[impl ToString]) -> String {
+    joined(items, "and")
+}
+
+fn joined(items: &[impl ToString], last: &str) -> String {
+    let items: Vec<String> = items.iter().map(ToString::to_string).collect();
+    match items.split_last() {
+        Some((tail, rest)) if !rest.is_empty() => format!("{} {last} {tail}", rest.join(", ")),
+        _ => items.join(""),
+    }
 }
 
 fn versions(vs: &[Version]) -> String {
