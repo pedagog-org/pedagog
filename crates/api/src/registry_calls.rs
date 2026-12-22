@@ -405,7 +405,10 @@ mod tests {
             &format!("{url}/registries/pypi/lock"),
             serde_json::json!({
                 "wanted": [{"id": "numpy", "version": "1.26.4"}],
-                "context": {"targets": ["linux-arm64"]},
+                "context": {
+                    "targets": ["linux-arm64"],
+                    "missing": {"tensorflow-gpu": {"why": "it was folded into tensorflow"}},
+                },
             }),
             Some(&root),
         )
@@ -415,7 +418,7 @@ mod tests {
         assert_eq!(answer["locked"][0]["id"], "numpy", "an admin");
         assert_eq!(
             answer["notes"],
-            serde_json::json!([{"id": "numpy", "text": "the stand-in left something out"}]),
+            serde_json::json!([{"id": "numpy", "label": null, "text": "the stand-in left something out"}]),
             "the interface's notes come through"
         );
         assert_eq!(
@@ -447,6 +450,11 @@ mod tests {
         assert_eq!(seen[0].2["id"], "ms-python.debugpy");
         assert_eq!(seen[0].2["contract"], 1);
         assert_eq!(seen[1].2["wanted"][0]["version"], "1.26.4");
+        assert_eq!(
+            seen[1].2["context"]["missing"]["tensorflow-gpu"]["why"],
+            "it was folded into tensorflow",
+            "what the recipes say the registry lacks reaches it"
+        );
     }
 
     #[sqlx::test(migrations = "../store/migrations")]
