@@ -25,12 +25,19 @@ for this; the few things it changes for you are under [Limits](#limits-of-unit-t
 environment:
   toolchains: [gcc:13]           # python and pytest come with the framework
 testing:
+  framework: c-cpp:1             # usually all you need
+```
+
+Every option has a default that works out what it can; set one only to change it:
+
+```yaml
+testing:
   framework:
     id: c-cpp:1
     options:
-      language: c++17            # c11 | c17 | c++17 | c++20 | auto (by extension: .c, .cpp)
-      sources: ["*.cpp"]         # the student's files; compiled once per submission
-      program: main.cpp          # has main(): used by I/O tests, left out of unit tests
+      language: auto             # C17 for .c, C++17 for .cpp; or c11 | c17 | c++17 | c++20
+      sources: auto              # every submitted .c and .cpp file; or a list of globs
+      program: auto              # the one file that defines main(); or a file name
       interface: ~               # default: the starter's headers. Else e.g. tests/interface.hpp
       flags: [-Wall]
       link: [-lm]
@@ -40,8 +47,14 @@ testing:
       warnings: ~                # { points: 2 } adds a "Compiles cleanly" test
 ```
 
-With no options, `framework: c-cpp:1` is enough (C++17, every `.cpp`, no program). A
-misspelled option fails validation, suggesting the one you meant.
+- **`sources`:** the files the submission kept (after `submission.include`) that end in `.c`
+  or `.cpp`; headers are included, not compiled.
+- **`program`:** the source that defines `main` is the program, used by I/O tests and left
+  out of unit tests. Two that define it are an error naming both; with none, there's no
+  program, and I/O tests are refused.
+- **`language`:** a mix of `.c` and `.cpp` works: each file compiles as its own language
+  and the program links as C++ (the C side's headers need `extern "C"`).
+- A misspelled option fails validation, suggesting the one you meant.
 
 - If the student's code doesn't compile, nothing runs, and they see the compiler's errors
   for their own files.

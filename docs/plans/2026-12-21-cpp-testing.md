@@ -52,6 +52,19 @@ draft is [2026-12-21-cpp-testing-README-draft.md](2026-12-21-cpp-testing-README-
   … }`, the version inside the id; the short form `c-cpp:1` stays valid. The platform writes `options` unchanged to `/pedagog/framework.yaml`
   in grading and session images and doesn't interpret them. The framework checks them during
   validation (a typo is an error, with a suggestion). This replaces `tests/c-cpp.yaml`.
+- **Options default automatically (Q210),** so most assignments write only `framework:
+  c-cpp:1`; each stays settable:
+  - **`sources: auto`:** every `.c`/`.cpp` file in the code under test, which is what
+    `submission.include` kept (the solution's files in validation).
+  - **`program: auto`:** the one source that defines `main`, found from the compiled objects'
+    symbols (`nm`, run as `runner`), not with libclang, which never parses the submission.
+    Two definitions are an error naming both files (an upload error when it's the
+    solution); none means no program, and I/O tests are then refused.
+  - **`language: auto`:** C17 for `.c`, C++17 for `.cpp`; set it for another standard
+    (`c++20`). A mix of `.c` and `.cpp` compiles each file by its extension (`gcc -std=c17`,
+    `g++ -std=c++17`) and links with `g++`: the usual way to mix them, and sound as long as
+    the C side's headers say `extern "C"`, which is the starter's job. Test files follow the
+    same rule (`.c` tests in C, `.cpp` in C++).
 - **Toolchains' map form matches (Q200):** the version moves into the id there too,
   `{ id: gcc:13, allow_coexist: true, addons: [gdb:12] }` instead of today's `{ id: gcc,
   version: "13", … }` (`ToolchainSelection` in `crates/core/src/recipe/assignment.rs`).
@@ -235,8 +248,9 @@ draft is [2026-12-21-cpp-testing-README-draft.md](2026-12-21-cpp-testing-README-
    instantiate template helpers, run the static checks, and write per test file a runner
    copy, a validator copy, the stand-ins, and a manifest. A static error fails the run.
 3. **Compile the validators** (`-O2`, as `grader`), one per test file, in the work dir (0700).
-4. **Compile the student's code** once (as `runner`; sanitized and optimized objects). If it
-   fails: `run.status: error` with sanitized diagnostics; no case runs.
+4. **Compile the student's code** once (as `runner`; sanitized and optimized objects), each
+   file by its language. If it fails: `run.status: error` with sanitized diagnostics; no
+   case runs. Then find `program` if it's `auto` (`nm` on the objects, as `runner`).
 5. **Each test file:** `put` its runner copy into the runner's scratch dir; compile and link
    it with the student's objects (as `runner`). A link error fails the cases that call the
    missing name.
@@ -370,10 +384,11 @@ in-process` (no effect, warned); the new conveniences aren't in Python yet (Q160
 environment:
   toolchains: [gcc:13]
 testing:
-  framework:
-    id: c-cpp:1
-    options: { language: c++17, sources: ["*.cpp"], program: main.cpp }
+  framework: c-cpp:1
 ```
+
+No options: the sources are every submitted `.cpp`, `main.cpp` defines `main` so it's the
+program, and the language is C++17.
 
 ```text
 avl-cpp/
@@ -451,7 +466,7 @@ submission: { include: ["*.c", "*.cpp"] }      # exactly one file
 testing:
   framework:
     id: c-cpp:1
-    options: { language: auto, defaults: { stack_mb: 64 } }
+    options: { defaults: { stack_mb: 64 } }     # the one submitted file is the program, C or C++
 ```
 
 ```text
@@ -486,7 +501,7 @@ size_t mm_largest_free(void);
 ```
 
 ```c
-// tests/unit/policy_test.c   (options: { language: c17, sources: ["mm.c"] })
+// tests/unit/policy_test.c   (no options: mm.c is the only source, and there's no main)
 #include <pedagog.h>
 #include "mm.h"
 
@@ -575,7 +590,7 @@ they'll be revised again as steps land.
 | 3 | pedagog `feat/toolchain-id-form` | the toolchain map form takes `id: name:version`; the old `version:` key is an upload error saying how to write it; `python-versions.yaml` and ARCHITECTURE's example updated | 1 |
 | 4 | python-pytest `feat/c-cpp-package` | pedagog-c-cpp skeleton, its `run-tests`, option checking with suggestions | 3 |
 | 5 | python-pytest `feat/c-cpp-exec` | runner `exec`/`put`/`remove`, limits, capped outputs, link fd passing, CPU pinning | 3 |
-| 6 | python-pytest `feat/c-cpp-build` | compiling the student's code, diagnostics and their sanitizer, "Compiles cleanly" | 3 |
+| 6 | python-pytest `feat/c-cpp-build` | compiling the student's code (each file by its language), the `auto` defaults (`program` from `nm`), diagnostics and their sanitizer, "Compiles cleanly" | 3 |
 | 7 | python-pytest `feat/c-cpp-io` | I/O folder, `cases.yaml`, comparators, Python checks and fixtures; release pedagog-c-cpp 1.0.0 | 4 |
 | 8 | recipes | pedagog-pytest `requires: python`; the `pedagog-c-cpp:1` recipe (no libclang yet); gcc addons | 2 |
 | 9 | recipes | `hspt22-<problem>`, one PR each | 1 per problem |
