@@ -1341,7 +1341,7 @@ mod browser {
 
     #[wasm_bindgen_test]
     fn the_runs_notes_show_graded_or_not() {
-        let note = "Your module _golden was ignored because a test helper has that name.";
+        let note = "Your module `_golden` was ignored because a test helper has that name.";
         assert!(
             all(
                 &outcome(mine(RunState::Graded, Some(graded()))),
@@ -1360,9 +1360,10 @@ mod browser {
             });
             assert_eq!(
                 text(&page, ".run-notes .body"),
-                format!("Noted by the tests{note}"),
+                "Noted by the testsYour module _golden was ignored because a test helper has that name.",
                 "{status:?}"
             );
+            assert_eq!(text(&page, ".run-notes code.inline"), "_golden");
         }
     }
 

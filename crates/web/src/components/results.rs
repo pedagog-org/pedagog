@@ -20,7 +20,7 @@ pub fn RunNotes(notes: Vec<String>, heading: &'static str) -> impl IntoView {
         view! {
             <div class="alert alert-info run-notes" role="note"><span class="ic" aria-hidden="true">"●"</span><div class="body">
                 <span class="strong">{heading}</span>
-                {notes.into_iter().map(|n| view! { <span>{n}</span> }).collect_view()}
+                {notes.into_iter().map(|n| view! { <span><super::Coded text=n/></span> }).collect_view()}
             </div></div>
         }
     })
