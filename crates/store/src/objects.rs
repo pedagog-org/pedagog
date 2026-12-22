@@ -4,6 +4,7 @@
 //! presigned URLs instead, so no S3 secret ever enters a pod running instructor
 //! or student code.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use object_store::aws::{AmazonS3, AmazonS3Builder};
@@ -12,7 +13,7 @@ use object_store::signer::{Method, Signer};
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload, WriteMultipart};
 
 pub use object_store::signer::Url;
-pub use object_store::{Error, Result};
+pub use object_store::{Error, GetResult, Result};
 
 pub const S3_ENDPOINT: &str = "PEDAGOG_S3_ENDPOINT";
 pub const S3_REGION: &str = "PEDAGOG_S3_REGION";
@@ -58,10 +59,12 @@ impl std::fmt::Debug for ObjectsConfig {
     }
 }
 
-/// A bucket on the platform's object store.
+/// A bucket on the platform's object store (or, for tests, in memory).
 #[derive(Clone, Debug)]
 pub struct Objects {
-    store: AmazonS3,
+    store: Arc<dyn ObjectStore>,
+    /// Signs presigned URLs; none in memory.
+    s3: Option<AmazonS3>,
 }
 
 impl Objects {
@@ -76,7 +79,25 @@ impl Objects {
             .with_allow_http(cfg.endpoint.starts_with("http://"))
             .with_virtual_hosted_style_request(false)
             .build()?;
-        Ok(Self { store })
+        Ok(Self {
+            store: Arc::new(store.clone()),
+            s3: Some(store),
+        })
+    }
+
+    /// A store in memory, for tests: everything but presigned URLs.
+    pub fn in_memory() -> Self {
+        Self {
+            store: Arc::new(object_store::memory::InMemory::new()),
+            s3: None,
+        }
+    }
+
+    fn signer(&self) -> Result<&AmazonS3> {
+        self.s3.as_ref().ok_or_else(|| Error::NotImplemented {
+            operation: "presigned URLs".into(),
+            implementer: "the in-memory store".into(),
+        })
     }
 
     pub async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<()> {
@@ -91,9 +112,14 @@ impl Objects {
         Ok(result.bytes().await?.to_vec())
     }
 
+    /// The object, to read as it comes (`GetResult::into_stream`).
+    pub async fn get_streamed(&self, key: &str) -> Result<GetResult> {
+        self.store.get(&Path::from(key)).await
+    }
+
     /// A URL a pod can GET `key` from without credentials, valid for `ttl`.
     pub async fn presign_get(&self, key: &str, ttl: Duration) -> Result<Url> {
-        self.store
+        self.signer()?
             .signed_url(Method::GET, &Path::from(key), ttl)
             .await
     }
@@ -140,7 +166,7 @@ impl Objects {
 
     /// A URL a pod can PUT `key` to without credentials, valid for `ttl`.
     pub async fn presign_put(&self, key: &str, ttl: Duration) -> Result<Url> {
-        self.store
+        self.signer()?
             .signed_url(Method::PUT, &Path::from(key), ttl)
             .await
     }
@@ -185,6 +211,16 @@ pub fn ingredient_key(sha256: &str) -> String {
     format!("{INGREDIENTS_PREFIX}/{sha256}")
 }
 
+/// Where workspace copies' file contents are kept: once each, by SHA-256.
+pub fn workspace_file_key(sha256: &str) -> String {
+    format!("files/sha256/{sha256}")
+}
+
+/// Where a workspace copy's manifest is kept, by its own SHA-256.
+pub fn workspace_manifest_key(sha256: &str) -> String {
+    format!("files/manifests/{sha256}.json")
+}
+
 /// Object key for one phase's log of a build attempt (`build` or `validation`), gzipped.
 pub fn build_log_key(build: i64, phase: &str) -> String {
     format!("logs/builds/{build}/{phase}.log.gz")
@@ -212,6 +248,38 @@ mod tests {
         );
         assert_eq!(results_key(42), "results/42/results.yaml");
         assert_eq!(build_log_key(7, "build"), "logs/builds/7/build.log.gz");
+    }
+
+    #[tokio::test]
+    async fn the_memory_store_keeps_objects_but_signs_nothing() {
+        let objects = Objects::in_memory();
+        objects.put("a/b", b"hello".to_vec()).await.unwrap();
+        assert_eq!(objects.get("a/b").await.unwrap(), b"hello");
+        assert_eq!(objects.size("a/b").await.unwrap(), Some(5));
+        let mut upload = objects.upload("a/c").await.unwrap();
+        upload.write(b"in ").await.unwrap();
+        upload.write(b"parts").await.unwrap();
+        upload.finish().await.unwrap();
+        let read = objects
+            .get_streamed("a/c")
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        assert_eq!(&read[..], b"in parts");
+        assert!(!objects.exists("a/d").await.unwrap());
+        assert!(
+            objects
+                .presign_get("a/b", Duration::from_secs(60))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            workspace_file_key("ab12"),
+            "files/sha256/ab12",
+            "beside the manifests, under files/"
+        );
     }
 
     #[test]

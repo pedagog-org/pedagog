@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id FROM workspace_sessions s JOIN attempts a ON a.id = s.attempt_id\n          WHERE s.stop_reason = 'ended' AND a.final_manifest IS NULL\n            AND s.stopped_at > now() - $1 * interval '1 second'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "workspace_sessions",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "af3c6a67b15503b2134d30cebaf4adb41aa451ecafffa540642c415a88875476"
+}

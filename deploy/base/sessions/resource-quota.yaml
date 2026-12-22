@@ -1,6 +1,6 @@
 # Bounds sessions apart from builds and grading. The sessions controller admits
 # queued starts against it, so it's the number of sessions at once: eight at the
-# defaults, each with its daemon (10m and 32Mi requested, 100m and 64Mi limit).
+# defaults, each with its daemon (10m and 48Mi requested, 250m and 128Mi limit).
 # Raise it with your nodes.
 apiVersion: v1
 kind: ResourceQuota
@@ -10,6 +10,6 @@ metadata:
 spec:
   hard:
     requests.cpu: 2080m
-    requests.memory: 4352Mi
-    limits.cpu: 8800m
-    limits.memory: 12800Mi
+    requests.memory: 4480Mi
+    limits.cpu: 10000m
+    limits.memory: 13312Mi

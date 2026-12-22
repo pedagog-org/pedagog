@@ -14,7 +14,7 @@ use pedagog_k8s::build::{BuildRequest, Context, IfBuilt, JobKey, JobState, Waite
 use pedagog_k8s::validate::ValidationRequest;
 use pedagog_store::db::assignments::LogPhase;
 use pedagog_store::db::queue;
-use pedagog_store::db::{self as store_db, assignments as db};
+use pedagog_store::db::{self as store_db, assignments as db, snapshots as snapshots_db};
 use pedagog_store::objects::results_key;
 use pedagog_store::{
     AssignmentBuild, AssignmentBuildStatus, AssignmentUpload, Notify, ValidationStatus,
@@ -54,6 +54,8 @@ pub struct Plan {
     pub policy: String,
     /// The platform's runtime params as JSON.
     pub runtime_params: String,
+    /// A workspace's `snapshot.exclude` as a JSON list (`None`: no session).
+    pub snapshot_exclude: Option<String>,
     /// Who started this attempt.
     pub uploaded_by: Option<i64>,
     /// The build whose upload this builds again.
@@ -133,6 +135,9 @@ pub async fn dispatch(state: &AppState, plan: Plan) -> anyhow::Result<Decision> 
         },
     )
     .await?;
+    if let Some(exclude) = &plan.snapshot_exclude {
+        snapshots_db::set_build_excludes(&mut *tx, build_id, exclude).await?;
+    }
     db::record_ingredients(
         &mut *tx,
         build_id,
@@ -644,6 +649,7 @@ mod tests {
             },
             policy: "{}".into(),
             runtime_params: "[]".into(),
+            snapshot_exclude: None,
             uploaded_by: None,
             rebuild_of: None,
             warnings: Vec::new(),

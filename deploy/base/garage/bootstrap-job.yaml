@@ -24,6 +24,8 @@ spec:
               value: "10000000000"
             - name: S3_BUCKET
               value: pedagog
+            - name: WORKSPACES_BUCKET
+              value: pedagog-workspaces
             - name: GARAGE_ADMIN_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -38,6 +40,16 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: garage-s3-key
+                  key: secret-access-key
+            - name: WORKSPACES_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: garage-workspaces-key
+                  key: access-key-id
+            - name: WORKSPACES_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: garage-workspaces-key
                   key: secret-access-key
           volumeMounts:
             - name: bootstrap

@@ -287,6 +287,9 @@ async fn serve_internal(
         jobs: reqwest::Client::new(),
         events: crate::events::Hub::new(),
         client_errors: Default::default(),
+        objects: Some(pedagog_store::objects::Objects::in_memory()),
+        manifests: Default::default(),
+        blob_uploads: Arc::new(tokio::sync::Semaphore::new(crate::state::BLOB_UPLOADS)),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/api", listener.local_addr().unwrap());
@@ -397,6 +400,9 @@ pub fn state(pool: PgPool) -> (AppState, Arc<Mutex<Vec<Mail>>>) {
         jobs: reqwest::Client::new(),
         events: crate::events::Hub::new(),
         client_errors: Default::default(),
+        objects: Some(pedagog_store::objects::Objects::in_memory()),
+        manifests: Default::default(),
+        blob_uploads: Arc::new(tokio::sync::Semaphore::new(crate::state::BLOB_UPLOADS)),
     };
     (state, outbox)
 }

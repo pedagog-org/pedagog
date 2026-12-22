@@ -319,12 +319,23 @@ kubectl create secret generic garage-secrets \
   --namespace=pedagog-data
 
 # The platform's S3 key (Garage format: GK + 24 hex chars, 64-hex secret). The
-# bootstrap Job imports it; jobs reads it from its own namespace.
+# bootstrap Job imports it with read/write on the `pedagog` bucket only; jobs
+# reads it from its own namespace.
 GARAGE_KEY_ID="GK$(openssl rand -hex 12)"; GARAGE_KEY_SECRET="$(openssl rand -hex 32)"
 for ns in pedagog-data pedagog-builds; do
   kubectl create secret generic garage-s3-key \
     --from-literal=access-key-id="$GARAGE_KEY_ID" \
     --from-literal=secret-access-key="$GARAGE_KEY_SECRET" \
+    --namespace="$ns"
+done
+
+# The workspace copies' key, which only the api holds: the bootstrap Job imports
+# it with read/write on the `pedagog-workspaces` bucket only.
+WS_KEY_ID="GK$(openssl rand -hex 12)"; WS_KEY_SECRET="$(openssl rand -hex 32)"
+for ns in pedagog-data pedagog-system; do
+  kubectl create secret generic garage-workspaces-key \
+    --from-literal=access-key-id="$WS_KEY_ID" \
+    --from-literal=secret-access-key="$WS_KEY_SECRET" \
     --namespace="$ns"
 done
 ```
@@ -868,5 +879,7 @@ kubectl logs -n pedagog-data job/garage-bootstrap
 
 The pod should be `Running` and ready, and the bootstrap log should end with
 `garage bootstrap complete` (it applies the single-node layout, imports the
-`garage-s3-key` key and creates the `pedagog` bucket; re-running it is safe). Garage
+`garage-s3-key` and `garage-workspaces-key` keys, and creates the `pedagog` and
+`pedagog-workspaces` buckets, each key reading and writing only its own bucket;
+re-running it is safe). Garage
 reports unhealthy until that layout exists, so the pod only turns ready after bootstrap.

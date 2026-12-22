@@ -19,8 +19,8 @@ use crate::auth::{COOKIE_NAME, CurrentUser, Login, open_session};
 use crate::error::{ApiError, internal, refused, unauthorized};
 use crate::state::AppState;
 use crate::{
-    assignments, courses, members, notices, policy, registries, registry_calls, results, sessions,
-    submissions, users,
+    assignments, courses, files, members, notices, policy, registries, registry_calls, results,
+    sessions, submissions, users,
 };
 use pedagog_core::api::{Me, MyCourse};
 
@@ -54,6 +54,9 @@ pub fn internal_router(state: AppState) -> Router {
         .route("/internal/forward-auth", get(crate::sessions::forward_auth))
         .with_state(state)
 }
+
+/// The largest manifest a daemon sends (about 100,000 files).
+const MANIFEST_BODY: usize = 32 << 20;
 
 fn api(state: AppState) -> Router {
     let max_upload = state.config.max_upload_bytes;
@@ -237,6 +240,19 @@ fn api(state: AppState) -> Router {
         )
         .route("/session/heartbeat", post(sessions::heartbeat))
         .route("/session/stream", get(sessions::stream))
+        .route(
+            "/session/snapshots",
+            get(files::list)
+                .post(files::upload)
+                .layer(DefaultBodyLimit::max(MANIFEST_BODY)),
+        )
+        .route("/session/snapshots/{id}", get(files::show))
+        .route(
+            "/session/snapshots/{id}/blobs/{sha256}",
+            get(files::get_blob),
+        )
+        .route("/session/checkpoint", get(files::checkpoint))
+        .route("/session/blobs/{sha256}", put(files::put_blob))
         .fallback(|| async { refused(StatusCode::NOT_FOUND, "no such api endpoint") })
         .layer(axum::middleware::from_fn(crate::auth::require_web_header))
         .with_state(state)

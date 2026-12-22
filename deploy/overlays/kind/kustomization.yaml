@@ -71,3 +71,14 @@ secretGenerator:
     literals:
       - access-key-id=GK000000000000000000000001
       - secret-access-key=0000000000000000000000000000000000000000000000000000000000000002
+  # The workspace copies' key: its own bucket only (the bootstrap imports it).
+  - name: garage-workspaces-key
+    namespace: pedagog-data
+    literals:
+      - access-key-id=GK000000000000000000000002
+      - secret-access-key=0000000000000000000000000000000000000000000000000000000000000003
+  - name: garage-workspaces-key
+    namespace: pedagog-system
+    literals:
+      - access-key-id=GK000000000000000000000002
+      - secret-access-key=0000000000000000000000000000000000000000000000000000000000000003

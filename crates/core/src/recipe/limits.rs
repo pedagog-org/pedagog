@@ -520,9 +520,78 @@ impl fmt::Display for Memory {
 
 as_text!(Cpu, Memory);
 
+/// A size in bytes, written with a unit (`200MB`, `1GiB`) or as bytes;
+/// more than none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Size(u64);
+
+impl Size {
+    pub const fn bytes(n: u64) -> Self {
+        Size(n)
+    }
+
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl FromStr for Size {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match super::submission::parse_size(s) {
+            Some(n) if n > 0 => Ok(Size(n)),
+            _ => Err(format!(
+                "{s:?} isn't a size: write a number with a unit, e.g. 200MB or 1GiB"
+            )),
+        }
+    }
+}
+
+impl fmt::Display for Size {
+    /// The largest unit that writes it whole.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const UNITS: [(u64, &str); 6] = [
+            (1 << 30, "GiB"),
+            (1_000_000_000, "GB"),
+            (1 << 20, "MiB"),
+            (1_000_000, "MB"),
+            (1 << 10, "KiB"),
+            (1_000, "KB"),
+        ];
+        match UNITS.iter().find(|(unit, _)| self.0.is_multiple_of(*unit)) {
+            Some((unit, name)) => write!(f, "{}{name}", self.0 / unit),
+            None => write!(f, "{}B", self.0),
+        }
+    }
+}
+
+as_text!(Size);
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes_read_in_units_and_write_back_whole() {
+        for (text, bytes, shown) in [
+            ("200MB", 200_000_000, "200MB"),
+            ("1GiB", 1 << 30, "1GiB"),
+            ("1500MB", 1_500_000_000, "1500MB"),
+            ("2000000000", 2_000_000_000, "2GB"),
+            ("512KiB", 512 << 10, "512KiB"),
+            ("1001", 1001, "1001B"),
+        ] {
+            let s: Size = text.parse().unwrap();
+            assert_eq!((s.get(), s.to_string().as_str()), (bytes, shown), "{text}");
+            assert_eq!(shown.parse::<Size>().unwrap(), s, "{shown} reads back");
+        }
+        for bad in ["0", "200 parsecs", "MB", "-1MB"] {
+            assert!(bad.parse::<Size>().is_err(), "{bad}");
+        }
+        let json: Size = serde_json::from_str("\"200MB\"").unwrap();
+        assert_eq!(serde_json::to_string(&json).unwrap(), "\"200MB\"");
+    }
 
     fn len(s: &str) -> Result<Length, String> {
         s.parse()

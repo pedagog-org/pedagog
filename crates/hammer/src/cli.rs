@@ -628,6 +628,10 @@ pub struct LimitArgs {
         value_name = "visible|after_attempt|after_end|after_publish|hidden"
     )]
     pub view_files: Option<String>,
+    /// Workspace: the largest workspace copy (checkpoints and snapshots),
+    /// e.g. 200MB.
+    #[arg(long, value_name = "SIZE")]
+    pub snapshot_limit: Option<String>,
 }
 
 impl LimitArgs {
@@ -643,6 +647,7 @@ impl LimitArgs {
             ("which_submission_counts", &self.which_submission_counts),
             ("warnings", &self.warnings),
             ("view_files", &self.view_files),
+            ("snapshot_limit", &self.snapshot_limit),
         ]
         .into_iter()
         .filter_map(|(k, v)| v.as_deref().map(|v| (k, v)))
@@ -671,6 +676,8 @@ pub struct LimitFlags {
     pub warnings: bool,
     #[arg(long)]
     pub view_files: bool,
+    #[arg(long)]
+    pub snapshot_limit: bool,
 }
 
 impl LimitFlags {
@@ -686,6 +693,7 @@ impl LimitFlags {
             ("which_submission_counts", self.which_submission_counts),
             ("warnings", self.warnings),
             ("view_files", self.view_files),
+            ("snapshot_limit", self.snapshot_limit),
         ]
         .into_iter()
         .filter_map(|(k, on)| on.then_some(k))
@@ -758,7 +766,7 @@ pub enum PolicyCmd {
         #[arg(long = "for", value_name = "EMAIL", conflicts_with_all = [
             "open", "due", "late_due", "attempts", "which_attempt_counts", "time_limit", "pausable",
             "new_attempt", "submissions_per_attempt", "which_submission_counts", "warnings",
-            "view_files",
+            "view_files", "snapshot_limit",
         ])]
         for_: Option<String>,
         #[arg(long)]
