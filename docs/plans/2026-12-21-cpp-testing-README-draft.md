@@ -31,7 +31,7 @@ compile, the run stops with one clear message (the compiler's errors in their fi
 test is run.
 
 ```yaml
-language: c++17          # c11 | c17 | c++17 | c++20
+language: c++17          # c11 | c17 | c++17 | c++20 | auto (by extension: .c, .cpp)
 sources: ["*.cpp"]       # the student's files to compile
 program: main.cpp        # has main(): used by I/O tests, left out of unit tests
 flags: [-Wall]           # added to the fixed flags
@@ -40,6 +40,7 @@ defaults:                # per case; each test can override
   timeout: 10            # seconds
   memory_mb: 256
   output_kb: 1024        # stdout and stderr each
+  stack_mb: 8
 sanitizers: fail         # fail | report | off  (AddressSanitizer + UBSan)
 leaks: report            # fail | report | off  (LeakSanitizer at exit)
 ```
@@ -89,7 +90,7 @@ test's points even when the student's code doesn't link).
 | `expect(fail)` | the reference solution should fail this one | `expect(pass)` |
 | `timeout(s)` | `timeout(2)`; `0` disables (the run's deadline still applies) | `defaults.timeout` |
 | `memory_mb(n)` | `memory_mb(64)` | `defaults.memory_mb` |
-| `build(optimized)` | run on the `-O2` build | sanitized |
+| `build(optimized)` / `build(valgrind)` | run on the `-O2` build, or under valgrind memcheck (20× the time limit) | sanitized |
 | `clamp(lo, hi)` | `clamp(unbounded, 0)` for a penalty item | `clamp(0, full)` |
 | `extra_credit(kind)` | `extra_credit(bonus)` or `extra_credit(attempted_work)` | none |
 
