@@ -935,9 +935,10 @@ fn take_link(uri: &str) -> Option<(String, String)> {
             }
         })
         .collect();
-    let path = if path.is_empty() { "/" } else { path };
+    // One leading slash: `//evil.example` or `@evil.example` must stay a path.
+    let path = format!("/{}", path.trim_start_matches('/'));
     let without = if rest.is_empty() {
-        path.to_owned()
+        path
     } else {
         format!("{path}?{}", rest.join("&"))
     };
@@ -986,11 +987,9 @@ async fn check(state: &AppState, headers: &HeaderMap) -> Result<Response, ApiErr
             ));
         }
         let cookie = format!("{TAB_COOKIE}={tab}; Path=/; HttpOnly; Secure; SameSite=Lax");
-        return Ok((
-            StatusCode::FOUND,
-            [(LOCATION, without), (SET_COOKIE, cookie)],
-        )
-            .into_response());
+        // Absolute: Traefik resolves a relative one against the api's own address.
+        let back = format!("{}{without}", hosts.origin(&slug, &code));
+        return Ok((StatusCode::FOUND, [(LOCATION, back), (SET_COOKIE, cookie)]).into_response());
     }
     let Some(s) = c.session.as_ref() else {
         return Ok(denied("this workspace has stopped"));
@@ -1124,7 +1123,12 @@ pub(crate) mod tests {
         let rest = full.strip_prefix("https://").unwrap();
         let (host, uri) = rest.split_once('/').unwrap();
         let (status, location, cookie) = ask(internal, host, &format!("/{uri}"), None).await;
-        assert_eq!((status, location.as_deref()), (302, Some("/")), "{full}");
+        let back = format!("https://{host}/");
+        assert_eq!(
+            (status, location.as_deref()),
+            (302, Some(back.as_str())),
+            "{full}"
+        );
         let cookie = cookie.unwrap();
         assert!(
             cookie.contains("HttpOnly") && cookie.contains("Secure"),
@@ -1317,6 +1321,76 @@ pub(crate) mod tests {
             mine["starting"]["limit_minutes"], 60,
             "a fresh attempt next"
         );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn a_link_sends_the_browser_back_to_its_own_host(pool: PgPool) -> sqlx::Result<()> {
+        lab(&pool, 120, 60).await?;
+        let (url, internal, outbox) = serve_sessions(pool.clone(), true).await;
+        let alice = login(&url, &outbox, "alice@ufl.edu").await;
+        let s = json(
+            post(
+                &format!("{url}{LAB}/sessions"),
+                serde_json::json!({}),
+                Some(&alice),
+            )
+            .await,
+        )
+        .await;
+        let id = s["id"].as_i64().unwrap();
+        ready(&pool).await?;
+        let link = |uri: &'static str| {
+            let (url, alice) = (url.clone(), alice.clone());
+            async move {
+                let full = json(
+                    post(
+                        &format!("{url}/courses/cop3502-f26/sessions/{id}/open"),
+                        serde_json::json!({}),
+                        Some(&alice),
+                    )
+                    .await,
+                )
+                .await["url"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                let (host, query) = full
+                    .strip_prefix("https://")
+                    .unwrap()
+                    .split_once("/?")
+                    .unwrap();
+                (host.to_owned(), uri.replace("LINK", query))
+            }
+        };
+
+        let (host, uri) = link("/x/y?folder=/w&LINK&b=2").await;
+        assert_eq!(host, s["host"].as_str().unwrap().to_owned() + ":18443");
+        let (status, location, cookie) = ask(&internal, &host, &uri, None).await;
+        assert_eq!(status, 302);
+        assert_eq!(
+            location.as_deref(),
+            Some(format!("https://{host}/x/y?folder=/w&b=2").as_str()),
+            "the session's own origin, the path and the other params kept"
+        );
+        assert!(
+            cookie.is_some_and(|c| c.starts_with(&format!("{TAB_COOKIE}="))),
+            "the tab's cookie"
+        );
+
+        // A uri that would read as another host stays a path on this one.
+        for (hostile, path) in [
+            ("//evil.example/?LINK", "/evil.example/"),
+            ("@evil.example/?LINK", "/@evil.example/"),
+        ] {
+            let (_, uri) = link(hostile).await;
+            let (status, location, _) = ask(&internal, &host, &uri, None).await;
+            assert_eq!(
+                (status, location.as_deref()),
+                (302, Some(format!("https://{host}{path}").as_str())),
+                "{hostile}"
+            );
+        }
         Ok(())
     }
 
@@ -1799,6 +1873,14 @@ pub(crate) mod tests {
         assert_eq!(
             take_link("/x?folder=/w&pedagog_link=abc"),
             Some(("abc".into(), "/x?folder=/w".into()))
+        );
+        assert_eq!(
+            take_link("?pedagog_link=abc"),
+            Some(("abc".into(), "/".into()))
+        );
+        assert_eq!(
+            take_link("//evil.example?pedagog_link=abc"),
+            Some(("abc".into(), "/evil.example".into()))
         );
         assert_eq!(take_link("/?folder=/w"), None);
         assert_eq!(take_link("/"), None);

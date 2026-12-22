@@ -918,6 +918,44 @@ impl DaemonForward {
     }
 }
 
+/// Follow `response`'s redirects as a browser would, sending `cookie`: where
+/// it lands and the status there.
+fn follow(
+    client: &reqwest::blocking::Client,
+    mut response: reqwest::blocking::Response,
+    cookie: &str,
+) -> Result<(String, u16)> {
+    for _ in 0..10 {
+        if !response.status().is_redirection() {
+            return Ok((response.url().to_string(), response.status().as_u16()));
+        }
+        let location = response
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| {
+                format!(
+                    "{} from {} without a Location",
+                    response.status(),
+                    response.url()
+                )
+            })?;
+        let next = response
+            .url()
+            .join(location)
+            .map_err(|x| format!("Location {location:?}: {x}"))?;
+        response = client
+            .get(next.clone())
+            .header("Cookie", cookie)
+            .send()
+            .map_err(|x| format!("{next} (Location {location:?}): {x}"))?;
+    }
+    Err(format!(
+        "too many redirects, the last to {}",
+        response.url()
+    ))
+}
+
 /// The daemon's end is `at` (its text may differ from the api's).
 fn daemon_ends(state: &serde_json::Value, at: time::OffsetDateTime) -> bool {
     rfc3339(&state["clock"]["ends_at"]).is_ok_and(|e| e == at)
@@ -1000,6 +1038,12 @@ fn session_runs_out(e: &Env) -> Result<String> {
     require(
         opened.status().as_u16() == 302 && cookie.starts_with("pedagog_ws="),
         || format!("the link {url}: {} {cookie:?}", opened.status()),
+    )?;
+    let origin = format!("https://{host}:{WS_PORT}");
+    let (landed, status) = follow(&client, opened, &cookie)?;
+    require(
+        landed.starts_with(&format!("{origin}/")) && status == 200,
+        || format!("the link {url}, followed as a browser would: {status} at {landed}"),
     )?;
     let healthz = |cookie: Option<&str>| -> Result<u16> {
         let mut request = client.get(format!("https://{host}:{WS_PORT}/healthz"));
