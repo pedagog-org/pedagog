@@ -19,31 +19,29 @@ Write unit tests as you normally would. pedagog splits each one into two program
 code never sees what you expect, and can't claim a check passed. You don't mark anything
 for this; the few things it changes for you are under [Limits](#limits-of-unit-tests).
 
+## Setting up: `assignment.yml`
+
 ```yaml
-# assignment.yml
 environment:
-  toolchains: [python:3.12, gcc:13+pedagog-c-cpp:1]   # the addon brings this package
+  toolchains: [gcc:13]           # python and pytest come with the framework
 testing:
-  framework: pytest:3
+  framework:
+    id: c-cpp:1
+    options:
+      language: c++17            # c11 | c17 | c++17 | c++20 | auto (by extension: .c, .cpp)
+      sources: ["*.cpp"]         # the student's files; compiled once per submission
+      program: main.cpp          # has main(): used by I/O tests, left out of unit tests
+      interface: ~               # default: the starter's headers. Else e.g. tests/interface.hpp
+      flags: [-Wall]
+      link: [-lm]
+      defaults: { timeout: 10, memory_mb: 256, output_kb: 1024, stack_mb: 8 }
+      sanitizers: fail           # fail | report | off  (AddressSanitizer + UBSan)
+      leaks: report              # fail | report | off  (LeakSanitizer at exit)
+      warnings: ~                # { points: 2 } adds a "Compiles cleanly" test
 ```
 
-Without the `pedagog-c-cpp` addon, a run with C or C++ tests stops with a message saying to
-add it.
-
-## Building: `tests/c-cpp.yaml`
-
-```yaml
-language: c++17          # c11 | c17 | c++17 | c++20 | auto (by extension: .c, .cpp)
-sources: ["*.cpp"]       # the student's files; compiled once per submission
-program: main.cpp        # has main(): used by I/O tests, left out of unit tests
-interface: ~             # default: the starter's headers. Else e.g. tests/interface.hpp
-flags: [-Wall]
-link: [-lm]
-defaults: { timeout: 10, memory_mb: 256, output_kb: 1024, stack_mb: 8 }
-sanitizers: fail         # fail | report | off  (AddressSanitizer + UBSan)
-leaks: report            # fail | report | off  (LeakSanitizer at exit)
-warnings: ~              # { points: 2 } adds a "Compiles cleanly" test
-```
+With no options, `framework: c-cpp:1` is enough (C++17, every `.cpp`, no program). A
+misspelled option fails validation, suggesting the one you meant.
 
 - If the student's code doesn't compile, nothing runs, and they see the compiler's errors
   for their own files.
@@ -156,9 +154,6 @@ PEDAGOG_TEST_EACH(int n, (10, 1000, 100000), "Insert {n} keys", points(2), id("i
 | Helper | Example |
 | --- | --- |
 | `shuffled(n, seed)`, `random_ints(n, seed)` | the same values every run (`rand()`, `time()` and `std::random_device` in tests are seeded too, apart from the student's) |
-| `Counted<T>` | `AVL<Counted<int>> t;` a key that counts its comparisons, copies and moves, on your side |
-| `counting_less<T>` | `std::set<int, counting_less<int>> s;` the same, as a comparator |
-| `count_ops(…)` | `auto ops = count_ops([&] { t.find(5); }); EXPECT_LE(ops.comparisons, 40);` |
 | `expect_grows_like(model, sizes, fn)` | `expect_grows_like(log_n, sizes(1 << 10, 1 << 16), [&](size_t n) { return finds_cost(n); });` models `constant`, `log_n`, `n`, `n_log_n`, `n_squared`; `slack(x)`, default 2 |
 | `guarded_arena(bytes)` | `auto a = guarded_arena(1 << 20);` memory handed to the student whose surroundings crash on touch |
 
@@ -174,6 +169,9 @@ Using a plain spelling where only an insecure one fits is an upload error that n
 | `INSECURE_EXPECT_EQ(a, b)` | `INSECURE_EXPECT_EQ(copy, t);` | both sides are the student's (compared with their own `==`) |
 | `INSECURE_EXPECT_TRUE(expr)` | `INSECURE_EXPECT_TRUE(t.is_balanced());` | a yes/no the student's code answers |
 | `insecure::follow(range)` | `for (int k : insecure::follow(t.keys())) EXPECT_GT(k, 0);` | the student's values drive the loop; it could run zero times |
+| `insecure::Counted<T>` | `AVL<insecure::Counted<int>> t;` a key that counts its comparisons, copies and moves | they're counted in the student's process (asking for each would be far too slow) |
+| `insecure::counting_less<T>` | `std::set<int, insecure::counting_less<int>> s;` the same, as a comparator | the same |
+| `insecure::count_ops(fn)` | `auto ops = insecure::count_ops([&] { t.find(5); }); EXPECT_LE(ops.comparisons, 40);` | the same |
 | `INSECURE_EXPECT_NO_LEAKS() { … }` | `INSECURE_EXPECT_NO_LEAKS() { AVL<int> t; fill(t, 100); }` | allocations are counted in the student's process |
 | `insecure::memory_usage(fn)` | `EXPECT_LT(insecure::memory_usage([&] { … }).peak_bytes, 1 << 20);` also `live_bytes`, `allocations`, `malloc_calls` | the same |
 | `INSECURE_TIMING_TEST` | below | the clock runs in the student's process |
@@ -193,8 +191,8 @@ INSECURE_TIMING_TEST("Insert is O(log n)", sizes(1 << 14, 1 << 17), slack(4), po
 
 Run at doubling sizes against the reference solution, built the same way and on the same
 machine. Passes if the student's time stays within `slack` of the reference's at each size
-and grows no faster. Count operations with `Counted<T>` where you can: counts are exact,
-and kept on your side.
+and grows no faster. Prefer counting operations (`insecure::Counted<T>`) where you can:
+counts are exact; times are noisy.
 
 ### C
 
@@ -216,6 +214,7 @@ upload error (also from `hammer` locally), never a guess.
 | Pointers in checks other than null, identity and `EXPECT_ALIGNED` | compare what they point to |
 | `if`, loops or `return` inside your own macros | write it out, or use a function |
 | Checks or test logic on threads other than the test's own | student code may use threads; testing concurrency comes later |
+| In your own template helpers: variadic templates, template-template parameters, partial specializations, class templates, `if constexpr` or SFINAE on types | plain function templates work (pedagog writes a copy per type used); otherwise write the helper for the types you need |
 
 At run time, a student value that doesn't fit the interface's type (`2.5` where it says
 `int`) fails the case, naming the function and both types.
@@ -303,7 +302,8 @@ def check(case, run) -> bool | str:                # True, or what's wrong
 - **Loop over your own data.** `for (int k : keys) EXPECT_TRUE(t.contains(k));` can't run
   zero times; a loop over the student's `t.keys()` can.
 - **Use `EXPECT_SAME` for long outputs** instead of pasting the reference's answer.
-- **Count, then time.** Operation counts are exact and secure; timing is neither.
+- **Check structure, then count, then time.** Your own invariant checks (`is_avl`) are
+  secure; counts are exact but measured in the student's process; times are neither.
 - **One idea per test, numbered,** with a message on each check that says what's wrong in
   the student's terms.
 - **Keep secrets in your own variables.** Values that never reach the student's code stay
