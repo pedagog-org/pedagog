@@ -48,10 +48,22 @@ draft is [2026-12-21-cpp-testing-README-draft.md](2026-12-21-cpp-testing-README-
 - **`c-cpp:1` is its own framework (Q178),** mapped as `pytest:N` is: `c-cpp:1` → helper
   `pedagog-c-cpp:1`, which gcc's (and later clang's) recipes offer in `addons:`, and which
   `requires` python and pedagog-pytest. Authors list only `gcc:13`.
-- **Framework options (Q179):** `testing.framework` also takes `{id, options}`; the short form
-  `c-cpp:1` stays valid. The platform writes `options` unchanged to `/pedagog/framework.yaml`
+- **Framework options (Q179, Q200):** `testing.framework` also takes `{ id: c-cpp:1, options:
+  … }`, the version inside the id; the short form `c-cpp:1` stays valid. The platform writes `options` unchanged to `/pedagog/framework.yaml`
   in grading and session images and doesn't interpret them. The framework checks them during
   validation (a typo is an error, with a suggestion). This replaces `tests/c-cpp.yaml`.
+- **Toolchains' map form matches (Q200):** the version moves into the id there too,
+  `{ id: gcc:13, allow_coexist: true, addons: [gdb:12] }` instead of today's `{ id: gcc,
+  version: "13", … }` (`ToolchainSelection` in `crates/core/src/recipe/assignment.rs`).
+  - `id: name:version` is parsed like the short form; a trailing `!` stays the short form's
+    spelling of `allow_coexist`.
+  - The old `version:` key is an upload error saying how to write it ("write `id:
+    python:3.12`").
+  - The only use in recipes is `recipes/examples/python-versions.yaml`; it and
+    ARCHITECTURE's schema example change in the same step.
+  - **No transition period:** pedagog is pre-beta with no installs, so no stored upload needs
+    the old form to rebuild. (Were there any, the `assignment:` → `policy:` rename's pattern
+    would apply: stored uploads still read, new ones refused.)
 
 ### Packaging and run time
 
@@ -62,8 +74,9 @@ draft is [2026-12-21-cpp-testing-README-draft.md](2026-12-21-cpp-testing-README-
   framework's `run-tests` rewrites the tests, compiles the validators (as `grader`), compiles
   the student's files once (as `runner`), compiles each test file's runner, runs each case,
   and scores. The same path serves validation, grading pods, a student's workspace (visible
-  tests) and hammer locally. Each grading pod redoes the rewrite and validator compiles;
-  caching is a later optimization if it's needed.
+  tests) and hammer locally. Each grading pod redoes the rewrite and validator compiles.
+- **If it's too slow, compile in parallel (Q176):** test files' compiles run concurrently,
+  up to the pod's CPUs. No precompiled headers and no caching of rewrites or validators.
 - **The rewriter (Q169)** is a Rust crate with features `python` (a PyO3 module the framework
   imports in-process) and `cli` (`pedagog-rewrite tests/ out/`, writing both programs of
   every test for authors to read). maturin builds abi3 wheels (Python 3.10+) per
@@ -538,18 +551,15 @@ PEDAGOG_TEST("Blocks are aligned", points(2), number("1.1")) {
 
 ## Open questions
 
-1. **The long form's shape:** `{ id: c-cpp:1, options }` as decided, or `{ id: c-cpp,
-   version: "1", options }` like toolchains' object form? Recommended: the toolchain shape,
-   for one convention.
-2. **Run-time cost:** about 6–8 s per submission on the M5, about 35–45 s on a Pi 5
-   (estimated). If a real Pi is slower, which first: precompiled headers, caching per
-   build, or compiling test files in parallel?
+None open: the long form's shape (Q200) and the run-time fallback (Q176, parallel compiles
+only) are decided.
 
 ## Rollback
 
 - Opt-in: only `c-cpp` assignments use the framework, and only their images carry it.
 - Platform: `requires:` and the framework's long form are additive; existing recipes and
   assignments don't use them. Reverting them reverts the c-cpp recipe with them.
+- The toolchain map form: revert the step, and `python-versions.yaml` with it.
 - Remove the `pedagog-c-cpp` recipe, gcc's addon entry and the examples.
 
 ## Steps (PRs)
@@ -561,26 +571,27 @@ they'll be revised again as steps land.
 | --- | --- | --- | --- |
 | 0 | python-pytest `spike/c-cpp-libclang` | done: libclang, sanitizers, link, compile times | — |
 | 1 | pedagog `feat/toolchain-requires` | `requires:` in the resolver; ordering, defaults, errors; "required by" in `hammer plan`/`describe` | 4 |
-| 2 | pedagog `feat/framework-options` | `testing.framework {id, options}`; `/pedagog/framework.yaml` in grading and session images | 2 |
-| 3 | python-pytest `feat/c-cpp-package` | pedagog-c-cpp skeleton, its `run-tests`, option checking with suggestions | 3 |
-| 4 | python-pytest `feat/c-cpp-exec` | runner `exec`/`put`/`remove`, limits, capped outputs, link fd passing, CPU pinning | 3 |
-| 5 | python-pytest `feat/c-cpp-build` | compiling the student's code, diagnostics and their sanitizer, "Compiles cleanly" | 3 |
-| 6 | python-pytest `feat/c-cpp-io` | I/O folder, `cases.yaml`, comparators, Python checks and fixtures; release pedagog-c-cpp 1.0.0 | 4 |
-| 7 | recipes | pedagog-pytest `requires: python`; the `pedagog-c-cpp:1` recipe (no libclang yet); gcc addons | 2 |
-| 8 | recipes | `hspt22-<problem>`, one PR each | 1 per problem |
-| 9 | python-pytest `feat/c-cpp-link` | `pedagog.hpp`/`pedagog.h`: variadic macros, options, values, link runtime, `hello`, lockstep, framing | 6 |
-| 10 | python-pytest `feat/c-cpp-rewrite` | the rewriter (`python`, `cli`): classify by interface, both copies, hoisting, lockstep, `ask`, escaped data, the spike's mechanics (file locations, iterator loops, captures, destructors, include paths, one thread), static checks, manifest, startup check | 14 |
-| 11 | python-pytest `feat/c-cpp-template-helpers` | concrete copies of template helpers, reparse, refusals | 5 |
-| 12 | python-pytest `feat/c-cpp-standins` | stand-ins: classes, templates, iterators, exceptions, callbacks, `operator<<`, plain data, conversions, `auto` pinning | 8 |
-| 13 | python-pytest `feat/c-cpp-orchestrate` | per-file compiles, per-case pairs, report → `scoring.py`, crashes, timeouts, stdout, results | 5 |
-| 14 | python-pytest `feat/c-cpp-c` | C tests: `EXPECT_EQ_N`, aborts/exits, remote pointers, `goto`, structs | 5 |
-| 15 | python-pytest `feat/c-cpp-measure` | `insecure::` counting, memory, leaks, timing; `expect_grows_like`; `guarded_arena`; the reference run; `EXPECT_SAME`; valgrind | 4 |
-| 16 | python-pytest `feat/c-cpp-release` | maturin wheels (aarch64 native, x86_64 cross); README from the draft; pedagog-c-cpp 1.1.0 | 3 |
-| 17 | recipes | libclang 18 from LLVM's apt repository, partial install; examples `avl-cpp`, `allocator-c` | 3 |
-| 18 | pedagog `test/c-cpp-e2e` | submodule bumps (merge commits for recipes), ARCHITECTURE, an e2e grading `avl-cpp` in kind: passing, segfaulting, forging and non-compiling submissions | 3 |
+| 2 | pedagog `feat/framework-options` | `testing.framework { id: c-cpp:1, options }`; `/pedagog/framework.yaml` in grading and session images | 2 |
+| 3 | pedagog `feat/toolchain-id-form` | the toolchain map form takes `id: name:version`; the old `version:` key is an upload error saying how to write it; `python-versions.yaml` and ARCHITECTURE's example updated | 1 |
+| 4 | python-pytest `feat/c-cpp-package` | pedagog-c-cpp skeleton, its `run-tests`, option checking with suggestions | 3 |
+| 5 | python-pytest `feat/c-cpp-exec` | runner `exec`/`put`/`remove`, limits, capped outputs, link fd passing, CPU pinning | 3 |
+| 6 | python-pytest `feat/c-cpp-build` | compiling the student's code, diagnostics and their sanitizer, "Compiles cleanly" | 3 |
+| 7 | python-pytest `feat/c-cpp-io` | I/O folder, `cases.yaml`, comparators, Python checks and fixtures; release pedagog-c-cpp 1.0.0 | 4 |
+| 8 | recipes | pedagog-pytest `requires: python`; the `pedagog-c-cpp:1` recipe (no libclang yet); gcc addons | 2 |
+| 9 | recipes | `hspt22-<problem>`, one PR each | 1 per problem |
+| 10 | python-pytest `feat/c-cpp-link` | `pedagog.hpp`/`pedagog.h`: variadic macros, options, values, link runtime, `hello`, lockstep, framing | 6 |
+| 11 | python-pytest `feat/c-cpp-rewrite` | the rewriter (`python`, `cli`): classify by interface, both copies, hoisting, lockstep, `ask`, escaped data, the spike's mechanics (file locations, iterator loops, captures, destructors, include paths, one thread), static checks, manifest, startup check | 14 |
+| 12 | python-pytest `feat/c-cpp-template-helpers` | concrete copies of template helpers, reparse, refusals | 5 |
+| 13 | python-pytest `feat/c-cpp-standins` | stand-ins: classes, templates, iterators, exceptions, callbacks, `operator<<`, plain data, conversions, `auto` pinning | 8 |
+| 14 | python-pytest `feat/c-cpp-orchestrate` | per-file compiles, per-case pairs, report → `scoring.py`, crashes, timeouts, stdout, results | 5 |
+| 15 | python-pytest `feat/c-cpp-c` | C tests: `EXPECT_EQ_N`, aborts/exits, remote pointers, `goto`, structs | 5 |
+| 16 | python-pytest `feat/c-cpp-measure` | `insecure::` counting, memory, leaks, timing; `expect_grows_like`; `guarded_arena`; the reference run; `EXPECT_SAME`; valgrind | 4 |
+| 17 | python-pytest `feat/c-cpp-release` | maturin wheels (aarch64 native, x86_64 cross); README from the draft; pedagog-c-cpp 1.1.0 | 3 |
+| 18 | recipes | libclang 18 from LLVM's apt repository, partial install; examples `avl-cpp`, `allocator-c` | 3 |
+| 19 | pedagog `test/c-cpp-e2e` | submodule bumps (merge commits for recipes), ARCHITECTURE, an e2e grading `avl-cpp` in kind: passing, segfaulting, forging and non-compiling submissions | 3 |
 
-About **77 agent hours** for steps 1–18 with no HSPT problems, plus 1 per problem (about
-81 with four). Against the previous 73: the platform's `requires:` and framework options
-(+6), template helpers (+5) and the spike's rewriter mechanics (+2) add; `Counted<T>` in the
-runner and per-file compiles save a little. Steps 1–8 give I/O grading and the contest
+About **78 agent hours** for steps 1–19 with no HSPT problems, plus 1 per problem (about
+82 with four). Against the previous 73: the platform's `requires:`, framework options and
+the toolchain id form (+7), template helpers (+5) and the spike's rewriter mechanics (+2) add; `Counted<T>` in the
+runner and per-file compiles save a little. Steps 1–9 give I/O grading and the contest
 problems before any rewriter work.
