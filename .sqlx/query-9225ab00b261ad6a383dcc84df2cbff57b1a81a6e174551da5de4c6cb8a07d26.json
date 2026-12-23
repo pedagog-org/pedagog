@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT b.session_image_ref, b.runtime_params::text AS \"runtime_params?\", a.volume,\n                  b.snapshot_exclude::text AS \"snapshot_exclude?\"\n             FROM attempts a LEFT JOIN assignment_builds b ON b.id = a.build_id\n            WHERE a.id = $1",
+  "query": "SELECT b.session_image_ref, b.runtime_params::text AS \"runtime_params?\", a.volume,\n                  b.snapshot_exclude::text AS \"snapshot_exclude?\",\n                  b.submission_dir AS \"submission_dir?\"\n             FROM attempts a LEFT JOIN assignment_builds b ON b.id = a.build_id\n            WHERE a.id = $1",
   "describe": {
     "columns": [
       {
@@ -36,6 +36,17 @@
         "name": "snapshot_exclude?",
         "type_info": "Text",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "submission_dir?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "assignment_builds",
+            "name": "submission_dir"
+          }
+        }
       }
     ],
     "parameters": {
@@ -47,8 +58,9 @@
       true,
       null,
       true,
-      null
+      null,
+      true
     ]
   },
-  "hash": "2badc74d5deca4a9d705e70fc75ad52b4e6808682faa926a8fe7175d1b0d240b"
+  "hash": "9225ab00b261ad6a383dcc84df2cbff57b1a81a6e174551da5de4c6cb8a07d26"
 }

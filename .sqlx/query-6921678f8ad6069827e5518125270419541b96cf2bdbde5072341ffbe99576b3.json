@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE workspace_snapshots\n            SET deleted_at = now(), deleted_by = $2, deleted_reason = $3\n          WHERE attempt_id = $1 AND deleted_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6921678f8ad6069827e5518125270419541b96cf2bdbde5072341ffbe99576b3"
+}
