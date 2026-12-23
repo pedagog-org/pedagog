@@ -632,6 +632,10 @@ pub struct LimitArgs {
     /// e.g. 200MB.
     #[arg(long, value_name = "SIZE")]
     pub snapshot_limit: Option<String>,
+    /// Workspace: the most terminal output an attempt's terminal record
+    /// keeps, e.g. 10MB (past it, the first and last megabyte).
+    #[arg(long, value_name = "SIZE")]
+    pub terminal_output_limit: Option<String>,
 }
 
 impl LimitArgs {
@@ -648,6 +652,7 @@ impl LimitArgs {
             ("warnings", &self.warnings),
             ("view_files", &self.view_files),
             ("snapshot_limit", &self.snapshot_limit),
+            ("terminal_output_limit", &self.terminal_output_limit),
         ]
         .into_iter()
         .filter_map(|(k, v)| v.as_deref().map(|v| (k, v)))
@@ -678,6 +683,8 @@ pub struct LimitFlags {
     pub view_files: bool,
     #[arg(long)]
     pub snapshot_limit: bool,
+    #[arg(long)]
+    pub terminal_output_limit: bool,
 }
 
 impl LimitFlags {
@@ -694,6 +701,7 @@ impl LimitFlags {
             ("warnings", self.warnings),
             ("view_files", self.view_files),
             ("snapshot_limit", self.snapshot_limit),
+            ("terminal_output_limit", self.terminal_output_limit),
         ]
         .into_iter()
         .filter_map(|(k, on)| on.then_some(k))
@@ -766,7 +774,7 @@ pub enum PolicyCmd {
         #[arg(long = "for", value_name = "EMAIL", conflicts_with_all = [
             "open", "due", "late_due", "attempts", "which_attempt_counts", "time_limit", "pausable",
             "new_attempt", "submissions_per_attempt", "which_submission_counts", "warnings",
-            "view_files", "snapshot_limit",
+            "view_files", "snapshot_limit", "terminal_output_limit",
         ])]
         for_: Option<String>,
         #[arg(long)]

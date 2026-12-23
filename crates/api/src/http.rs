@@ -57,6 +57,9 @@ pub fn internal_router(state: AppState) -> Router {
 
 /// The largest manifest a daemon sends (about 100,000 files).
 const MANIFEST_BODY: usize = 32 << 20;
+/// A terminal record: its output (capped by policy, 10MB by default) and,
+/// always in full, its commands and programs.
+const RECORD_BODY: usize = 64 << 20;
 
 fn api(state: AppState) -> Router {
     let max_upload = state.config.max_upload_bytes;
@@ -252,6 +255,12 @@ fn api(state: AppState) -> Router {
             get(files::get_blob),
         )
         .route("/session/checkpoint", get(files::checkpoint))
+        .route(
+            "/session/record",
+            get(crate::records::get)
+                .put(crate::records::put)
+                .layer(DefaultBodyLimit::max(RECORD_BODY)),
+        )
         .route("/session/blobs/{sha256}", put(files::put_blob))
         .fallback(|| async { refused(StatusCode::NOT_FOUND, "no such api endpoint") })
         .layer(axum::middleware::from_fn(crate::auth::require_web_header))

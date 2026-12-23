@@ -8,5 +8,6 @@ pub mod python;
 pub mod recipe;
 pub mod results;
 pub mod snapshot;
+pub mod terminals;
 pub mod text;
 pub mod view;

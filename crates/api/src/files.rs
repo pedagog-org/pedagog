@@ -74,20 +74,20 @@ impl Manifests {
 }
 
 /// The session whose token the request carries, and what it may do.
-struct Holder {
-    c: Context,
-    live: bool,
+pub(crate) struct Holder {
+    pub(crate) c: Context,
+    pub(crate) live: bool,
     taken: Taken,
 }
 
 impl Holder {
     /// A stopped session may only send its ended attempt's final copy, or,
     /// stopped for idle, one last checkpoint.
-    fn may_send_final(&self) -> bool {
+    pub(crate) fn may_send_final(&self) -> bool {
         !self.live && self.c.attempt.state == AttemptState::Ended && !self.taken.final_copy
     }
 
-    fn may_send_stop_checkpoint(&self) -> bool {
+    pub(crate) fn may_send_stop_checkpoint(&self) -> bool {
         let idle = self
             .c
             .session
@@ -99,7 +99,7 @@ impl Holder {
             && !self.taken.stop_checkpoint
     }
 
-    fn live(self) -> Result<Self, ApiError> {
+    pub(crate) fn live(self) -> Result<Self, ApiError> {
         if self.live {
             Ok(self)
         } else {
@@ -110,7 +110,7 @@ impl Holder {
     }
 }
 
-fn objects(state: &AppState) -> Result<&Objects, ApiError> {
+pub(crate) fn objects(state: &AppState) -> Result<&Objects, ApiError> {
     hosts(state)?;
     state.objects.as_ref().ok_or_else(|| {
         refused(
@@ -120,7 +120,7 @@ fn objects(state: &AppState) -> Result<&Objects, ApiError> {
     })
 }
 
-async fn holder(state: &AppState, headers: &HeaderMap) -> Result<Holder, ApiError> {
+pub(crate) async fn holder(state: &AppState, headers: &HeaderMap) -> Result<Holder, ApiError> {
     let hash = hash_token(&daemon_token(headers)?);
     let (c, taken) = db::by_any_token(&state.pool, &hash)
         .await
@@ -178,7 +178,7 @@ fn checked(mut m: Manifest) -> Result<Manifest, ApiError> {
     Ok(m)
 }
 
-fn rules(c: &Context) -> Result<Rules, ApiError> {
+pub(crate) fn rules(c: &Context) -> Result<Rules, ApiError> {
     let p = &c.policies;
     Rules::of_json(p.file.as_deref(), &p.course, p.own.as_deref())
         .map_err(|e| internal("reading the student's policy", e))
@@ -486,7 +486,7 @@ pub async fn get_blob(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     use pedagog_store::db::sessions as store;
@@ -504,7 +504,7 @@ mod tests {
         serde_json::json!({"path": path, "sha256": sha(contents), "size": contents.len()})
     }
 
-    async fn send(
+    pub(crate) async fn send(
         method: reqwest::Method,
         url: &str,
         token: &str,
@@ -549,7 +549,10 @@ mod tests {
 
     /// Alice's running lab session, its daemon's token `daemon-token`: the
     /// api's url and the session's id.
-    async fn alices_session(pool: &PgPool, policy: Option<serde_json::Value>) -> (String, i64) {
+    pub(crate) async fn alices_session(
+        pool: &PgPool,
+        policy: Option<serde_json::Value>,
+    ) -> (String, i64) {
         crate::sessions::tests::lab(pool, 120, 60).await.unwrap();
         if let Some(p) = policy {
             sqlx::query(
