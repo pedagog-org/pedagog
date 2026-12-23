@@ -1,7 +1,7 @@
-# Automatic backups before an upgrade, and nightly (#193)
+# Automatic backups, and upgrade and rollback commands (#193)
 
-- **Status:** draft for review. Q1–Q13 were decided on 2026-12-22 (Decisions). New questions
-  start at Q14. Nothing here is implemented yet.
+- **Status:** draft for review. Q1–Q25 were decided on 2026-12-22 (Decisions). New questions
+  start at Q26. Nothing here is implemented yet.
 - **Follows:** #187 / #190 (`docs/plans/2026-12-20-upgrade-procedure.md`): upgrades stop
   `api` and `jobs`, apply the new version, and start both. SETUP's step 3 has an admin take a
   `pg_dump` by hand, onto their own machine.
@@ -11,8 +11,8 @@
   - #244: Garage's volume and disk alert (was Q11);
   - #169: pushes go through a port-forward;
   - #166: the production cluster and its burn-in.
-- **Recommended answers** to Q14 and later are written into the design. Each is marked with
-  its number, e.g. (Q14).
+- **Recommended answers** to Q26 and later are written into the design. Each is marked with
+  its number, e.g. (Q26).
 
 ## Rationale
 
@@ -24,8 +24,8 @@
   Postgres. Submission files, uploads and workspace copies live only in Garage. Longhorn's
   three replicas protect against a disk or node failing. They don't protect against a bad
   migration, a mistaken delete, or a bug.
-- **Upgrades should be one command in production too** (Q12): the same steps as
-  `kind-upgrade`, so nothing is skipped or done out of order.
+- **Upgrading and rolling back production should each be one command,** with the same steps
+  as on kind, so nothing is skipped or done out of order.
 - **Wanted before the beta.**
 
 ## Decisions (2026-12-22)
@@ -37,9 +37,9 @@
 - **Q3:** retention by count, applied only after a new backup succeeds: the newest 14 nightly,
   10 upgrade and 5 manual.
 - **Q4 (changed):** the database **and Garage's objects** (every object in `pedagog` and
-  `pedagog-workspaces`). Objects are copied each night into `pedagog-backups` with Garage's
-  own S3 `CopyObject`, only new or changed ones. This undoes bugs, bad deletes and bad
-  upgrades, but not a lost disk. Registry images and Secrets stay documented as not covered.
+  `pedagog-workspaces`). Objects are copied each night into `pedagog-backups` with server-side
+  copies, only new or changed ones. This undoes bugs, bad deletes and bad upgrades, but not a
+  lost disk. Registry images and Secrets stay documented as not covered.
 - **Q5:** no extra encryption inside the cluster; decided with off-site (#243).
 - **Q6:** restore into a fresh database, verify, swap by rename, and keep the replaced one;
   plus a `check` mode.
@@ -50,9 +50,36 @@
 - **Q9:** a failed backup aborts the upgrade, and both start again on the old images.
 - **Q10:** done separately in #241.
 - **Q11:** Garage's volume and disk alert are a separate ticket, #244.
-- **Q12 (changed):** production upgrades get a `cargo xtask` command (Production upgrade
-  command). SETUP keeps the `kubectl` steps as the explanation and the fallback.
+- **Q12 (changed):** production upgrades get a `cargo xtask` command. SETUP keeps the `kubectl`
+  steps as the explanation and the fallback.
 - **Q13:** no Pi measurement now; measure during the cluster burn-in (#166).
+- **Q14 (changed):** object copies use **rclone** from the start: `rclone sync --backup-dir`,
+  with the image pinned by digest. This is a new image, approved.
+- **Q15:** two keys. The backups key reads the app buckets and writes `pedagog-backups`. A
+  restore key, mounted only by restore pods, writes the app buckets.
+- **Q16:** before an upgrade, copy objects while the old version serves, then only catch up
+  after the stop.
+- **Q17 (changed):** a restore offers both: leave objects newer than the backup (the default)
+  or delete them. It first lists how many there are, by bucket and kind. The `check` mode
+  reports that count too.
+- **Q18 (changed):** a `cargo xtask rollback --context <ctx>` command as well (Rollback
+  command).
+- **Q19:** images are built on the admin's machine for the nodes' architecture; a cluster with
+  mixed architectures is refused.
+- **Q20:** pushes go through `kubectl port-forward`. On macOS, podman reaches it through
+  `host.containers.internal`.
+- **Q21:** the upgrade applies the new release's backup resources and re-runs Garage's
+  bootstrap before stopping anything.
+- **Q22:** wrong-cluster guards:
+  - `--context` is required;
+  - `kind-*` is refused;
+  - the overlay's registry IP must match the cluster's;
+  - the admin types the context name to confirm, or passes `--yes <ctx>`.
+- **Q23:** site values stay edited in place in `deploy/overlays/prod/`, and the clean-tree check
+  ignores that folder.
+- **Q24:** `backup` and `restore` take `--context` too.
+- **Q25:** two PRs: backups (`feat/backups`), then the upgrade, rollback and production
+  commands (`feat/prod-commands`).
 
 ## What a backup brings back
 
@@ -66,8 +93,8 @@
 | Secrets | the cluster's datastore, from `.env` | no: `.env` recreates them, so SETUP says to keep `.env` and the kubeconfig safe |
 
 - **Not covered by anything here:** losing the cluster, or Garage's disk. Object copies share
-  the live objects' data blocks (Object copies), and everything is on the same machines. That
-  is #243.
+  the live objects' data blocks (Storage), and everything is on the same machines. That is
+  #243.
 - **A restore undoes access changes too:** a member dropped or a role removed after the backup
   comes back. The restore steps say to redo those changes.
 - **Images deleted after the backup:** the nightly registry cleanup may have removed an image
@@ -90,97 +117,98 @@
   - **The reason comes from the Job's name,** read through the downward API's `job-name`
     label: `upgrade-*` → `upgrade`, `postgres-backup-*` → `nightly`, anything else →
     `manual`.
-- **The pod uses two images we already run, nothing new:**
+- **The pod:**
   1. initContainer `dump` (`postgres:16-alpine`, the server's own image):
      - `pg_dump -Fc` (gzip, level 6) into an `emptyDir`;
      - `pg_restore --list` to check the archive;
      - a sidecar `.txt` with `migration=`, `taken=`, `reason=` and every table's exact row
        count.
-  2. container `copy` (`curlimages/curl:8.11.1`, as Garage's bootstrap uses):
-     - uploads the dump and its `.txt` with `curl --aws-sigv4`;
+  2. container `copy`
+     (`rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134`,
+     the multi-arch index; Alpine with `sh`, `gzip`, `sort` and `comm`):
+     - uploads the dump and its `.txt` with `rclone copyto`;
      - **then** copies the objects (Object copies);
      - then applies retention.
      - The Job succeeds only if all three steps do. A dump already uploaded stays even if the
        object copy fails.
+  - rclone is configured from environment variables (`RCLONE_CONFIG_GARAGE_*`, the key from
+    its Secret), so there is no config file.
 - **One name pairs the two halves:** each backup is `<reason>/<time>`, for example
   `upgrade/2026-12-22T031500Z`. It has `….dump`, `….txt` and `objects/index/<time>.txt.gz`.
 - **Scripts** (`backup.sh`, `restore.sh`) live in a ConfigMap, as Garage's `bootstrap.sh`
-  does, in POSIX `sh` run by busybox (Q14).
+  does. They are short now, because rclone does the listing, comparing and moving.
 - **Keys (Q15):**
   - `garage-backups-key` has read and write on `pedagog-backups` and **read only** on
-    `pedagog` and `pedagog-workspaces`, so a bug in the backup script can't change live data.
+    `pedagog` and `pedagog-workspaces`.
   - `garage-restore-key` has read on `pedagog-backups` and write on the two app buckets, and
     only restore pods mount it.
   - Both exist only in `pedagog-data`. The bootstrap's `grant` gains a read-only form.
   - Garage's NetworkPolicy lets pods labelled `app: postgres-backup` reach port 3900.
-- **Checked on Garage v2.4.1** (2026-12-22, a throwaway container and kind):
-  - `curl` SigV4 `PUT`, `GET`, `ListObjectsV2` and `DELETE` work;
-  - a `CopyObject` across buckets keeps the ETag and survives deleting the source.
+- **Checked on Garage v2.4.1 with rclone 1.76.1** (2026-12-22, throwaway containers):
+  - `rclone sync` between two buckets, with a key that only **reads** the source, logs
+    "Copied (server-side copy)". The block count stays the same: 49 blocks before and after,
+    with references 54 → 146.
+  - A second run with `--checksum` copies nothing.
+  - An object deleted from the source is "Moved into backup dir" (`objects/gone/<time>/`),
+    still server-side.
+  - 1,000 small objects copy in 0.63 s with `--transfers 16 --checkers 16`, including the
+    container's start. A run with nothing to do takes 0.17 s.
 
 ### Object copies
 
 - **What:** every object in `pedagog` and `pedagog-workspaces`, with no prefixes left out.
-  Copies cost almost no space (Storage), so leaving out ingredients or logs wouldn't save
-  anything.
-- **Layout in `pedagog-backups`:**
+  Copies cost almost no space (Storage).
+- **A run, per bucket:**
+  ```sh
+  rclone sync garage:$B garage:pedagog-backups/objects/live/$B \
+    --checksum --backup-dir garage:pedagog-backups/objects/gone/$TIME/$B \
+    --transfers 16 --checkers 16 --s3-no-check-bucket
+  rclone lsf -R --files-only --format pth --hash MD5 garage:$B | gzip > index   # → objects/index/$TIME.txt.gz
+  ```
   - `objects/live/<bucket>/<key>`: the latest copy of each live object.
-  - `objects/gone/<time>/<bucket>/<key>`: an object that was deleted or overwritten in its
-    live bucket, moved here by the run at `<time>`.
-  - `objects/index/<time>.txt.gz`: the live buckets as that run listed them (bucket, key,
-    ETag, size). This is what "the objects of backup `<time>`" means, and what a restore puts
-    back.
-- **A run:**
-  1. Lists both live buckets and `objects/live/`, 1,000 keys per request, sorted.
-  2. **New key:** `CopyObject` into `objects/live/`.
-  3. **ETag changed** (overwritten): the old copy moves to `objects/gone/<time>/`, then the
-     new one is copied.
-  4. **Gone from the live bucket:** its copy moves to `objects/gone/<time>/`. A "move" is a
-     `CopyObject` and a `DELETE`, both metadata only.
-  5. Writes the index.
-- **Retention follows the backups:** `objects/gone/<time>/` is deleted once **every kept
-  backup was taken after `<time>`**. At that point no kept index lists its objects.
+  - `objects/gone/<time>/<bucket>/<key>`: what that run found deleted or overwritten. rclone
+    moves it there before replacing or dropping the live copy.
+  - `objects/index/<time>.txt.gz`: the live buckets as that run saw them (bucket, key, size,
+    MD5). This is what "the objects of backup `<time>`" means.
+- **Comparing:** `--checksum` compares MD5s, which are ETags for single-part objects. Objects
+  our app uploads in several parts have no MD5, so rclone falls back to size. Our keys are
+  content or id addressed (an overwrite with the same size and new content would need the same
+  key). The spike confirms that for every key kind.
+- **Retention follows the backups:** `objects/gone/<time>/` is deleted (`rclone purge`) once
+  **every kept backup was taken after `<time>`**. At that point no kept index lists its objects.
   - So every kept backup (14 nightly, 10 upgrade, 5 manual) can always be restored in full,
     and a deleted object stays recoverable as long as any kept backup could need it.
-  - Index files go with their backups.
   - For data minimization, this window is also how long deleted student data outlives the
     app's delete.
 - **Consistent with the dump:**
   - **Nightly, while serving:** the dump comes first, then the objects. Every object a row
-    names is written to Garage before the row is committed: uploads and submissions are stored
-    and then recorded, and a workspace copy is recorded only once Garage has all its files.
-    So everything the dump names was already in Garage when the copy ran.
-  - **The gap:** an object written before the dump and deleted again before the copy, minutes
-    later. Today nothing deletes objects that soon (deletes are build logs at 180 days and
-    unused ingredients). Step 2 confirms there are no others.
+    names is written to Garage before the row is committed, so everything the dump names was in
+    Garage when the copy ran.
+  - **The gap:** an object written before the dump and deleted before the copy, seconds later.
+    Nothing deletes objects that soon today. The spike confirms the write order and the deletes
+    for every key kind.
   - **Before an upgrade:** `api` and `jobs` are stopped, so the dump and the index describe the
     same moment. The exception is a grading pod still uploading its `results.yaml`, which
-    becomes an orphan without a row. That is harmless.
-  - **Objects newer than a restored backup** (not in its index) are left in place. Their keys
-    are content or id addressed, and the restored database doesn't name them (Q17).
-- **Before an upgrade, without adding downtime (Q16):**
-  - The upgrade command runs an object-only pass **while the old version still serves**. That
-    copies the day's new objects, minutes on a Pi.
-  - It then stops both, and the backup Job's own pass only catches up the last few seconds.
-  - The upgrade's downtime grows by the dump plus a short catch-up, not by the day's objects.
-- **Time:** about 10 ms per copy on an M5 including `curl`'s start (300 copies in 3.0 s), so
-  about 55 ms on a Pi 5 (×5.5).
-  - A night with 3,000 new objects takes about 3 minutes.
-  - The **first run** copies everything: 100,000 workspace files would take about 1.5 hours, so
-    it is started by hand outside the night window when this is first deployed.
-  - Listing 1,000 keys takes milliseconds.
+    becomes an orphan with no row. That is harmless.
+- **Before an upgrade, without adding downtime (Q16):** the upgrade command runs an objects-only
+  pass while the old version still serves. The backup Job's pass after the stop then only
+  catches up the last few objects.
+- **Time:** about 0.5 ms per copy on an M5 (measured, in parallel), so about 3 ms on a Pi 5
+  (×5.5). The **first run** over 100,000 objects takes about 5 minutes, and a night takes
+  seconds. Both are estimates until the burn-in (#166).
 
 ### Storage
 
-- **A copy costs metadata, not data.** Measured on Garage v2.4.1: a 50 MB object is 48 blocks.
-  After a `CopyObject` into another bucket there are still 48 blocks, with 96 references.
-  Deleting the source keeps the blocks for the copy. This corrects the earlier expectation that
-  copies roughly double object storage; #244 has the correction.
+- **A copy costs metadata, not data.** Measured on Garage v2.4.1: copies, whether by
+  `CopyObject` or rclone's server-side copy, reference the same blocks. Deleting the source
+  keeps the blocks for the copy. #244 records this; it corrects the expectation that copies
+  double object storage.
 - **What it does cost:**
   - one more object entry per object in Garage's metadata;
   - gzipped indexes, about 30–40 bytes per object per kept backup;
   - the data of deleted or overwritten objects, until no kept backup needs it.
-  - With the dumps (about 1 GB of a heavy semester at 14 + 10 + 5 kept), that fits in today's
-    10 Gi, but sizing it properly is #244.
+  - With the dumps (about 1 GB of a heavy semester at 14 + 10 + 5 kept), that fits today's
+    10 Gi. Sizing it properly is #244.
 - **The flip side:** a copy shares its blocks with the live object. A corrupted block or a lost
   disk takes both, which is #243's job.
 
@@ -188,100 +216,163 @@
 
 - **Only after a new backup has fully succeeded:** the newest 14 `nightly/`, 10 `upgrade/` and
   5 `manual/` dumps (with their `.txt` and index) are kept. Then the `objects/gone/` folders no
-  kept backup needs are deleted.
+  kept backup needs are purged.
 - **Counts are settings** in the ConfigMap.
 
 ### Restore
 
-1. **Stop `api` and `jobs`.**
-2. **Choose:** a ConfigMap `postgres-restore` with `backup` (a name, or `latest-upgrade` /
-   `latest-nightly`), `mode` (`swap` or `check`) and `what` (`all`, `database`, or
-   `objects[:<bucket>/<prefix>]`).
-3. **Run** `kubectl create job --from=cronjob/postgres-restore restore-<time>`. The CronJob is
+1. **Stop `api` and `jobs`** (the `restore` command does this).
+2. **Safety backup (Q28):** a `manual` backup of the current state (database and objects) is
+   taken first. If the restore turns out wrong, it can itself be undone.
+3. **Choose:** the ConfigMap `postgres-restore` names the backup, the mode, and what to restore.
+   - `backup`: a name, or `latest-upgrade` / `latest-nightly`.
+   - `mode`: `swap` or `check`.
+   - `what`: `all`, `database`, or `objects[:<bucket>/<prefix>]`.
+   - `newer`: `keep` (default) or `delete` (Q17).
+4. **Run** `kubectl create job --from=cronjob/postgres-restore restore-<time>`. The CronJob is
    always suspended and serves only as a template.
    - **Database:**
      - load into a fresh `pedagog_restore` with `pg_restore --exit-on-error`;
      - check that `migration=` and every table's row count match the `.txt`;
      - in `swap` mode, rename `pedagog` to `pedagog_replaced_<time>` and `pedagog_restore` to
        `pedagog`. Postgres refuses while anything is connected.
-   - **Objects:** for every index entry missing from its live bucket or with a different
-     ETag, `CopyObject` it back from `objects/live/` or `objects/gone/`, using
-     `garage-restore-key`.
-4. **Verify**, before the swap and again after the objects are back:
-   - every index entry is live with its ETag, checked with one listing per bucket against the
-     index, not one request per object;
+   - **Objects:** compare the backup's index with a fresh listing of the live buckets.
+     - **Missing or changed** entries are copied back server-side with `rclone copy
+       --files-from`, using `garage-restore-key`. Each comes from the earliest
+       `objects/gone/<t>/` after the backup's time that holds it, or else from
+       `objects/live/`.
+     - **Newer than the backup** (live, but not in the index): first reported as a count per
+       bucket and kind, for example
+       `pedagog: 12 submissions/, 3 logs/; pedagog-workspaces: 840 files/`.
+       - `keep` leaves them; the restored database doesn't name them.
+       - `delete` removes them with `rclone delete --files-from`. The safety backup still holds
+         them.
+       - The commands show the count and ask which one to use before running (Q17).
+5. **Verify**, before the swap and again after the objects are back:
+   - every index entry is live with its size and hash, checked with one listing per bucket,
+     not one request per object;
    - every key the restored database names is live. A query lists them: uploads, submissions,
      workspace manifests and files, build logs, results files, ingredients.
-   - Any mismatch fails the Job.
-5. **Start both** on the release whose migrations match `migration=`. The upgrade command
-   does this (Q18).
-6. **Redo access changes** made after the backup. Drop `pedagog_replaced_<time>` once
+   - Any mismatch fails the Job, and nothing has been swapped.
+6. **Start both** on the release whose migrations match `migration=`.
+7. **Redo access changes** made after the backup. Drop `pedagog_replaced_<time>` once
    satisfied.
 
-- **`check` mode** restores the database into `pedagog_restore_check` and drops it. For objects
-  it confirms every index entry exists in `objects/live/` or `objects/gone/` with its ETag,
-  without copying anything back. It needs no stop, so it is the term drill.
-- **Objects only** (for example a bad delete, with the database fine): `what=objects:<prefix>`
-  copies back only that prefix's index entries. Nothing needs to stop.
+- **`check` mode:**
+  - restores the database into `pedagog_restore_check` and drops it;
+  - confirms every index entry exists in `objects/live/` or `objects/gone/`;
+  - reports the count of newer objects;
+  - copies, deletes and stops nothing, so it serves as the term drill.
+- **Objects only** (a bad delete, with the database fine): `what=objects:<prefix>` restores only
+  that prefix. Nothing needs to stop.
 
 ### Verification and alerting
 
 - **`cargo xtask kind-restore-check`** (nightly e2e workflow, after `cargo xtask e2e`):
   1. create course A and upload an assignment;
   2. back up;
-  3. create course B, then delete one of A's objects from Garage directly;
-  4. stop both, restore `all` in `swap` mode, start both;
-  5. assert:
-     - A and its object are back, and B is gone;
+  3. create course B with an upload, and delete one of A's objects from Garage directly;
+  4. restore `all` with `newer=keep`, then check that:
+     - A and its object are back, and B's rows are gone;
+     - B's object is still there, and the newer-objects count was 1;
      - migration, row counts and every referenced key match;
      - a logged-in request works;
+  5. restore again with `newer=delete`, then check that B's object is gone and is in the
+     safety backup;
   6. a `check` restore while serving;
   7. retention: 6 manual backups leave 5, and `gone/` folders are pruned to match.
 - **Alert (Q8):** `jobs`' hourly checks read the CronJob's `status.lastSuccessfulTime` (RBAC:
   `get` on `cronjobs` in `pedagog-data`). They warn in GlitchTip when it is over 26 h old and
   raise an error over 50 h. `jobs` never holds a backups key.
 
-### Production upgrade command (Q12)
+### Production commands: `upgrade`, `rollback`, `backup`, `restore`
 
-- **`cargo xtask upgrade --context <kube-context>`**, with `--dry-run` and
-  `--yes <kube-context>`. Same steps as `kind-upgrade`, sharing its code. Only the image and
-  apply steps differ.
+- **Shared by all four:**
+  - **Credentials:** `kubectl --context <ctx>` with the admin's own kubeconfig. xtask never
+    reads, copies or stores credentials. Backups never leave the cluster.
+  - **Guards (Q22):**
+    - `--context` is required, and `kind-*` contexts are refused (`kind-upgrade` and the others
+      are the kind forms);
+    - the overlay's registry IP must equal the cluster's registry LoadBalancer IP;
+    - no `REPLACE-WITH-…` placeholders may remain;
+    - the command prints the cluster's server URL and what will change, and the admin types the
+      context name, or passes `--yes <ctx>`.
+  - **`--dry-run`:** runs the guards and prints everything, but changes and builds nothing.
+  - **The cluster context** is passed through the shared helpers. The e2e crate's `kubectl`
+    takes it instead of the fixed `kind-pedagog`.
+- **Release history (Q26):** a ConfigMap `pedagog-releases` in `pedagog-system`. `upgrade` and
+  `rollback` append one entry each: from, to, time, the pre-upgrade backup's name, and the
+  migrations before and after. `rollback` reads it to know where to go back to.
 
-  | Step | `kind-upgrade` | `upgrade --context` |
-  | --- | --- | --- |
-  | Preflight | the kind context exists | Guards below |
-  | Images | build, then `kind load` after the stop | build for the nodes' arch, push through a port-forward (Q19, Q20), **before** the stop |
-  | Backup machinery | `kind-deploy` already applied it | apply the new release's `part-of: pedagog-backup` resources and re-run Garage's bootstrap, before the stop (Q21) |
-  | Objects pre-pass | yes | yes (Q16) |
-  | Note release and migration | yes | yes |
-  | Stop both, back up, wait, check | shared | shared |
-  | Apply | `kind-deploy` | render `deploy/overlays/prod` with the tag set to the commit, then `kubectl apply -f -` |
-  | Start, wait for ready, summary | shared | shared; the summary also prints the rollback command |
-  | Failed backup | start both on the old images and stop with an error | same: nothing was applied, so the old Deployments still name the old tag |
+#### `cargo xtask upgrade --context <ctx>`
 
-- **Credentials:** `kubectl --context <ctx>` with the admin's own kubeconfig (`KUBECONFIG` or
-  the default). xtask never reads, copies or stores credentials. The registry has no auth.
-  Backups never leave the cluster, unlike today's hand dump.
-- **Guards against the wrong cluster (Q22):**
-  - `--context` is required; there is no "current context" default.
-  - `kind-*` contexts are refused (use `kind-upgrade`).
-  - The overlay's registry IP must equal the registry Service's LoadBalancer IP in that
-    cluster, so a prod overlay pointed at the wrong cluster fails.
-  - Placeholders (`REPLACE-WITH-…`) still in the overlay are refused.
-  - It prints the cluster's server URL, the running and the new release, and the migrations
-    about to run. The admin then types the context name, or passes `--yes <ctx>` to skip the
-    prompt.
-- **The checkout:** the tag is `git rev-parse --short=12 HEAD`. The tree must be clean outside
-  `deploy/overlays/prod/`, which holds the site's values (Q23), so the images match the commit
-  they're named after.
-- **`--dry-run`** changes nothing and builds nothing. It runs the guards and prints the release
-  change, the new migration files, the images it would push, and `kubectl diff` of the rendered
-  overlay.
-- **Backup and restore take `--context` too (Q24):** `cargo xtask backup|restore --context …`.
-  `kind-backup` and `kind-restore` are those commands with the kind context.
-- **SETUP:** "Upgrading" becomes `cargo xtask upgrade --context <ctx> --dry-run`, then without
-  `--dry-run`. The `kubectl` steps stay below it as what the command does, for when it can't
-  run.
+| Step | `kind-upgrade` | `upgrade --context` |
+| --- | --- | --- |
+| Preflight | the kind context exists | guards; tree clean outside `deploy/overlays/prod/` (Q23); the tag is `git rev-parse --short=12 HEAD` |
+| Images | build, then `kind load` after the stop | build for the nodes' arch (one arch, Q19), push through a port-forward (Q20), **before** the stop |
+| Backup machinery | `kind-deploy` already applied it | apply the release's `part-of: pedagog-backup` resources and re-run Garage's bootstrap (Q21) |
+| Objects pre-pass | yes | yes (Q16) |
+| Stop both, back up, wait, check | shared | shared |
+| Apply | `kind-deploy` | render `deploy/overlays/prod` with the tag, then `kubectl apply -f -` |
+| Start, wait for ready | shared | shared; record in `pedagog-releases`; print the rollback command |
+| Failed backup | start both on the old images and stop with an error | same: nothing was applied |
+
+- **Dry run** prints the release change, the new migration files, the images, and `kubectl
+  diff` of the rendered overlay.
+
+#### `cargo xtask rollback --context <ctx> [--to <tag>]`
+
+- **Where to:** by default, the `from` of the latest `pedagog-releases` entry. `--to <tag>`
+  picks an earlier entry, as long as its pre-upgrade backup is still kept (the newest 10
+  upgrade backups are).
+- **Always restores that upgrade's pre-upgrade backup.** It never uses `migrate-down`.
+  - The older release can't run on the newer schema: sqlx refuses migrations it doesn't know
+    (`VersionMissing`).
+  - The pre-upgrade dump is exactly the schema and data the older release last ran on.
+  - **What's lost:** everything written since that backup. The dry run says how long ago that
+    was, the rows that differ per table, and the count of newer objects. It is still in
+    `pedagog_replaced_<time>` and in the safety backup, for salvage by hand.
+  - `migrate-down`, which keeps writes except in dropped columns, stays a documented manual
+    path for exceptional cases.
+- **Objects:** the backup's objects are put back, and newer objects are kept or deleted as in
+  Q17. The command shows the count per bucket and kind and asks; `--newer keep|delete` answers
+  ahead.
+- **Steps:**
+  1. Guards.
+  2. The target's images must exist in the registry, checked through the port-forward.
+  3. The backup's `migration=` must equal the target release's last migration (from git at
+     that commit).
+  4. **Manifests (Q27):** render the target commit's prod overlay. A `git worktree` at the
+     release's commit gets the current site values applied as a patch: `git diff` of
+     `deploy/overlays/prod/` against `HEAD`, applied there. It refuses if that patch doesn't
+     apply.
+  5. Stop both.
+  6. Safety backup (Q28).
+  7. Restore `all`, in `swap` mode, with the chosen `newer`.
+  8. Apply the rendered manifests and start both.
+  9. Record the rollback in `pedagog-releases`.
+- **Failures:**
+  - **Before the swap:** nothing changed, so both start again on the current release.
+  - **After the swap but before the apply:** the database is at the older schema, and both stay
+    stopped. Starting the newer release would migrate it up again (the same as upgrading
+    again), so the command prints exactly that and the manual steps.
+- **On kind:** `cargo xtask kind-rollback-check` in the nightly e2e (Q29):
+  1. build the previous commit's images in a worktree, tagged by commit (kind also tags by
+     commit, besides `dev`);
+  2. deploy that commit, then upgrade to this checkout;
+  3. write a course, then roll back;
+  4. assert the course is gone, the older release is ready, and the backup and history entries
+     are right.
+
+#### `backup` and `restore --context`
+
+- **`cargo xtask backup --context <ctx>`:** a `manual` backup.
+- **`cargo xtask restore --context <ctx> <backup> [--check] [--what …] [--newer keep|delete]`:**
+  stops both (except `--check` and objects-only restores), shows the newer-objects count, runs
+  the restore Job, and starts both.
+- **Kind forms:** `kind-backup` and `kind-restore` are the same commands with the kind context.
+- **SETUP:** Upgrading, Rolling back and Restoring use the commands, with the `kubectl` steps
+  kept below each as what the command does.
 
 ### Access and encryption
 
@@ -294,8 +385,8 @@
     live database. SETUP says to guard the kubeconfig.
   - **Encryption:** in-cluster backups sit on the same disks as the live data, so they add no
     new exposure (Q5). Anything leaving the cluster is #243's question.
-  - **Retention as minimization:** deleted data lives on in backups for the retention window
-    (Object copies, Retention).
+  - **Retention as minimization:** deleted data lives on in backups for the retention window,
+    and in safety backups until those rotate out.
   - **No access log** for reads of backups or live data. Risks lists it.
 
 ### Size and time on a Raspberry Pi
@@ -311,16 +402,20 @@
   | `pg_restore -j 4` | 12.0 s | — |
 
   kind's database today is 9.5 MB, which dumps to 98 KB.
-- **Objects:** about 55 ms per copy on a Pi 5, so minutes a night and about 1.5 hours the first
-  time for 100,000 objects (Object copies).
-- **Downtime added to an upgrade:** the dump (about 25–60 s) plus the object catch-up (seconds).
+- **Objects:** about 3 ms per server-side copy on a Pi 5: seconds a night, and about 5 minutes
+  the first time for 100,000 objects.
+- **Downtime added:**
+  - an upgrade: the dump (about 25–60 s) plus the object catch-up (seconds);
+  - a rollback: the safety backup, the restore (about 35–90 s), plus object copies back.
 - **Measured on a Pi** during the burn-in (#166).
 
 ### Dev loop
 
 - `kind-upgrade` gains the objects pre-pass and the backup Job: seconds on kind's data.
-- `cargo xtask e2e` is unchanged. The restore check is its own command and a nightly CI step.
-- No new crates or images.
+- `cargo xtask e2e` is unchanged. The restore and rollback checks are their own commands and
+  nightly CI steps. The rollback check builds a second set of images, so it is the slow one,
+  about 10 more minutes of CI.
+- **New image:** rclone, pinned by digest (approved, Q14). No new crates.
 
 ## Alternatives considered
 
@@ -328,124 +423,94 @@
   instead of up to a day. They are version-bound or bring new dependencies. Not now (Q2).
 - **Longhorn snapshots and backups:** whole-volume and platform-enforced, but they need an
   external target, don't exist on kind, and restore whole volumes only. A candidate for #243.
-- **`rclone sync --backup-dir` for the object copies:** the established tool for exactly the
-  live/gone layout, also server-side `CopyObject`, but a new image (Q14).
-- **A Rust subcommand in our image:** `object_store` can't `CopyObject` across buckets, so it
-  would need SigV4 signing of our own or a new crate.
+- **Object copies in `sh` with `curl`:** no new image, and measured at about 10 ms per copy
+  (sequential), but our own listing, diffing and moving. Replaced by rclone (Q14).
+- **A Rust subcommand in our image:** `object_store` can't copy across buckets.
 - **Garage bucket versioning or object lock:** Garage has neither.
-- **Copying objects by download and upload:** it doubles storage and moves every byte. A
-  server-side copy is metadata only.
+- **Copying objects by download and upload:** it doubles storage and moves every byte.
 - **Garage lifecycle rules for retention:** they keep deleting while backups fail, and need
   `owner` on the bucket.
 - **A dedicated PVC or node disk for dumps:** a fixed size, or no replication; rejected.
 - **Dumping before stopping `api` and `jobs`:** it misses writes made before the stop.
-- **Upgrades as documented `kubectl` only:** replaced by Q12.
+- **Rollback by `migrate-down`:** keeps writes since the upgrade, except in dropped columns. But
+  it is lossy in ways that are hard to predict and depends on every down being right. The
+  command restores the dump instead (Q18), and `migrate-down` stays manual.
 
 ## Risks and related issues
 
 - **No protection against losing the cluster or Garage's disk** until #243.
 - **Garage capacity and no Garage disk alert:** #244.
-- **The first object copy is long** on a Pi with many workspace files (about 1.5 h per
-  100,000).
-- **Shell parsing of S3 listings** (Q14): our keys are hex, ids and course slugs, so XML
-  escaping is limited to `&amp;`. The spike checks this against real keys.
+- **Multipart objects compare by size only** (Object copies). The spike checks every key kind.
+- **A rollback loses writes since the upgrade.** The dry run says how much, and the safety
+  backup keeps them.
 - **Disks aren't encrypted, and nothing logs reads:** both are cluster-wide questions.
-- **Building on the admin's machine** must match the nodes' architecture (Q19). The candidate
-  hardware in #166 includes both arm64 and x86.
+- **Rendering an old release with today's site values** can fail if the overlay's layout
+  changed between releases. The command refuses, and the manual steps remain.
 
 ## Rollback
 
 - **Revert the PR(s):**
-  - the CronJobs, the ConfigMap and the NetworkPolicy rule go with it;
+  - the CronJobs, the ConfigMap, the NetworkPolicy rule and the commands go with it;
   - `kind-upgrade` goes back to stop → apply → start;
-  - SETUP goes back to the hand dump;
-  - the `upgrade` command goes away.
-- **What stays:** `pedagog-backups` and its keys stay in Garage until deleted by hand (SETUP
-  says how, with the admin API). Delete them deliberately, since they hold student data.
+  - SETUP goes back to the hand dump.
+- **What stays:**
+  - `pedagog-backups` and its keys stay in Garage until deleted by hand (SETUP says how, with
+    the admin API). Delete them deliberately, since they hold student data.
+  - `pedagog-releases` is a plain ConfigMap, safe to delete.
 - **Nothing in the database changes:** no migration, no new role.
 
 ## Steps
 
-**Agent hours** (agents write the code and tests). Two PRs (Q25): backups, then the upgrade
-command.
+**Agent hours** (agents write the code and tests).
 
 | # | PR | What | Hours |
 | --- | --- | --- | --- |
 | 1 | — | This plan | done |
-| 2 | `feat/backups` | Spike on kind: `backup.sh`/`restore.sh` by hand (dump, listing and pagination with real keys, copy/move/index, retention, restore, the referenced-keys query); confirm the order of object writes and row commits for every key kind, and that a build whose image was deleted rebuilds | 2.5 |
-| 3 | `feat/backups` | Manifests: `deploy/base/backup/` (ConfigMap, both CronJobs), Garage's backups bucket and both keys in the bootstrap (read-only grants), NetworkPolicy, kind overlay (dev keys, `suspend`); an xtask unit test that kind suspends the schedule and the base doesn't | 3 |
-| 4 | `feat/backups` | Object copies in `backup.sh`: live/gone/index, retention of `gone/`; object restore and its checks in `restore.sh` | 4.5 |
-| 5 | `feat/backups` | xtask: `backup`/`restore` with `--context`, `kind-backup`/`kind-restore`, the backup step and objects pre-pass in `kind-upgrade` with abort onto the old images; unit tests for the pure helpers | 3.5 |
-| 6 | `feat/backups` | `kind-restore-check` (database and objects), and its step in `.github/workflows/e2e.yml` | 3 |
+| 2 | `feat/backups` | Spike on kind: the dump and `rclone sync --backup-dir` by hand (multipart objects and `--checksum`, every key kind's write order and deletes), restore from `live/` and `gone/`, the newer-objects count, the referenced-keys query; a build whose image was deleted rebuilds | 2 |
+| 3 | `feat/backups` | Manifests: `deploy/base/backup/` (ConfigMap, both CronJobs, rclone by digest), Garage's backups bucket and both keys in the bootstrap (read-only grants), NetworkPolicy, kind overlay (dev keys, `suspend`); an xtask unit test that kind suspends the schedule and the base doesn't | 3.5 |
+| 4 | `feat/backups` | `backup.sh` (dump, sync, index, retention of dumps and `gone/`) and `restore.sh` (database swap and check, objects back, newer objects counted, kept or deleted, the safety backup) | 3.5 |
+| 5 | `feat/backups` | xtask: the context through the shared helpers; `backup`/`restore` with `--context`, `kind-backup`/`kind-restore`; the backup step and objects pre-pass in `kind-upgrade` with abort onto the old images; unit tests for the pure helpers | 4 |
+| 6 | `feat/backups` | `kind-restore-check` (database, objects, keep and delete), and its step in `.github/workflows/e2e.yml` | 3.5 |
 | 7 | `feat/backups` | `jobs`: backup staleness in the hourly checks, RBAC, tests of the thresholds | 2 |
-| 8 | `feat/backups` | Measure on kind with the synthetic semester; ARCHITECTURE (Backups beside Upgrades) and SETUP (keys, restore, the term drill, first object copy, `.env` and kubeconfig safekeeping, removing backups) | 2.5 |
+| 8 | `feat/backups` | Measure on kind with the synthetic semester; ARCHITECTURE (Backups beside Upgrades) and SETUP (keys, restore, the term drill, `.env` and kubeconfig safekeeping, removing backups) | 2.5 |
 | 9 | `feat/backups` | `cargo xtask review` on kind, fixes | 1.5 |
-| 10 | `feat/prod-upgrade` | xtask: one cluster context through the shared helpers (the e2e crate's `kubectl` takes it instead of the fixed `kind-pedagog`); `upgrade` steps shared with `kind-upgrade` | 2 |
-| 11 | `feat/prod-upgrade` | Guards, the confirmation, `--dry-run` (diff, migrations, images); clean-tree and placeholder checks; tests | 2.5 |
-| 12 | `feat/prod-upgrade` | Images: build for the nodes' arch, push through the port-forward (podman on macOS reaches it from its VM); render the overlay with the tag and apply; apply the backup resources first; tests of rendering and tag handling | 3 |
-| 13 | `feat/prod-upgrade` | SETUP's Upgrading and Rolling back around the command; a dry-run against kind; the full run is part of #166's burn-in | 1.5 |
+| 10 | `feat/prod-commands` | Guards, the confirmation, `--dry-run`; clean-tree and placeholder checks; `pedagog-releases`; tests | 3 |
+| 11 | `feat/prod-commands` | `upgrade`: build for the nodes' arch, push through the port-forward (from podman's VM on macOS), apply the backup resources first, render with the tag and apply; tests of rendering and tag handling | 3.5 |
+| 12 | `feat/prod-commands` | `rollback`: history, target checks (images, migration), rendering the old commit with the site patch in a worktree, restore and apply, failure handling, dry run with what's lost; tests | 5 |
+| 13 | `feat/prod-commands` | `kind-rollback-check` (previous commit's images by commit tag) and its CI step | 3 |
+| 14 | `feat/prod-commands` | SETUP's Upgrading, Rolling back and Restoring around the commands; a dry run against kind; full runs are part of #166's burn-in | 1.5 |
 
-About **31.5 agent hours**: 22.5 for backups (steps 2–9) and 9 for the upgrade command (steps
-10–13). Against the previous 15.5:
-
-- object copies, their restore and their checks: +5.5 (step 4, and parts of steps 5 and 6);
-- the spike and the docs, which grow with objects: +1.5;
-- the upgrade command: +9;
-- step 3 is unchanged: the keys add what Recreate (now #241) removed.
+- **`feat/backups` (steps 2–9): about 22.5 agent hours.** The same total as before:
+  - rclone takes out about 2 hours of our own copy logic;
+  - the newer-objects options, the safety backup, and `--context` for `backup`/`restore` (moved
+    here from the second PR) put about 2 back.
+- **`feat/prod-commands` (steps 10–14): about 16 agent hours,** against 9 before. The rollback
+  command and its kind check add 8; the shared context moved to the first PR saves 1.
+- **About 38.5 agent hours in all,** against 31.5 before.
 
 ## Open questions
 
-14. **Object copies in `sh` with `curl`** (no new image), in the backup pod. Alternative:
-    `rclone sync --backup-dir` (a new image that does exactly this) if the spike shows the
-    shell is fragile. Yes?
-15. **Two keys:** `garage-backups-key` reads the app buckets and writes only `pedagog-backups`;
-    a separate `garage-restore-key`, mounted only by restore pods, writes the app buckets.
-    Alternative: one key that does both, which is simpler but lets a backup-script bug write
-    live data. Yes?
-16. **Before an upgrade:** an objects-only pass while the old version still serves, then the
-    backup Job's catch-up after the stop, so downtime grows by seconds and not by the day's
-    objects. Alternatives:
-    - copy everything after the stop: simplest, but minutes of extra downtime on a Pi;
-    - dump only before upgrades: objects since last night are unprotected against a buggy
-      release.
+26. **Release history in a ConfigMap `pedagog-releases`** in `pedagog-system`, written by
+    `upgrade` and `rollback` (from, to, time, backup, migrations). Alternatives:
+    - annotations on the api Deployment: lost on re-apply, and holds one step only;
+    - a file on the admin's machine: lost with the machine, or with another admin.
     Yes?
-17. **A restore leaves objects newer than the backup in place** (orphans the restored database
-    doesn't name). Alternative: delete them for an exact state, which matters only if an
-    unwanted object must go and risks deleting something needed. Yes?
-18. **The upgrade command doesn't do rollbacks or restores of a release yet:** rolling back stays
-    the documented steps plus `cargo xtask restore --context`. A `cargo xtask rollback` is a
-    later ticket. Yes?
-19. **Images are built on the admin's machine for the nodes' architecture** (read from the
-    nodes' `kubernetes.io/arch`; a cluster with mixed architectures is refused for now).
-    Alternatives:
-    - multi-arch images: one build per arch, emulated on a Mac, much slower;
-    - building in the cluster with Kaniko: no local podman, but slow on a Pi and more
-      machinery.
+27. **Rollback renders the old release's overlay from git,** at its commit, with today's site
+    values applied as a patch (`git diff` of `deploy/overlays/prod/`), and refuses if the patch
+    doesn't apply. Alternatives:
+    - the upgrade stores the exact manifests it applied in the cluster: exact, but cert-manager's
+      and Traefik's CRDs push a ConfigMap past 1 MiB, so it needs splitting or a Garage object;
+    - keep them on the admin's machine: lost with it.
     Yes?
-20. **Pushes go through `kubectl port-forward` to the registry Service** (#169's option A,
-    verified there). On macOS the push reaches it from podman's VM through
-    `host.containers.internal`. Yes?
-21. **The upgrade command applies the new release's backup resources and re-runs Garage's
-    bootstrap before stopping anything.** The first upgrade onto this release then backs up
-    without a hand dump, and the backup always runs the release's own script. Yes?
-22. **Wrong-cluster guards:**
-    - `--context` is required;
-    - `kind-*` is refused;
-    - the overlay's registry IP must match the cluster's registry LoadBalancer IP;
-    - the admin types the context name to confirm (or passes `--yes <ctx>`).
+28. **Every restore and rollback first takes a `manual` safety backup** of the current state
+    (database and objects), so the restore can itself be undone and deleted newer objects stay
+    recoverable. It costs a dump (about 25–60 s on a Pi) and seconds of copies. Alternative:
+    rely on `pedagog_replaced_<time>` alone, which keeps the database but not objects deleted
+    with `newer=delete`. Yes?
+29. **`kind-rollback-check` in the nightly e2e** builds the previous commit's images (about 10
+    more minutes of CI), so the rollback path is exercised every night. Alternative: unit tests
+    and a dry run only, with the first real rollback at the burn-in (#166). Yes?
 
-    Alternative: a marker ConfigMap that the prod overlay puts in the cluster, compared with a
-    `--cluster` flag. Yes?
-23. **Site values stay edited in place in `deploy/overlays/prod/`** (as SETUP says today), and
-    the clean-tree check ignores that folder. Alternative: a git-ignored
-    `deploy/overlays/site/` over `prod`, so the tree can be fully clean, at the cost of a
-    SETUP change for existing installs (none yet). Yes?
-24. **`backup` and `restore` also get `--context`,** with `kind-backup` and `kind-restore` as
-    their kind forms, so production restores are a command too. Yes?
-25. **Two PRs:** backups (`feat/backups`), then the upgrade command (`feat/prod-upgrade`).
-    Alternative: one PR of about 31.5 hours. Yes?
-
-- **New dependencies:** none as recommended. `rclone` only if Q14's spike says so, asked
-  about then.
+- **New dependencies:** rclone (approved, Q14). Nothing else.
 - **Reminder:** the FERPA and UF notes are a summary, not legal advice. Verify with UF's
   information security office and the Registrar.
