@@ -157,6 +157,7 @@ mod tests {
             stop_reason: None,
             ended_how: None,
             message: None,
+            ..Default::default()
         }
     }
 
