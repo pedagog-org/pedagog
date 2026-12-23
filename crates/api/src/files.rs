@@ -231,6 +231,7 @@ fn info(row: &SnapshotRow, c: &Context) -> Result<SnapshotInfo, ApiError> {
         created_at: rfc3339(row.created_ms).unwrap_or_default(),
         files: u32::try_from(row.files).unwrap_or_default(),
         bytes: u64::try_from(row.bytes).unwrap_or_default(),
+        deleted_at: None,
     })
 }
 
@@ -659,12 +660,23 @@ pub async fn list(
     let rows = db::of_student(&state.pool, c.attempt.assignment_id, c.attempt.user_id)
         .await
         .map_err(|e| internal("listing the copies", e))?;
+    let deleted = db::deleted_of_student(&state.pool, c.attempt.assignment_id, c.attempt.user_id)
+        .await
+        .map_err(|e| internal("listing the copies", e))?;
     let seeing = Seeing::of(&state, c.attempt.assignment_id, c.attempt.user_id).await?;
-    rows.iter()
-        .filter(|r| seeing.shows_copy(&c, r))
-        .map(|r| info(r, &c))
-        .collect::<Result<Vec<_>, _>>()
-        .map(Json)
+    let mut listed = Vec::new();
+    for r in rows.iter().filter(|r| seeing.shows_copy(&c, r)) {
+        listed.push(info(r, &c)?);
+    }
+    // Deleted copies are listed only to say so: no files go with them.
+    for d in deleted.iter().filter(|d| seeing.shows_copy(&c, &d.row)) {
+        listed.push(SnapshotInfo {
+            deleted_at: rfc3339(d.deleted_ms),
+            ..info(&d.row, &c)?
+        });
+    }
+    listed.sort_by_key(|i| i.id);
+    Ok(Json(listed))
 }
 
 /// What a student sees of their own attempts' files now (`view_files`).
@@ -1155,6 +1167,45 @@ pub(crate) mod tests {
     }
 
     #[sqlx::test(migrations = "../store/migrations")]
+    async fn a_deleted_copy_is_listed_to_say_so_but_not_served(pool: PgPool) -> sqlx::Result<()> {
+        let (url, id) = alices_session(&pool, None).await;
+        let (earlier, copy) = earlier_attempt(&pool, id).await;
+        let by = store::session(&pool, id).await?.unwrap().attempt.user_id;
+        assert_eq!(db::delete_files(&pool, earlier, by, "x").await?, 1);
+        let list: serde_json::Value = send(
+            reqwest::Method::GET,
+            &format!("{url}/session/snapshots"),
+            "daemon-token",
+            None,
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+        let deleted = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == copy)
+            .expect("listed");
+        assert!(deleted["deleted_at"].as_str().is_some(), "{deleted}");
+        let shown = send(
+            reqwest::Method::GET,
+            &format!("{url}/session/snapshots/{copy}"),
+            "daemon-token",
+            None,
+        )
+        .await;
+        assert_eq!(shown.status(), 404, "its files are gone");
+        set_view(&pool, "hidden").await;
+        assert!(
+            !listed(&url).await.contains(&copy),
+            "view_files still applies"
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
     async fn an_admin_deletes_an_ended_attempts_files_with_a_reason(
         pool: PgPool,
     ) -> sqlx::Result<()> {
@@ -1453,7 +1504,7 @@ pub(crate) mod tests {
     }
     /// What jobs records for attempt `attempt`'s submission (the stand-in
     /// jobs answers as submission 1, so the row must exist).
-    async fn jobs_recorded(pool: &PgPool, attempt: i64) -> i64 {
+    pub(crate) async fn jobs_recorded(pool: &PgPool, attempt: i64) -> i64 {
         use pedagog_store::db::submissions::{NewSubmission, record_workspace_submission};
         let a = store::attempt(pool, attempt)
             .await

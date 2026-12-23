@@ -246,6 +246,9 @@ fn api(state: AppState) -> Router {
             delete(files::delete),
         )
         .route("/session/heartbeat", post(sessions::heartbeat))
+        .route("/session/end", post(crate::command::end))
+        .route("/session/attempts", get(crate::command::attempts))
+        .route("/session/results", get(crate::command::results))
         .route("/session/stream", get(sessions::stream))
         .route(
             "/session/snapshots",

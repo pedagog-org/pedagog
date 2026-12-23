@@ -9,6 +9,7 @@
 mod assignments;
 mod auth;
 mod client_errors;
+mod command;
 mod config;
 mod courses;
 mod dev;
