@@ -41,8 +41,8 @@ pub fn main(ctx: &Ctx, io: &mut Io, args: &[String]) -> i32 {
              workspace, and the command with it",
             &[],
             Some(
-                "run `pedagog submit --watch`, then `pedagog end`; or `pedagog submit --end` \
-                 and see the results on the assignment's page in Pedagog",
+                "run `pedagog submit --end`, then see the results on the assignment's page \
+                 in Pedagog; or `pedagog submit --watch`, then `pedagog end`",
             ),
         );
         return 64;
@@ -407,6 +407,9 @@ mod tests {
             main(&d.ctx, &mut t.io(), &["--watch".into(), "--end".into()]),
             64
         );
+        assert!(t.err().contains(
+            "help: run `pedagog submit --end`, then see the results on the assignment's page"
+        ));
         assert_eq!(main(&d.ctx, &mut t.io(), &["--now".into()]), 64);
     }
 
