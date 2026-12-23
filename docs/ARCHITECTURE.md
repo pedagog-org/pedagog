@@ -1110,6 +1110,7 @@ Students and instructors authenticate via email: the platform sends a short word
 - **Longhorn** provides distributed block storage for student workspace PVCs, replicated across nodes.
 - **Postgres** stores platform state (users, courses, memberships, assignments, submissions, results).
 - **Cluster registry** stores built assignment images.
+- **Postgres and the cluster registry are `Recreate`:** each is one pod on a ReadWriteOnce volume (exclusive per node, not per pod), so a rollout stops the old pod before the new one starts; two Postgres servers on one data directory can corrupt it.
 - One **Kubernetes namespace per course**.
 - Designed to run on multiple Raspberry Pi nodes initially, scaling to full Kubernetes clusters.
 

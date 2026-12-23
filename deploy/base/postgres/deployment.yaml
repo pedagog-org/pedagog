@@ -5,6 +5,10 @@ metadata:
   namespace: pedagog-data
 spec:
   replicas: 1
+  # One pod on a ReadWriteOnce volume: a rolling update could start a second
+  # Postgres on the same data directory, which can corrupt it.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: postgres
