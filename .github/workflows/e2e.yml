@@ -21,6 +21,9 @@ jobs:
     env:
       # The runners have docker; xtask uses podman unless told otherwise.
       PEDAGOG_ENGINE: docker
+      # kind's local CA: a throwaway per run, in the workspace rather than the
+      # runner's home (rust-cache deletes loose files under target/ before saving).
+      PEDAGOG_KIND_CA_DIR: ${{ github.workspace }}/target/kind-ca
       # v0.32+: its kindnet applies egress policies to pod-to-node traffic too.
       KIND_VERSION: v0.33.0
     steps:

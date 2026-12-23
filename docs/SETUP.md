@@ -157,10 +157,14 @@ enabled, and older ones get it (with a containerd restart) on the first run.
 
 Workspace session hosts are `https://<host>.ws.localhost:18443` (`kind-up` maps the port;
 a cluster made before that needs `kind-up` again). Their certificate comes from kind's local
-CA, which `kind-deploy` makes once (`target/kind/ws-ca.crt` and `.key` in the main checkout,
-shared by its worktrees) and puts into every cluster. Its name constraints let it vouch only
-for `localhost` and `*.localhost`, never a real site or an IP address. To open session hosts
-in a browser without a warning, trust it once:
+CA, which `kind-deploy` makes once and puts into every cluster. It's yours, not a checkout's
+(every checkout and worktree shares it, and `cargo clean` can't reach it): `ws-ca.crt` and
+`ws-ca.key` in `~/Library/Application Support/pedagog/kind-ca/` on macOS, or
+`$XDG_DATA_HOME/pedagog/kind-ca/` (by default `~/.local/share/pedagog/kind-ca/`) on Linux;
+`PEDAGOG_KIND_CA_DIR` puts it elsewhere. A CA in the main checkout's `target/kind/` (where
+earlier versions kept it) moves there once, so one you already trust carries across. Its
+name constraints let it vouch only for `localhost` and `*.localhost`, never a real site or
+an IP address. To open session hosts in a browser without a warning, trust it once:
 
 ```sh
 cargo xtask kind-ca
@@ -170,14 +174,16 @@ It prints the certificate's path and fingerprint and the steps; it changes no tr
 itself:
 
 - **macOS keychain** (Chrome, Safari, Edge): `security add-trusted-cert -r trustRoot -k
-  ~/Library/Keychains/login.keychain-db target/kind/ws-ca.crt` (asks for your password), or
-  import it into "login" in Keychain Access and set Trust to Always Trust. Then reopen Chrome.
+  ~/Library/Keychains/login.keychain-db ~/Library/Application\ Support/pedagog/kind-ca/ws-ca.crt`
+  (asks for your password), or import it into "login" in Keychain Access and set Trust to
+  Always Trust. Then reopen Chrome.
 - **Firefox and Zen**: Settings → Privacy & Security → Certificates → View Certificates… →
-  Authorities → Import… → `target/kind/ws-ca.crt`, tick "Trust this CA to identify websites".
+  Authorities → Import… → `ws-ca.crt` (Cmd+Shift+G in the file dialog takes its path), tick
+  "Trust this CA to identify websites".
 
 Remove any "Pedagog kind sessions CA" trusted before (each cluster used to make its own).
-Deleting `target/kind/ws-ca.*` (or `cargo clean` in the main checkout) means a new CA on the
-next `kind-deploy`: remove the old "Pedagog kind local CA (.localhost only)" and trust the new one.
+Deleting that folder means a new CA on the next `kind-deploy`: remove the old "Pedagog kind
+local CA (.localhost only)" and trust the new one.
 
 ---
 

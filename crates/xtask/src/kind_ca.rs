@@ -1,12 +1,13 @@
-//! kind's local CA (docs/plans/2026-12-22-kind-local-ca.md): one CA in the
-//! main checkout's `target/kind`, limited to localhost by name constraints,
-//! that signs the session hosts' certificate on every cluster. `kind-deploy`
-//! puts it in; `cargo xtask kind-ca` prints how to trust it. Nothing here
-//! touches a trust store.
+//! kind's local CA (docs/plans/2026-12-22-kind-local-ca.md): one CA per user,
+//! in their data directory, limited to localhost by name constraints, that
+//! signs the session hosts' certificate on every cluster. `kind-deploy` puts
+//! it in; `cargo xtask kind-ca` prints how to trust it. Nothing here touches a
+//! trust store.
 
-use std::fs::{self, OpenOptions};
+use std::ffi::OsStr;
+use std::fs::{self, OpenOptions, Permissions};
 use std::io::ErrorKind;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -19,6 +20,9 @@ const SECRET: &str = "ws-ca";
 const TLS: &str = "ws-tls";
 const NAME: &str = "Pedagog kind local CA (.localhost only)";
 const DAYS: &str = "3650";
+/// Where the CA goes instead of the user's data directory (CI keeps a
+/// throwaway one in its workspace).
+const DIR_VAR: &str = "PEDAGOG_KIND_CA_DIR";
 
 /// `openssl req`'s config: a CA that may sign for localhost and its
 /// subdomains only, and for no IP address.
@@ -48,20 +52,74 @@ const KEY_ARGS: [&str; 6] = [
 ];
 const NAMED_CURVE: &str = "ec_param_enc:named_curve";
 
+/// The CA's directory: `PEDAGOG_KIND_CA_DIR`, else `pedagog/kind-ca` in the
+/// user's data directory (macOS: `~/Library/Application Support`; elsewhere
+/// `$XDG_DATA_HOME`, by default `~/.local/share`).
+fn ca_dir(
+    over: Option<&OsStr>,
+    macos: bool,
+    home: Option<&OsStr>,
+    xdg: Option<&OsStr>,
+) -> Option<PathBuf> {
+    let set = |v: Option<&OsStr>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(dir) = set(over) {
+        return Some(dir);
+    }
+    let home = set(home).filter(|h| h.is_absolute());
+    let data = if macos {
+        home?.join("Library/Application Support")
+    } else {
+        // The XDG spec ignores a relative XDG_DATA_HOME.
+        match set(xdg).filter(|x| x.is_absolute()) {
+            Some(xdg) => xdg,
+            None => home?.join(".local/share"),
+        }
+    };
+    Some(data.join("pedagog/kind-ca"))
+}
+
+/// What [`Ca::ensure`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Ensured {
+    There,
+    Made,
+    /// Moved from where earlier versions kept it.
+    Moved(PathBuf),
+}
+
 pub(crate) struct Ca {
     dir: PathBuf,
+    /// Where earlier versions kept it: the main checkout's `target/kind`.
+    old: Option<PathBuf>,
 }
 
 impl Ca {
-    /// The CA of this checkout: in the main checkout's `target/kind`, which
-    /// its worktrees share, so deploying from one keeps the trusted CA.
-    pub(crate) fn here() -> Self {
+    /// The user's CA, which every checkout and worktree shares, so deploying
+    /// from one keeps the CA the browser trusts.
+    pub(crate) fn here() -> Result<Self> {
+        let var = |name| std::env::var_os(name);
+        let dir = ca_dir(
+            var(DIR_VAR).as_deref(),
+            cfg!(target_os = "macos"),
+            var("HOME").as_deref(),
+            var("XDG_DATA_HOME").as_deref(),
+        )
+        .ok_or_else(|| {
+            format!(
+                "couldn't find where to keep kind's local CA: HOME isn't set to an absolute path\n\
+                 help: set HOME, or {DIR_VAR} to the directory to keep the CA in"
+            )
+        })?;
         let main = crate::seed::main_checkout_of(&root()).unwrap_or_else(|_| root());
-        Self::at(main.join("target/kind"))
+        Ok(Self {
+            dir,
+            old: Some(main.join("target/kind")),
+        })
     }
 
-    fn at(dir: PathBuf) -> Self {
-        Self { dir }
+    #[cfg(test)]
+    fn at(dir: PathBuf, old: Option<PathBuf>) -> Self {
+        Self { dir, old }
     }
 
     pub(crate) fn cert(&self) -> PathBuf {
@@ -72,17 +130,57 @@ impl Ca {
         self.dir.join("ws-ca.key")
     }
 
+    /// The directory, made private to the user.
+    fn private_dir(&self) -> Result<()> {
+        let at = |e: std::io::Error| format!("{}: {e}", self.dir.display());
+        fs::create_dir_all(&self.dir).map_err(at)?;
+        fs::set_permissions(&self.dir, Permissions::from_mode(0o700)).map_err(at)
+    }
+
+    /// Move a CA from where earlier versions kept it, so one the user already
+    /// trusts carries over; where it was, if it moved.
+    fn adopt(&self) -> Result<Option<PathBuf>> {
+        let Some(old) = &self.old else {
+            return Ok(None);
+        };
+        let names = ["ws-ca.crt", "ws-ca.key"];
+        let there = |dir: &Path| names.map(|n| dir.join(n).exists());
+        if there(&self.dir) != [false, false] || there(old) != [true, true] {
+            return Ok(None);
+        }
+        self.private_dir()?;
+        for name in names {
+            let (from, to) = (old.join(name), self.dir.join(name));
+            let moved = fs::rename(&from, &to).or_else(|_| {
+                // Another filesystem: fs::copy keeps the key's mode.
+                fs::copy(&from, &to).and_then(|_| fs::remove_file(&from))
+            });
+            moved.map_err(|e| {
+                format!(
+                    "couldn't move kind's local CA from {} to {}: {e}\n\
+                     help: move ws-ca.crt and ws-ca.key there yourself, then run this again",
+                    from.display(),
+                    self.dir.display()
+                )
+            })?;
+        }
+        Ok(Some(old.clone()))
+    }
+
     /// The certificate's PEM, once made.
     pub(crate) fn pem(&self) -> Option<String> {
         fs::read_to_string(self.cert()).ok()
     }
 
-    /// Make the CA unless it's there; whether it made it.
-    pub(crate) fn ensure(&self) -> Result<bool> {
+    /// Make the CA unless it's there (or at its old place, then move it).
+    pub(crate) fn ensure(&self) -> Result<Ensured> {
+        if let Some(old) = self.adopt()? {
+            return Ok(Ensured::Moved(old));
+        }
         let (cert, key) = (self.cert(), self.key());
         match (cert.exists(), key.exists()) {
-            (true, true) => Ok(false),
-            (false, false) => self.make().map(|()| true),
+            (true, true) => Ok(Ensured::There),
+            (false, false) => self.make().map(|()| Ensured::Made),
             (has_cert, _) => {
                 let (there, missing) = if has_cert { (cert, key) } else { (key, cert) };
                 Err(format!(
@@ -98,7 +196,7 @@ impl Ca {
     }
 
     fn make(&self) -> Result<()> {
-        fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        self.private_dir()?;
         let config = self.dir.join("ws-ca.cnf");
         let made = self.make_with(&config);
         let _ = fs::remove_file(&config);
@@ -282,11 +380,26 @@ fn fingerprint_of(out: &str) -> Option<String> {
         .then(|| value.to_owned())
 }
 
+impl Ensured {
+    /// What to tell the user, if anything.
+    pub(crate) fn said(&self, ca: &Ca) -> Option<String> {
+        match self {
+            Self::There => None,
+            Self::Made => Some(format!("made kind's local CA, {}", ca.cert().display())),
+            Self::Moved(from) => Some(format!(
+                "moved kind's local CA from {} to {}, where cargo clean can't reach it",
+                from.display(),
+                ca.dir.display()
+            )),
+        }
+    }
+}
+
 /// `cargo xtask kind-ca`: make the CA if needed and print how to trust it.
 pub(crate) fn kind_ca() -> Result<()> {
-    let ca = Ca::here();
-    if ca.ensure()? {
-        println!("made kind's local CA\n");
+    let ca = Ca::here()?;
+    if let Some(said) = ca.ensure()?.said(&ca) {
+        println!("{said}\n");
     }
     let fingerprint = ca.fingerprint()?;
     print!("{}", trust_steps(&ca.cert(), &fingerprint));
@@ -314,18 +427,19 @@ To open session hosts (https://<host>.ws.localhost:18443) without a warning, tru
 macOS keychain (Chrome, Safari, Edge):
   1. Run this (it asks for your password):
        security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db '{cert}'
-     Or in Keychain Access: File > Import Items... > {cert} into \"login\", then
-     double-click \"{NAME}\" > Trust > When using this certificate: Always Trust.
+     Or in Keychain Access: File > Import Items... > {cert}
+     into \"login\" (Cmd+Shift+G in the file dialog takes a path), then double-click \"{NAME}\" > Trust > When using this certificate: Always Trust.
   2. Quit and reopen Chrome.
 
 Firefox and Zen (their own certificate store):
   1. Settings > Privacy & Security > Certificates > View Certificates...
   2. Authorities > Import... > {cert}
+     (Cmd+Shift+G in the file dialog takes a path)
   3. Tick \"Trust this CA to identify websites\", then OK.
 
 Remove any \"Pedagog kind sessions CA\" you trusted before (each cluster made its own).
-If target/kind/ws-ca.* is deleted (cargo clean), the next kind-deploy makes a new CA:
-remove the old one and trust the new one.
+If that folder is deleted, the next kind-deploy makes a new CA: remove the old one
+(\"{NAME}\") and trust the new one.
 "
     )
 }
@@ -333,7 +447,10 @@ remove the old one and trust the new one.
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
 
     /// A fresh directory under the system's temp dir.
     fn scratch(name: &str) -> PathBuf {
@@ -392,12 +509,12 @@ mod tests {
     #[test]
     fn the_ca_vouches_for_localhost_only() {
         let dir = scratch("made");
-        let ca = Ca::at(dir.join("kind"));
-        assert!(ca.ensure().unwrap());
-        assert!(!ca.ensure().unwrap(), "made once");
-        let mode = fs::metadata(ca.key()).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
-        assert!(!dir.join("kind/ws-ca.cnf").exists());
+        let ca = Ca::at(dir.join("data/pedagog/kind-ca"), None);
+        assert_eq!(ca.ensure().unwrap(), Ensured::Made);
+        assert_eq!(ca.ensure().unwrap(), Ensured::There, "made once");
+        assert_eq!(mode(&ca.key()), 0o600);
+        assert_eq!(mode(&ca.dir), 0o700);
+        assert!(!ca.dir.join("ws-ca.cnf").exists());
         assert!(ca.fingerprint().unwrap().contains(':'));
         assert!(verifies(&ca, &dir, "ws", "DNS:*.ws.localhost"));
         assert!(verifies(&ca, &dir, "localhost", "DNS:localhost"));
@@ -421,7 +538,7 @@ mod tests {
     #[test]
     fn half_a_ca_says_how_to_start_over() {
         let dir = scratch("half");
-        let ca = Ca::at(dir.clone());
+        let ca = Ca::at(dir.clone(), None);
         fs::write(ca.cert(), "").unwrap();
         let why = ca.ensure().unwrap_err();
         assert!(why.contains("ws-ca.key isn't"), "{why}");
@@ -431,6 +548,77 @@ mod tests {
             "a half CA is left for the user to look at"
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_ca_in_target_kind_moves_to_the_data_directory_once() {
+        let dir = scratch("moved");
+        let old = dir.join("checkout/target/kind");
+        let made = Ca::at(old.clone(), None);
+        made.ensure().unwrap();
+        let pem = made.pem().unwrap();
+        let ca = Ca::at(dir.join("data/pedagog/kind-ca"), Some(old.clone()));
+        assert_eq!(ca.ensure().unwrap(), Ensured::Moved(old.clone()));
+        assert_eq!(ca.pem().as_deref(), Some(pem.as_str()), "the same CA");
+        assert_eq!(mode(&ca.key()), 0o600);
+        assert_eq!(mode(&ca.dir), 0o700);
+        assert!(!old.join("ws-ca.crt").exists() && !old.join("ws-ca.key").exists());
+        assert_eq!(ca.ensure().unwrap(), Ensured::There);
+        let said = Ensured::Moved(old).said(&ca).unwrap();
+        assert!(said.contains("target/kind to "), "{said}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_ca_in_the_data_directory_wins_over_an_old_one() {
+        let dir = scratch("both");
+        Ca::at(dir.join("new"), None).ensure().unwrap();
+        let old = Ca::at(dir.join("old"), None);
+        old.ensure().unwrap();
+        let ca = Ca::at(dir.join("new"), Some(dir.join("old")));
+        assert_eq!(ca.ensure().unwrap(), Ensured::There);
+        assert!(old.cert().exists(), "the old one is left alone");
+        assert_ne!(ca.pem(), old.pem());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_ca_lives_in_the_users_data_directory() {
+        fn os(s: &str) -> Option<&OsStr> {
+            Some(OsStr::new(s))
+        }
+        let home = os("/Users/me");
+        assert_eq!(
+            ca_dir(None, true, home, os("/elsewhere")),
+            Some("/Users/me/Library/Application Support/pedagog/kind-ca".into())
+        );
+        assert_eq!(
+            ca_dir(None, false, os("/home/me"), None),
+            Some("/home/me/.local/share/pedagog/kind-ca".into())
+        );
+        assert_eq!(
+            ca_dir(None, false, os("/home/me"), os("/data")),
+            Some("/data/pedagog/kind-ca".into())
+        );
+        assert_eq!(
+            ca_dir(None, false, os("/home/me"), os("relative")),
+            Some("/home/me/.local/share/pedagog/kind-ca".into()),
+            "the XDG spec ignores a relative XDG_DATA_HOME"
+        );
+        assert_eq!(
+            ca_dir(os("/ci/target/kind-ca"), true, home, None),
+            Some("/ci/target/kind-ca".into())
+        );
+        assert_eq!(
+            ca_dir(os(""), false, os("/h"), None),
+            Some("/h/.local/share/pedagog/kind-ca".into())
+        );
+        assert_eq!(ca_dir(None, true, None, None), None);
+        assert_eq!(ca_dir(None, false, os(""), None), None);
+        assert_eq!(
+            ca_dir(None, false, None, os("/data")),
+            Some("/data/pedagog/kind-ca".into())
+        );
     }
 
     #[test]
@@ -463,12 +651,13 @@ mod tests {
 
     #[test]
     fn the_trust_steps_name_the_file_and_both_stores() {
-        let steps = trust_steps(Path::new("/x/target/kind/ws-ca.crt"), "AB:CD");
+        let cert = "/Users/me/Library/Application Support/pedagog/kind-ca/ws-ca.crt";
+        let steps = trust_steps(Path::new(cert), "AB:CD");
         assert!(steps.contains("SHA-256 AB:CD"));
-        assert!(steps.contains(
-            "security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db '/x/target/kind/ws-ca.crt'"
-        ));
-        assert!(steps.contains("Authorities > Import... > /x/target/kind/ws-ca.crt"));
+        assert!(steps.contains(&format!(
+            "security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db '{cert}'"
+        )));
+        assert!(steps.contains(&format!("Authorities > Import... > {cert}")));
         assert!(steps.contains("Trust this CA to identify websites"));
     }
 }

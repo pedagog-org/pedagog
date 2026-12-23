@@ -57,7 +57,7 @@ enum Task {
     /// Apply the kind overlay, let the node pull from the in-cluster registry,
     /// and wait until jobs has stored the ingredients the recipes pin.
     KindDeploy,
-    /// Make kind's local CA if needed (target/kind/ws-ca.crt, which signs the
+    /// Make kind's local CA if needed (in your data directory; it signs the
     /// session hosts on every cluster) and print how to trust it in a browser.
     KindCa,
     /// Upgrade kind to this checkout as production upgrades: build the images,
@@ -948,7 +948,7 @@ fn deploy_key(dir: &Path) -> Result<String> {
         let path = f.strip_prefix(dir).unwrap_or(&f).display().to_string();
         text.push_str(&format!("{path}\0{}\0", String::from_utf8_lossy(&bytes)));
     }
-    if let Some(ca) = kind_ca::Ca::here().pem() {
+    if let Some(ca) = kind_ca::Ca::here().ok().and_then(|ca| ca.pem()) {
         text.push_str(&format!("ws-ca.crt\0{ca}\0"));
     }
     review::key(dir, &text)
@@ -977,12 +977,9 @@ fn deploy_stamp() -> Option<String> {
 /// local CA its sessions Issuer signs with. Stamps the cluster with the
 /// manifests' [`deploy_key`] once all of them applied.
 fn kind_deploy(dir: &Path) -> Result<()> {
-    let ca = kind_ca::Ca::here();
-    if ca.ensure()? {
-        println!(
-            "made kind's local CA, {} (`cargo xtask kind-ca` says how to trust it)",
-            ca.cert().display()
-        );
+    let ca = kind_ca::Ca::here()?;
+    if let Some(said) = ca.ensure()?.said(&ca) {
+        println!("{said} (`cargo xtask kind-ca` says how to trust it)");
     }
     let key = deploy_key(dir)?;
     // A deploy that stops partway leaves no stamp, so the next review redeploys.
