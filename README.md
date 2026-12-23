@@ -51,6 +51,7 @@ scripts): `cargo xtask --help` lists them. The main ones:
 | `web-dev`, `web-build` | The web UI with trunk (http://localhost:3000) |
 | `kind-up`, `kind-load all`, `kind-deploy`, `kind-down` | The local kind cluster |
 | `kind-api` | Port-forward the api, Mailpit and GlitchTip |
+| `kind-ca` | Make kind's local CA if needed and print how to trust it (session hosts without a browser warning) |
 | `kind-add-admin EMAIL`, `kind-login EMAIL`, `kind-as NAME ARGS…` | Personas on kind |
 | `e2e [--reuse] [--web-dev] [FILTER…]` | The end-to-end tests on kind. `--reuse` keeps the last run's course and counts the checks it passed as done (unless a filter names them), so only what changed runs again; `--web-dev` opens the browser checks on `web-dev` (http://localhost:3000), so a web change needs no `kind-load` |
 | `plan`, `describe`, `vend`, `build-base`, `build`, `squash`, `run`, `dev` | Build and run assignment images locally |

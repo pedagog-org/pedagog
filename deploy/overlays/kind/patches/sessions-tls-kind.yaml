@@ -1,4 +1,4 @@
-# kind: the session hosts are *.ws.localhost, signed by the cluster's own CA
+# kind: the session hosts are *.ws.localhost, signed by kind's local CA
 # (sessions-tls.yaml).
 apiVersion: cert-manager.io/v1
 kind: Certificate

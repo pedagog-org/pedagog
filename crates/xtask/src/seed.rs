@@ -117,7 +117,7 @@ pub(crate) fn seed_target(
 }
 
 /// The main checkout `dir` belongs to (it may be a linked worktree).
-fn main_checkout_of(dir: &Path) -> Result<PathBuf> {
+pub(crate) fn main_checkout_of(dir: &Path) -> Result<PathBuf> {
     let common = git_out(
         dir,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],

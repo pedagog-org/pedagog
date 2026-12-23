@@ -1147,7 +1147,7 @@ In place ahead of sessions themselves (`docs/plans/2026-12-15-workspace-sessions
 - **Traefik** has two providers:
   - Ingress, for the api and GlitchTip;
   - CRDs (IngressRoute, Middleware; Traefik's own, from its release), watching only `pedagog-sessions` and refusing references to other namespaces. Each session's IngressRoute passes through the `session-auth` ForwardAuth Middleware, which asks the api (`/internal/forward-auth`, on its internal port 8081) about the host's cookie.
-- **TLS:** one wildcard certificate (`ws-tls`, cert-manager) in `pedagog-sessions`, which session IngressRoutes name. k3s gets it from Let's Encrypt over DNS-01; kind from a CA made in the cluster.
+- **TLS:** one wildcard certificate (`ws-tls`, cert-manager) in `pedagog-sessions`, which session IngressRoutes name. k3s gets it from Let's Encrypt over DNS-01; kind from kind's local CA: one CA per user, made by xtask with `openssl` and kept in their data directory (`pedagog/kind-ca`: `~/Library/Application Support` on macOS, `$XDG_DATA_HOME` or `~/.local/share` elsewhere; CI keeps a throwaway in its workspace), which `kind-deploy` puts into every cluster as the `ws-ca` Issuer's Secret. Its name constraints permit only `localhost` and its subdomains (no IP addresses), so trusting it in a browser (`cargo xtask kind-ca` prints how) can't vouch for real sites.
 - **The `pedagog-sessions` namespace:**
   - a ResourceQuota (eight sessions at the defaults, with their daemons), which the sessions controller admits against;
   - a LimitRange with the defaults (0.25 CPU and 512 MiB requested, 1 CPU and 1.5 GiB limit);

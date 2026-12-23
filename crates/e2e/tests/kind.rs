@@ -729,7 +729,7 @@ spec:
 }
 
 /// A client for session hosts on kind: they resolve to the port mapping, and
-/// only the cluster's sessions CA is trusted.
+/// only the CA in `ws-tls`'s ca.crt (kind's local CA) is trusted.
 fn ws_client() -> Result<reqwest::blocking::Client> {
     ws_client_for(&[WS_HOST, WS_OTHER])
 }
