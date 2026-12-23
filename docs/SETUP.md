@@ -115,8 +115,9 @@ the switch are still reachable with `podman --connection podman-machine-default 
 cargo xtask kind-up                     # (re)create the cluster, recipes/ mounted into the node
 cargo xtask kind-load all               # build the jobs and api images, load them into the node
                                         # (and restart their deployments once deployed)
-cargo xtask kind-deploy                 # the CRDs, then deploy/overlays/kind; let the node pull from the registry;
-                                        # wait until jobs has stored the pinned ingredients
+cargo xtask kind-deploy                 # the CRDs, kind's local CA (made once with openssl), then deploy/overlays/kind;
+                                        # let the node pull from the registry; wait until jobs has stored the pinned ingredients
+cargo xtask kind-ca                     # how to trust kind's local CA in a browser (once; it lasts across clusters)
 cargo xtask kind-upgrade                # as production upgrades: build the images, stop api and jobs,
                                         # load the images, kind-deploy, start both (the first migrates)
 cargo xtask kind-rebuild --wait         # build the OS images (`force=true` to rebuild them)
@@ -155,17 +156,28 @@ built image); clusters created by `kind-up` already have containerd's per-regist
 enabled, and older ones get it (with a containerd restart) on the first run.
 
 Workspace session hosts are `https://<host>.ws.localhost:18443` (`kind-up` maps the port;
-a cluster made before that needs `kind-up` again). Their certificate comes from a CA made
-in the cluster, new with each cluster; to open them in a browser without a warning, trust
-it on your own machine (macOS):
+a cluster made before that needs `kind-up` again). Their certificate comes from kind's local
+CA, which `kind-deploy` makes once (`target/kind/ws-ca.crt` and `.key` in the main checkout,
+shared by its worktrees) and puts into every cluster. Its name constraints let it vouch only
+for `localhost` and `*.localhost`, never a real site or an IP address. To open session hosts
+in a browser without a warning, trust it once:
 
 ```sh
-kubectl --context kind-pedagog -n pedagog-sessions get secret ws-tls \
-  -o 'go-template={{index .data "ca.crt" | base64decode}}' > target/kind-ws-ca.crt
-sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain target/kind-ws-ca.crt
+cargo xtask kind-ca
 ```
 
-Remove the old one ("Pedagog kind sessions CA" in Keychain Access) after a new `kind-up`.
+It prints the certificate's path and fingerprint and the steps; it changes no trust store
+itself:
+
+- **macOS keychain** (Chrome, Safari, Edge): `security add-trusted-cert -r trustRoot -k
+  ~/Library/Keychains/login.keychain-db target/kind/ws-ca.crt` (asks for your password), or
+  import it into "login" in Keychain Access and set Trust to Always Trust. Then reopen Chrome.
+- **Firefox and Zen**: Settings → Privacy & Security → Certificates → View Certificates… →
+  Authorities → Import… → `target/kind/ws-ca.crt`, tick "Trust this CA to identify websites".
+
+Remove any "Pedagog kind sessions CA" trusted before (each cluster used to make its own).
+Deleting `target/kind/ws-ca.*` (or `cargo clean` in the main checkout) means a new CA on the
+next `kind-deploy`: remove the old "Pedagog kind local CA (.localhost only)" and trust the new one.
 
 ---
 
