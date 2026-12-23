@@ -342,7 +342,7 @@ fn Log(
                         <div class="codewrap">
                             <pre class="code" style="max-height: 480px">
                                 {partial.then(|| view! { <span class="dim">{format!("… {earlier} earlier lines\n")}</span> })}
-                                {t}
+                                {crate::components::ansi::styled(&crate::components::ansi::spans(&t))}
                             </pre>
                         </div>
                         <div class="code-foot">
