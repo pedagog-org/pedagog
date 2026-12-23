@@ -37,6 +37,7 @@ mod local;
 mod mirror;
 mod procs;
 mod record;
+mod relay;
 mod stream;
 mod walk;
 mod workspace;
@@ -206,8 +207,13 @@ async fn run(
         shared.clone(),
         client.clone(),
     ));
-    tokio::spawn(workspace::watch(config.clone(), shared.clone(), client));
-    let app = local::router(shared, files, recorder);
+    tokio::spawn(workspace::watch(
+        config.clone(),
+        shared.clone(),
+        client.clone(),
+    ));
+    let relay = relay::Relay::new(&config.api, &config.token_file, client);
+    let app = local::router(shared, files, recorder, Some(relay));
     tokio::select! {
         served = axum::serve(listener, app) => served.map_err(|e| format!("serving: {e}")),
         () = terminated() => Ok(()),
@@ -335,7 +341,7 @@ mod tests {
             shared.clone(),
             client.clone(),
         ));
-        let local = serve(local::router(shared, None, None)).await;
+        let local = serve(local::router(shared, None, None, None)).await;
 
         let mut last = serde_json::Value::Null;
         for _ in 0..200 {
