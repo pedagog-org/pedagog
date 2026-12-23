@@ -691,9 +691,11 @@ pre.out { max-height: 360px; overflow: auto; }
 .fit-list li { flex-wrap: wrap; }
 
 /* A workspace assignment, for a student: the start card, getting ready, messages */
-.sa { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
+.sa { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; container-type: inline-size; }
 .sa-main { flex: 999 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
 .sa-side { flex: 1 1 300px; min-width: 0; max-width: 380px; display: flex; flex-direction: column; gap: 16px; }
+/* Below 520 + 24 + 300 the side wraps under the main column: let it fill the width */
+@container (width < 844px) { .sa-side { max-width: none; } }
 .startcard .big { font: 600 28px/1.1 var(--font-mono); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .startcard .big.countdown { font-size: 44px; }
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; font-size: 13.5px; margin: 0; }
