@@ -4,6 +4,8 @@
 //! own, passing everything through and sending the daemon the output and
 //! each command line (bash's PS0 hook marks them; `-c` names its own). In a
 //! recorded terminal already, or when the daemon doesn't record, it's bash.
+//! `pedagog shell --hook PID` gives the shells started in a recorded
+//! terminal the same marks (`/etc/bash.bashrc` asks for them).
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -41,24 +43,51 @@ const SIZE: Winsize = Winsize {
 pub const BANNER: &str = "This terminal is recorded: its commands and output are kept with your \
                           attempt, and you can read them in ~/history.";
 
-/// After the start-up file, each command line marked for the record.
-/// Read-only, so sourcing `~/.bashrc` again can't turn it off by accident.
-const MARKS: &str = r#"HISTCONTROL=
-HISTIGNORE=
-set -o history
+/// Marks each command line for the record, in every interactive bash in a
+/// recorded terminal, then locks it ([`LOCK_NOW`], [`LOCK_LATER`]) so
+/// sourcing `~/.bashrc` again can't turn it off by accident.
+const HOOK: &str = r#"if ! declare -F __pedagog_mark >/dev/null; then
 __pedagog_mark() {
   local h
   h=$(HISTTIMEFORMAT= builtin history 1) || return
   [[ $h =~ ^[[:space:]]*([0-9]+)\*?[[:space:]]+(.*)$ ]] || return
   h=${BASH_REMATCH[2]}
   h=${h//$'\a'/}
-  printf '\e]6973;%s;%s\a' "${BASH_REMATCH[1]}" "${h//$'\e'/}"
+  printf '\e]6973;%s;%s;%s\a' "$$" "${BASH_REMATCH[1]}" "${h//$'\e'/}"
+}
+__pedagog_lock() {
+  [[ -n ${__pedagog_locked-} ]] && return
+  { HISTCONTROL= HISTIGNORE= PS0='$(__pedagog_mark)'; } 2>/dev/null
+  set -o history
+  readonly PS0 HISTCONTROL HISTIGNORE __pedagog_locked=1
+  readonly -f __pedagog_mark __pedagog_lock
+  unset 'PROMPT_COMMAND[9]'
 }
 PS0='$(__pedagog_mark)'
-readonly PS0 HISTCONTROL HISTIGNORE
 "#;
 
+/// The terminal's own shell: its rcfile has read the start-up file.
+const LOCK_NOW: &str = "__pedagog_lock\nfi\n";
+
+/// A shell started in the terminal, from `/etc/bash.bashrc`: at the first
+/// prompt, after `~/.bashrc` (whose `HISTCONTROL` would otherwise meet a
+/// read-only variable). Not the first entry, which a `PROMPT_COMMAND=` in
+/// `~/.bashrc` replaces.
+const LOCK_LATER: &str = "PROMPT_COMMAND[9]=__pedagog_lock\nfi\n";
+
 pub fn main(args: &[String]) -> i32 {
+    if let [flag, shell] = args
+        && flag == "--hook"
+    {
+        if let Some(text) = shell
+            .parse()
+            .ok()
+            .and_then(|pid| hook(Path::new("/proc"), pid))
+        {
+            print!("{text}");
+        }
+        return 0;
+    }
     match plan(local::ADDR, Path::new("/proc"), std::process::id(), args) {
         Plan::Bash => {
             let e = Command::new(BASH).args(args).exec();
@@ -160,7 +189,16 @@ fn interactive(rc: &Path, args: &[String]) -> (String, Vec<String>) {
     };
     let mut all = vec!["--rcfile".into(), rc.display().to_string(), "-i".into()];
     all.extend(rest);
-    (format!("{first}\n{MARKS}"), all)
+    (format!("{first}\n{HOOK}{LOCK_NOW}"), all)
+}
+
+/// What `pedagog shell --hook PID` gives bash `pid` from `/etc/bash.bashrc`:
+/// the marks when it was started in a recorded terminal. Not the terminal's
+/// own shell (its rcfile has them, locked after `~/.bashrc`), nor a shell
+/// anywhere else.
+fn hook(proc: &Path, pid: u32) -> Option<String> {
+    let own = parent_of(proc, pid).is_some_and(|p| is_shell(proc, p));
+    (!own && nested(proc, pid)).then(|| format!("{HOOK}{LOCK_LATER}"))
 }
 
 /// Under a `pedagog shell` already (its terminal records this one's output).
@@ -455,6 +493,7 @@ mod tests {
                 (10, 9, "pedagog", "pedagog"),
                 (11, 10, "bash", "/bin/bash -i"),
                 (12, 11, "pedagog", "/opt/pedagog/bin/pedagog shell"),
+                (13, 11, "bash", "bash"),
                 (20, 9, "sh", "/bin/sh /usr/local/lib/pedagog-terminal/bash"),
                 (21, 20, "pedagog", "/opt/pedagog/bin/pedagog shell"),
                 // Only a command line that says so.
@@ -470,6 +509,17 @@ mod tests {
             "under a program that only claims to be one"
         );
         assert!(!nested(&dir, 99), "gone");
+        assert!(
+            hook(&dir, 13).is_some_and(|h| h.contains("PROMPT_COMMAND[9]=__pedagog_lock")),
+            "a shell started in a recorded terminal"
+        );
+        assert_eq!(
+            hook(&dir, 11),
+            None,
+            "the terminal's own: its rcfile has it"
+        );
+        assert_eq!(hook(&dir, 9), None, "outside one");
+        assert_eq!(hook(&dir, 31), None);
         let d = fake(recording);
         assert_eq!(plan(&d.addr, &dir, 12, &[]), Plan::Bash);
         assert!(d.sent.lock().unwrap().is_empty(), "the daemon isn't asked");
@@ -649,6 +699,61 @@ PS1='\[\e]633;A\a\]$ \[\e]633;B\a\]'
             );
         }
         std::fs::remove_file(&ours).unwrap();
+    }
+
+    #[test]
+    fn a_shell_started_in_the_terminal_has_its_commands_listed_too() {
+        let Some(bash) = bash() else {
+            eprintln!("skipped: no bash 4.4 or later here (it runs in CI)");
+            return;
+        };
+        // As Ubuntu starts one: /etc/bash.bashrc (the hook), then ~/.bashrc.
+        let inner = std::env::temp_dir().join(format!("pedagog-inner-{}", std::process::id()));
+        std::fs::write(
+            &inner,
+            format!(
+                "{HOOK}{LOCK_LATER}HISTCONTROL=ignoreboth\nHISTIGNORE='ls*'\nPROMPT_COMMAND='true'\n"
+            ),
+        )
+        .unwrap();
+        let start = format!("bash --rcfile {} -i", inner.display());
+        let mut ways = vec![start.clone()];
+        if Command::new("python3").arg("-V").output().is_ok() {
+            ways.push(format!("python3 -c 'import os; os.system(\"{start}\")'"));
+        }
+        for way in ways {
+            let input: &'static str = Box::leak(
+                format!(
+                    "{way}\n echo nested-space\necho nested-one\necho nested-one\nls /\n\
+                     HISTCONTROL=x\nexit\necho top-after\nexit\n"
+                )
+                .into_boxed_str(),
+            );
+            let (exit, out, sent) = shell(&bash, &[], input);
+            assert_eq!(exit, 0, "{way}: {out:?}");
+            assert_eq!(
+                events(&sent, "command", "line"),
+                [
+                    way.as_str(),
+                    "echo nested-space",
+                    "echo nested-one",
+                    "echo nested-one",
+                    "ls /",
+                    "HISTCONTROL=x",
+                    "exit",
+                    "echo top-after",
+                    "exit"
+                ],
+                "{way}: {out:?}"
+            );
+            assert_eq!(
+                out.matches("readonly variable").count(),
+                1,
+                "only the student's own HISTCONTROL=x: {out:?}"
+            );
+            assert!(!out.contains("\x1b]6973"), "{out:?}");
+        }
+        std::fs::remove_file(&inner).unwrap();
     }
 
     #[test]
