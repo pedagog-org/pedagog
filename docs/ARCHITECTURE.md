@@ -1137,7 +1137,28 @@ Decided in #187 (`docs/plans/2026-12-20-upgrade-procedure.md`):
 - **Migrations** needn't stay compatible with the previous release (no expand/contract), but each needs a working down (`.down.sql`). sqlx refuses to start against a database with migrations it doesn't know, so a rollback first reverts the newer release's migrations with the newer image (`pedagog-api migrate-down <version>`), then starts the older images. A test applies each migration, reverts it, and checks the schema and rows are as before.
 - **`migrate-down` waits for both to stop:** it refuses while Postgres shows a connection from either (`application_name` `pedagog-api` or `pedagog-jobs`, which their pools set); `--force` overrides.
 - **Releases are tagged by commit:** the prod overlay's images carry the release's commit, never a reused tag, so nodes pull each release and a rollback deploys the previous tag.
+- **A backup before each upgrade:** while the old version still serves, the backup Jobs' new release is applied (and Garage's bootstrap re-run, for its keys) and the day's new objects are copied; after `api` and `jobs` stop, an `upgrade` backup catches up. If it fails, both start again on the old images and nothing is upgraded (Backups).
 - **Steps:** SETUP.md (Upgrades and Rollback); on kind, `cargo xtask kind-upgrade`.
+
+### Backups
+
+Decided in #193 (`docs/plans/2026-12-22-database-backups.md`):
+
+- **What:** the `pedagog` database (a `pg_dump -Fc` with a note of its migration and every table's row count, from the same snapshot) and every object in Garage's `pedagog` and `pedagog-workspaces` buckets. Not GlitchTip's database, the registry's images (rebuildable) or Secrets (`.env` recreates them).
+- **Where:** Garage's `pedagog-backups` bucket, in the cluster. A backup is `<reason>/<time>` (`nightly`, `upgrade` or `manual`): `….dump`, `….txt` and `objects/index/<reason>/<time>.txt.gz`. They share the cluster's disks, so they undo bugs, bad deletes and bad upgrades, not a lost disk; off-site copies and their encryption are #243.
+- **When:** nightly at 04:00 `America/New_York` (CronJob `postgres-backup` in `pedagog-data`; suspended on kind), before every upgrade, and by hand. Every backup is a Job from that CronJob; the Job's name gives its reason (`upgrade-*`, `postgres-backup-*`, anything else is manual).
+- **Objects:** `rclone sync --checksum --backup-dir` (rclone pinned by digest) copies each bucket server-side into `objects/live/<bucket>/`, moving what was deleted or overwritten to `objects/gone/<time>/<bucket>/`. Garage's copies share the live objects' data blocks, so a copy costs metadata, not space. The dump comes first: every object a row names is in Garage before the row commits.
+- **Retention:** after a backup fully succeeds, the newest 14 nightly, 10 upgrade and 5 manual are kept (settings in the `postgres-backup-settings` ConfigMap), and a `gone/<time>/` folder goes once every kept backup is newer. Every kept backup restores in full; a deleted object outlives the app's delete by that long.
+- **Keys:** `garage-backups-key` reads the app buckets and writes `pedagog-backups`; `garage-restore-key` reads backups and writes the app buckets, mounted only by restore pods. Both live only in `pedagog-data`, and Garage's NetworkPolicy admits pods labelled `app: postgres-backup`.
+- **Restore** (a Job from the suspended `postgres-restore` CronJob, chosen by the `postgres-restore` ConfigMap: backup, mode, what, newer):
+  - the database loads into `pedagog_restore`, its migration and row counts must match the note, and it swaps in by renaming; the replaced one stays as `pedagog_replaced_<time>`;
+  - objects missing or changed since the backup come back from `gone/` or `live/`; objects newer than the backup are counted by bucket and folder, then kept (the default) or deleted;
+  - every object the restored database names must be in Garage (`referenced-keys.sql`; a store test keeps it in step with the schema), or the Job fails before anything swaps;
+  - `check` mode restores into `pedagog_restore_check`, drops it, and changes nothing: the start-of-term drill.
+  - The commands take a check first, ask what to do with newer objects, stop `api` and `jobs` (only when the database is restored), take a manual backup of how things are, restore, and start both.
+- **Commands:** `cargo xtask backup|restore --context <ctx>` (kind's contexts refused; a restore asks for the context's name), and `kind-backup`, `kind-restore` on kind. Steps: SETUP.md (Backups, Restoring).
+- **Alert:** `jobs`' hourly check reads the CronJob's last success: over 26 h is a warning, over 50 h an error (GlitchTip). `jobs` never runs a backup.
+- **Tested** by `cargo xtask kind-restore-check` in the nightly e2e workflow: back up, change rows and objects, restore keeping and then deleting newer objects, a check while serving, and retention.
 
 ### Workspace Sessions' Infrastructure
 
