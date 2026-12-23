@@ -8,13 +8,18 @@
 //! token of its own; the daemon's stops working. A Job that fails is
 //! removed after a while and made again, as long as the attempt has no
 //! final copy and ended within [`WITHIN_SECS`].
+//!
+//! Retention: once an ended attempt's final copy is stored, the same tick
+//! deletes its volume (and the store its checkpoint), when no pod or Job
+//! uses it. If staff let it continue, a new volume is filled from the final
+//! copy.
 
 use std::collections::HashSet;
 use std::time::Duration;
 
 use pedagog_k8s::sessions::{FinalCopy, Sessions, pod_name};
 use pedagog_store::db::sessions as sessions_db;
-use pedagog_store::db::snapshots::{self as db, FinalDue};
+use pedagog_store::db::snapshots::{self as db, DoneVolume, FinalDue};
 use sqlx::{PgConnection, PgPool};
 
 use crate::config::SessionsConfig;
@@ -66,17 +71,44 @@ fn to_start<'a>(
         .collect()
 }
 
+/// Of the ended attempts whose volume can go (their final copy is stored),
+/// those no pod or final-copy Job still uses.
+fn to_free<'a>(
+    done: &'a [DoneVolume],
+    pods: &HashSet<i64>,
+    jobs: &HashSet<i64>,
+) -> Vec<&'a DoneVolume> {
+    done.iter()
+        .filter(|d| !d.session.is_some_and(|s| pods.contains(&s)) && !jobs.contains(&d.attempt))
+        .collect()
+}
+
 async fn tick(pool: &PgPool, sessions: &Sessions, config: &SessionsConfig) -> anyhow::Result<()> {
     let mut tx = pool.begin().await?;
     if !sessions_db::try_controller_lock(&mut tx).await? {
         return Ok(());
     }
     let due = db::finals_due(pool, FINAL_WAIT_SECS, WITHIN_SECS).await?;
-    if due.is_empty() {
+    let done = db::done_volumes(&mut *tx).await?;
+    if due.is_empty() && done.is_empty() {
         return Ok(());
     }
     let pods: HashSet<i64> = sessions.pods().await?.iter().map(|p| p.session).collect();
     let jobs: HashSet<i64> = sessions.final_jobs().await?.into_iter().collect();
+    // Retention: an ended attempt's volume goes once its final copy is
+    // stored, and its checkpoint with it.
+    for d in to_free(&done, &pods, &jobs) {
+        match sessions.delete_volume(&d.volume).await {
+            Ok(()) => {
+                if db::volume_deleted(&mut *tx, d.attempt, &d.volume).await? {
+                    tracing::info!(attempt = d.attempt, volume = %d.volume, "volume deleted: its final copy is stored");
+                }
+            }
+            Err(e) => {
+                tracing::warn!(attempt = d.attempt, error = %e, "couldn't delete a volume")
+            }
+        }
+    }
     let mut api = None;
     for d in to_start(&due, &pods, &jobs) {
         if !sessions.has_volume(&d.volume).await? {
@@ -119,6 +151,32 @@ mod tests {
             volume: format!("ws-attempt-{attempt}"),
             snapshot_exclude: None,
         }
+    }
+
+    #[test]
+    fn a_volume_goes_once_no_pod_or_job_uses_it() {
+        let done = |attempt: i64, session: Option<i64>| DoneVolume {
+            attempt,
+            volume: format!("ws-attempt-{attempt}"),
+            session,
+        };
+        let all = [
+            done(1, Some(10)),
+            done(2, Some(20)),
+            done(3, Some(30)),
+            done(4, None),
+        ];
+        let pods = HashSet::from([20]);
+        let jobs = HashSet::from([3]);
+        let freed: Vec<i64> = to_free(&all, &pods, &jobs)
+            .iter()
+            .map(|d| d.attempt)
+            .collect();
+        assert_eq!(
+            freed,
+            [1, 4],
+            "2's pod is still going; 3's final-copy Job may be reading it"
+        );
     }
 
     #[test]

@@ -197,6 +197,8 @@ pub async fn of_submission(pool: &PgPool, submission: i64) -> sqlx::Result<Optio
 pub struct DoneVolume {
     pub attempt: i64,
     pub volume: String,
+    /// Its latest session, whose pod may still be going.
+    pub session: Option<i64>,
 }
 
 /// Ended attempts whose final copy is stored and that still have a volume:
@@ -205,7 +207,9 @@ pub struct DoneVolume {
 pub async fn done_volumes<'e>(db: impl sqlx::PgExecutor<'e>) -> sqlx::Result<Vec<DoneVolume>> {
     sqlx::query_as!(
         DoneVolume,
-        r#"SELECT a.id AS attempt, a.volume AS "volume!"
+        r#"SELECT a.id AS attempt, a.volume AS "volume!",
+                  (SELECT max(s.id) FROM workspace_sessions s WHERE s.attempt_id = a.id)
+                    AS session
              FROM attempts a
             WHERE a.state = 'ended' AND a.final_manifest IS NOT NULL AND a.volume IS NOT NULL
               AND NOT EXISTS (SELECT 1 FROM workspace_sessions s
@@ -566,7 +570,8 @@ pub(crate) mod tests {
             done_volumes(&pool).await?,
             [DoneVolume {
                 attempt,
-                volume: volume.clone()
+                volume: volume.clone(),
+                session: Some(s),
             }]
         );
         let mut conn = pool.acquire().await?;
