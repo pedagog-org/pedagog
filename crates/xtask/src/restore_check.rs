@@ -3,8 +3,9 @@
 //! arrive and A's object is deleted; the restore brings A and its object back,
 //! drops B, keeps B's object (newer than the backup), and a logged-in session
 //! still works. Then: newer objects deleted (and kept by the backup taken
-//! before that restore), a check while serving, and retention. Run by the
-//! nightly e2e workflow after `cargo xtask e2e`.
+//! before that restore), a check while serving, and retention; and jobs is
+//! refused a Job holding the backups' keys. Run by the nightly e2e workflow
+//! after `cargo xtask e2e`.
 
 use std::io::Write;
 use std::process::Stdio;
@@ -24,6 +25,7 @@ pub(crate) fn run() -> Result<()> {
     if !backup::installed(context) {
         return Err("kind has no backups: run kind-deploy first".into());
     }
+    jobs_is_refused_the_keys()?;
     build_hammer()?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -114,6 +116,72 @@ pub(crate) fn run() -> Result<()> {
         }
     }
     println!("restore check: all passed");
+    Ok(())
+}
+
+/// The Job [`create_as_jobs`] sends.
+fn job_json(name: &str, extra: &str) -> String {
+    format!(
+        r#"{{"apiVersion":"batch/v1","kind":"Job","metadata":{{"name":"{name}","namespace":"{NAMESPACE}"}},
+"spec":{{"template":{{"spec":{{"restartPolicy":"Never","containers":[{{"name":"c","image":"{RCLONE}"}}]{extra}}}}}}}}}"#
+    )
+}
+
+/// A Job in pedagog-data as jobs would create it (server-side dry run), with
+/// `extra` added to its pod spec: whether it was allowed, and what was said.
+fn create_as_jobs(name: &str, extra: &str) -> Result<(bool, String)> {
+    let job = job_json(name, extra);
+    let mut child = kubectl(&[
+        "create",
+        "--dry-run=server",
+        "--as=system:serviceaccount:pedagog-builds:pedagog-jobs",
+        "-f",
+        "-",
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .map_err(|e| e.to_string())?;
+    child
+        .stdin
+        .take()
+        .ok_or("no stdin")?
+        .write_all(job.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok((out.status.success(), said.trim().to_owned()))
+}
+
+/// The admission policy: jobs may still create a Job in pedagog-data (the
+/// registry's GC), but not one that mounts or reads the backups' keys.
+fn jobs_is_refused_the_keys() -> Result<()> {
+    let (allowed, said) = create_as_jobs("keys-check-plain", "")?;
+    expect(
+        allowed,
+        &format!("jobs may create a plain Job in {NAMESPACE}: {said}"),
+    )?;
+    for (name, extra) in [
+        (
+            "keys-check-volume",
+            r#","volumes":[{"name":"k","secret":{"secretName":"garage-backups-key"}}]"#,
+        ),
+        (
+            "keys-check-env",
+            r#","initContainers":[{"name":"i","image":"x","envFrom":[{"secretRef":{"name":"garage-restore-key"}}]}]"#,
+        ),
+    ] {
+        let (allowed, said) = create_as_jobs(name, extra)?;
+        expect(
+            !allowed && said.contains("pedagog-jobs may not"),
+            &format!("jobs is refused a Job holding a backups key ({name}): {said}"),
+        )?;
+    }
     Ok(())
 }
 
@@ -372,5 +440,21 @@ impl Drop for Garage {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_jobs_sent_as_pedagog_jobs_are_json() {
+        for extra in [
+            "",
+            r#","volumes":[{"name":"k","secret":{"secretName":"garage-backups-key"}}]"#,
+        ] {
+            let job: serde_json::Value = serde_json::from_str(&job_json("x", extra)).unwrap();
+            assert_eq!(job["spec"]["template"]["spec"]["restartPolicy"], "Never");
+        }
     }
 }
