@@ -1640,7 +1640,15 @@ mod tests {
         };
         assert_eq!(runtime.entrypoint[0], "/usr/local/bin/pedagog-start");
         let names: Vec<&str> = runtime.params.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["file_uploads", "file_downloads", "terminal"]);
+        assert_eq!(
+            names,
+            [
+                "file_uploads",
+                "file_downloads",
+                "terminal",
+                "record_terminals"
+            ]
+        );
         let step = plan
             .platform
             .steps
@@ -1663,9 +1671,20 @@ mod tests {
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         std::fs::write(dir.join("pedagog-start"), between("START")).unwrap();
         std::fs::write(dir.join("pedagog-shell"), between("SHELL")).unwrap();
+        std::fs::write(
+            dir.join("pedagog-terminal"),
+            between("TERMINAL").replace(
+                "/opt/pedagog/bin/pedagog",
+                &dir.join("bin/pedagog").display().to_string(),
+            ),
+        )
+        .unwrap();
         let stub = dir.join("bin/code-server");
         std::fs::write(&stub, "#!/bin/sh\nfor a in \"$@\"; do echo \"$a\"; done\n").unwrap();
         std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let wrapper = dir.join("bin/pedagog");
+        std::fs::write(&wrapper, "#!/bin/sh\necho \"recorded: $*\"\n").unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
         Some(dir)
     }
 
@@ -1704,6 +1723,7 @@ mod tests {
                         ("PEDAGOG_PARAM_FILE_UPLOADS", uploads),
                         ("PEDAGOG_PARAM_FILE_DOWNLOADS", downloads),
                         ("PEDAGOG_PARAM_TERMINAL", terminal),
+                        ("PEDAGOG_PARAM_RECORD_TERMINALS", terminal),
                     ];
                     let out = run_script(&dir, "pedagog-start", &params, &args);
                     let mut want = Vec::new();
@@ -1732,6 +1752,7 @@ mod tests {
             ("PEDAGOG_PARAM_FILE_UPLOADS", "true"),
             ("PEDAGOG_PARAM_FILE_DOWNLOADS", "true"),
             ("PEDAGOG_PARAM_TERMINAL", "true"),
+            ("PEDAGOG_PARAM_RECORD_TERMINALS", "true"),
         ];
         let missing = run_script(&dir, "pedagog-start", &all[..2], &["x"]);
         assert_eq!(missing.status.code(), Some(64));
@@ -1740,12 +1761,87 @@ mod tests {
             String::from_utf8_lossy(&missing.stderr),
             "pedagog-start: PEDAGOG_PARAM_TERMINAL is ''; expected true or false\n"
         );
+        let no_records = run_script(&dir, "pedagog-start", &all[..3], &["x"]);
+        assert_eq!(no_records.status.code(), Some(64));
+        assert_eq!(
+            String::from_utf8_lossy(&no_records.stderr),
+            "pedagog-start: PEDAGOG_PARAM_RECORD_TERMINALS is ''; expected true or false\n"
+        );
         let mut yes = all;
         yes[0].1 = "yes";
         let unreadable = run_script(&dir, "pedagog-start", &yes, &["x"]);
         assert_eq!(unreadable.status.code(), Some(64));
         assert!(unreadable.stdout.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_terminal_is_recorded_while_record_terminals_is_on() {
+        let Some(dir) = start_up_scripts() else {
+            return;
+        };
+        let run = |terminal: &str, records: &str| {
+            run_script(
+                &dir,
+                "pedagog-terminal",
+                &[
+                    ("PEDAGOG_PARAM_TERMINAL", terminal),
+                    ("PEDAGOG_PARAM_RECORD_TERMINALS", records),
+                ],
+                &["-c", "echo a task"],
+            )
+        };
+        let recorded = run("true", "true");
+        assert_eq!(
+            String::from_utf8_lossy(&recorded.stdout),
+            "recorded: shell -c echo a task\n",
+            "through pedagog shell, with the task's arguments"
+        );
+        let plain = run("true", "false");
+        assert_eq!(String::from_utf8_lossy(&plain.stdout), "a task\n");
+        for records in ["true", "false"] {
+            let off = run("false", records);
+            assert_eq!(off.status.code(), Some(1));
+            assert!(off.stdout.is_empty(), "the terminal is off either way");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_policy_locks_every_terminal_to_pedagog_terminal() {
+        let Some(store) = load_store() else {
+            return;
+        };
+        let ImageSpec::Full { plan, .. } =
+            resolve(&assignment(""), &store, Target::LinuxArm64).unwrap()
+        else {
+            panic!("expected Full")
+        };
+        let step = plan
+            .platform
+            .steps
+            .iter()
+            .find(|s| s.name.as_deref() == Some("Write policy"))
+            .expect("the workspace platform writes policy.json");
+        let text = &step.commands[0].0;
+        for want in [
+            r#""TerminalProfilesLinux": { "pedagog": { "path": "/usr/local/lib/pedagog-terminal/bash" } }"#,
+            r#""TerminalDefaultProfileLinux": "pedagog""#,
+            r#""TerminalAutomationProfileLinux": { "path": "/usr/local/lib/pedagog-terminal/bash" }"#,
+        ] {
+            assert!(text.contains(want), "{want} in\n{text}");
+        }
+        // VS Code adds its shell integration only to a shell whose file is
+        // named bash.
+        let written = plan
+            .platform
+            .steps
+            .iter()
+            .flat_map(|s| &s.commands)
+            .any(|c| {
+                c.0.contains("cat > /usr/local/lib/pedagog-terminal/bash << 'TERMINAL'")
+            });
+        assert!(written, "pedagog-terminal is written as a file named bash");
     }
 
     #[test]
