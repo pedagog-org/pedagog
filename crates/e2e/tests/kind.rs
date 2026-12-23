@@ -33,7 +33,7 @@ const UPLOAD_EXAMPLE: &str = "recipes/examples/linked-list-python-upload";
 const UPLOAD_ID: &str = "linked-list-python-upload";
 const NESTED_EXAMPLE: &str = "recipes/examples/subspaces-python";
 const NESTED_ID: &str = "subspaces-python";
-const STUDENTS: [&str; 15] = [
+const STUDENTS: [&str; 16] = [
     "good",
     "buggy",
     "zipped",
@@ -49,6 +49,7 @@ const STUDENTS: [&str; 15] = [
     "killed",
     "unrecorded",
     "exam",
+    "submitter",
 ];
 
 struct Env {
@@ -1294,6 +1295,108 @@ fn session_refills_from_checkpoint(e: &Env) -> Result<String> {
         "session {id} checkpointed {FILE}; with its pod and {volume} deleted, session {again} \
          refilled it from the checkpoint; ~/history read-only ({}); the end stored one final copy",
         history.lines().count().saturating_sub(1)
+    ))
+}
+
+/// A submit from the workspace, through its daemon (`POST /v1/submit`, what
+/// `pedagog submit` calls): `submission_dir` without its rebuildable
+/// folders becomes a submission graded like an upload, against the
+/// attempt's build, with a `submit` copy of the whole workspace beside it.
+fn session_submits_and_grades(e: &Env) -> Result<String> {
+    const WS: &str = "/home/student/workspace";
+    let me = student("submitter");
+    let (set, text) = e.prof.says(&[
+        "policy",
+        "set",
+        EXAMPLE_ID,
+        "-c",
+        &e.course,
+        "--for",
+        &me.email,
+        "--due",
+        &at(2),
+        "--time-limit",
+        "30m",
+    ])?;
+    require(set, || format!("their own policy: {text}"))?;
+    let base = format!("/courses/{}/assignments/{EXAMPLE_ID}/sessions", e.course);
+    let (id, _) = start_ready(&me, &base)?;
+    ok(&mut kubectl(&[
+        "-n",
+        SESSIONS_NS,
+        "cp",
+        "-c",
+        "workspace",
+        &path(&format!("{EXAMPLE}/solution/linked_list.py")),
+        &format!("ws-{id}:{WS}/linked_list.py"),
+    ]))?;
+    in_workspace(
+        id,
+        &format!(
+            "mkdir -p {WS}/__pycache__ {WS}/.venv/bin && \
+             printf pyc > {WS}/__pycache__/linked_list.cpython-312.pyc && \
+             printf venv > {WS}/.venv/bin/python"
+        ),
+    )?;
+
+    let daemon = DaemonForward::open(id)?;
+    let r = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|x| x.to_string())?
+        .post(format!("{}/v1/submit", daemon.1))
+        .send()
+        .map_err(|x| x.to_string())?;
+    let status = r.status().as_u16();
+    let text = r.text().map_err(|x| x.to_string())?;
+    drop(daemon);
+    let done: serde_json::Value =
+        serde_json::from_str(&text).map_err(|x| format!("{x}: {status} {text}"))?;
+    require(status == 201, || format!("submit: {status} {text}"))?;
+    let files = done["files"].as_array().cloned().unwrap_or_default();
+    require(
+        files.iter().any(|f| f == "linked_list.py")
+            && !files.iter().any(|f| {
+                f.as_str()
+                    .is_some_and(|f| f.contains("__pycache__") || f.contains(".venv"))
+            })
+            && done["rebuildable"].as_u64() >= Some(2)
+            && done["snapshot"]["kind"] == "submit",
+        || format!("the receipt: {text}"),
+    )?;
+    let submission = done["submission_id"]
+        .as_i64()
+        .ok_or_else(|| format!("no submission_id: {text}"))?;
+
+    let mut run = String::new();
+    let graded = wait_for(Duration::from_secs(300), || {
+        run = sql(&format!(
+            "SELECT g.status || ' ' || coalesce(g.score = g.total, false)
+                    || ' ' || (g.build_id = a.build_id) || ' ' || s.source
+                    || ' ' || s.counts_as_attempt
+               FROM grading_runs g JOIN submissions s ON s.id = g.submission_id
+               JOIN attempts a ON a.id = s.attempt_id
+              WHERE g.submission_id = {submission} AND g.reason = 'submission'"
+        ))
+        .unwrap_or_default();
+        run.starts_with("graded") || run.starts_with("error")
+    });
+    require(graded && run == "graded true true workspace false", || {
+        format!(
+            "submission {submission}'s run (status, full marks, the attempt's build, source, counts_as_attempt): {run:?}"
+        )
+    })?;
+    let copy = sql(&format!(
+        "SELECT kind FROM workspace_snapshots WHERE submission_id = {submission}"
+    ))?;
+    require(copy == "submit", || {
+        format!("submission {submission}'s copy: {copy:?}")
+    })?;
+    Ok(format!(
+        "session {id} submitted {} file(s) through its daemon ({} rebuildable dropped); \
+         submission {submission} graded full marks against the attempt's build, with a submit copy",
+        files.len(),
+        done["rebuildable"]
     ))
 }
 
@@ -4368,6 +4471,12 @@ const CHECKS: &[Spec] = &[
     spec(
         "session_from_browser",
         session_from_browser,
+        &["example_validates"],
+        SESSIONS,
+    ),
+    spec(
+        "session_submits_and_grades",
+        session_submits_and_grades,
         &["example_validates"],
         SESSIONS,
     ),
