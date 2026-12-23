@@ -9,6 +9,9 @@ name = "pedagog"
 path = "src/main.rs"
 
 [dependencies]
+pedagog-core = { path = "../core" }
+rustix = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

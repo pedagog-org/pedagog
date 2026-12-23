@@ -3145,6 +3145,11 @@ dependencies = [
 [[package]]
 name = "pedagog-cli"
 version = "0.0.0"
+dependencies = [
+ "pedagog-core",
+ "rustix",
+ "serde_json",
+]
 
 [[package]]
 name = "pedagog-core"

@@ -94,8 +94,11 @@ async fn open_terminal(State(l): State<Local>, Json(req): Json<TerminalOpen>) ->
         return said(404, "terminals aren't recorded in this session");
     };
     let at = server_time(&l.shared)(now_ms());
+    // Checked now, while the wrapper waits for this answer: it renames
+    // itself once its terminal is open.
+    let start = crate::procs::wrapper_start(std::path::Path::new("/proc"), req.pid);
     let opened: Result<TerminalOpened, _> = match recorder.lock() {
-        Ok(mut r) => r.open(&req, &at),
+        Ok(mut r) => r.open(&req, &at, start),
         Err(_) => Err((500, "the record failed".into())),
     };
     match opened {
