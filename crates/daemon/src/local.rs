@@ -6,9 +6,14 @@
 //! daemon only ever does what the student could do themselves, through the
 //! api with the student's permissions. The token itself is never served.
 //!
-//! Routes: `GET /health`, `GET /v1/state`, `GET /v1/clock`, and
-//! `GET`/`POST /v1/restore` (copies). Step 9 adds `POST /v1/submit` and
-//! `POST /v1/end` (the command), under the same `/v1`.
+//! Routes: `GET /health`, `GET /v1/state`, `GET /v1/clock`,
+//! `GET`/`POST /v1/restore` (copies), and `POST /v1/terminals` and
+//! `POST /v1/terminals/{id}` (`pedagog shell`, while terminals are
+//! recorded). Step 9 adds `POST /v1/submit` and `POST /v1/end` (the
+//! command), under the same `/v1`.
+//!
+//! Anything in the pod could open a terminal record of its own here, but
+//! not add to another's (each has its own key), nor change what's recorded.
 //!
 //! A restore only reads: the daemon can't write the student's files, so it
 //! says what to copy where, and the command or the extension (the
@@ -16,30 +21,44 @@
 
 use axum::Json;
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use pedagog_core::api::{LocalClock, LocalState, RestoreRequest};
+use axum::routing::{get, post};
+use pedagog_core::api::{
+    LocalClock, LocalState, RestoreRequest, TerminalEvents, TerminalOpen, TerminalOpened,
+};
 
 use crate::Shared;
 use crate::keeper::{Refusal, SharedFiles};
 use crate::mirror::now_ms;
+use crate::record::SharedRecorder;
 
 #[derive(Clone)]
 struct Local {
     shared: Shared,
     files: Option<SharedFiles>,
+    recorder: Option<SharedRecorder>,
 }
 
-pub fn router(shared: Shared, files: Option<SharedFiles>) -> Router {
+pub fn router(
+    shared: Shared,
+    files: Option<SharedFiles>,
+    recorder: Option<SharedRecorder>,
+) -> Router {
     Router::new()
         .route("/health", get(|| async { "ok\n" }))
         .route("/v1/state", get(state))
         .route("/v1/clock", get(clock))
         .route("/v1/restore", get(restorable).post(restore))
+        .route("/v1/terminals", post(open_terminal))
+        .route("/v1/terminals/{id}", post(terminal_events))
         .fallback(|| async { said(404, "no such daemon endpoint") })
-        .with_state(Local { shared, files })
+        .with_state(Local {
+            shared,
+            files,
+            recorder,
+        })
 }
 
 fn said(status: u16, error: &str) -> Response {
@@ -48,11 +67,60 @@ fn said(status: u16, error: &str) -> Response {
 }
 
 async fn state(State(l): State<Local>) -> Result<Json<LocalState>, StatusCode> {
-    let m = l
+    let mut state = l
         .shared
         .lock()
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(m.state(now_ms())))
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .state(now_ms());
+    if let Some(r) = &l.recorder {
+        state.record = r.lock().ok().map(|r| r.summary());
+    }
+    Ok(Json(state))
+}
+
+/// The server's time at the daemon's `local_ms`.
+fn server_time(shared: &Shared) -> impl Fn(i64) -> String + '_ {
+    move |local_ms| {
+        shared
+            .lock()
+            .map(|m| m.now_text(local_ms))
+            .unwrap_or_default()
+    }
+}
+
+/// `POST /v1/terminals`.
+async fn open_terminal(State(l): State<Local>, Json(req): Json<TerminalOpen>) -> Response {
+    let Some(recorder) = &l.recorder else {
+        return said(404, "terminals aren't recorded in this session");
+    };
+    let at = server_time(&l.shared)(now_ms());
+    let opened: Result<TerminalOpened, _> = match recorder.lock() {
+        Ok(mut r) => r.open(&req, &at),
+        Err(_) => Err((500, "the record failed".into())),
+    };
+    match opened {
+        Ok(t) => (StatusCode::CREATED, Json(t)).into_response(),
+        Err((status, why)) => said(status, &why),
+    }
+}
+
+/// `POST /v1/terminals/{id}`.
+async fn terminal_events(
+    State(l): State<Local>,
+    Path(id): Path<u64>,
+    Json(body): Json<TerminalEvents>,
+) -> Response {
+    let Some(recorder) = &l.recorder else {
+        return said(404, "terminals aren't recorded in this session");
+    };
+    let done = match recorder.lock() {
+        Ok(mut r) => r.events(id, body, now_ms(), server_time(&l.shared)),
+        Err(_) => Err((500, "the record failed".into())),
+    };
+    match done {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err((status, why)) => said(status, &why),
+    }
 }
 
 async fn clock(State(l): State<Local>) -> Result<Json<LocalClock>, StatusCode> {
@@ -90,4 +158,81 @@ async fn restorable(State(l): State<Local>) -> Response {
 
 async fn restore(State(l): State<Local>, Json(req): Json<RestoreRequest>) -> Response {
     with_files(l, move |f| f.restore(&req)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn serve(recorder: Option<SharedRecorder>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = router(Shared::default(), None, recorder);
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        url
+    }
+
+    async fn post(url: &str, body: serde_json::Value) -> reqwest::Response {
+        reqwest::Client::new()
+            .post(url)
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn state_of(url: &str) -> serde_json::Value {
+        let text = reqwest::get(format!("{url}/v1/state"))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[tokio::test]
+    async fn pedagog_shell_streams_each_terminal_to_the_record() {
+        let recorder = SharedRecorder::default();
+        let url = serve(Some(recorder.clone())).await;
+        let opened = post(
+            &format!("{url}/v1/terminals"),
+            serde_json::json!({"pid": 42}),
+        )
+        .await;
+        assert_eq!(opened.status(), 201);
+        let t: TerminalOpened = serde_json::from_str(&opened.text().await.unwrap()).unwrap();
+        assert_eq!(t.label, "Terminal 1");
+        let events = serde_json::json!({"key": t.key, "events": [
+            {"kind": "command", "ms": 0, "line": "pytest"},
+            {"kind": "output", "ms": 0, "text": "1 passed\n"},
+        ], "closed": true, "exit": 0});
+        let sent = post(&format!("{url}/v1/terminals/{}", t.id), events).await;
+        assert_eq!(sent.status(), 204);
+        let forged = serde_json::json!({"key": "nope", "events": []});
+        let refused = post(&format!("{url}/v1/terminals/{}", t.id), forged).await;
+        assert_eq!(refused.status(), 404);
+        {
+            let r = recorder.lock().unwrap();
+            assert_eq!(r.record().commands[0].line, "pytest");
+            assert_eq!(r.record().output[0].text, "1 passed\n");
+            assert_eq!(r.record().terminals[0].exit, Some(0));
+        }
+        let state = state_of(&url).await;
+        assert_eq!(state["record"]["terminals"], 1, "{state}");
+    }
+
+    #[tokio::test]
+    async fn without_record_terminals_terminals_arent_recorded() {
+        let url = serve(None).await;
+        let opened = post(
+            &format!("{url}/v1/terminals"),
+            serde_json::json!({"pid": 42}),
+        )
+        .await;
+        assert_eq!(opened.status(), 404, "pedagog shell runs bash unrecorded");
+        let state = state_of(&url).await;
+        assert_eq!(state["record"], serde_json::Value::Null, "nothing to tell");
+    }
 }

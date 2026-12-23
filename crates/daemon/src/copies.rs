@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pedagog_core::api::{
-    FileEntry, Manifest, OverLimit, RestoreManifest, SnapshotInfo, SnapshotKind, SnapshotReply,
+    FileEntry, Manifest, OverLimit, RecordSaved, RecordState, RestoreManifest, SnapshotInfo,
+    SnapshotKind, SnapshotReply,
 };
 
 /// Rounds of manifest, contents, manifest before a copy gives up (a file
@@ -210,6 +211,30 @@ impl Api {
                 status: Some(404), ..
             }) => Ok(None),
             Err(e) => Err(e),
+        }
+    }
+
+    /// The attempt's terminal record so far, and the limit.
+    pub fn record(&self) -> Result<RecordState, Failed> {
+        read(self.get("/record")?)
+    }
+
+    /// Save the attempt's terminal record (`record`, as JSON).
+    pub fn save_record(&self, record: &[u8], finished: bool) -> Result<RecordSaved, Failed> {
+        let mut body = format!(r#"{{"final":{finished},"record":"#).into_bytes();
+        body.extend_from_slice(record);
+        body.push(b'}');
+        let response = self
+            .http
+            .put(format!("{}/api/session/record", self.base))
+            .bearer_auth(self.token()?)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .send()?;
+        if response.status().is_success() {
+            read(response)
+        } else {
+            Err(refused(response))
         }
     }
 
