@@ -11,7 +11,7 @@ use crate::recipe::platform::{PlatformKind, PlatformSpec, check_submission_dir};
 use crate::recipe::primitives::ingredient::pins;
 use crate::recipe::primitives::{
     ArgHook, Command, HookParams, Ingredient, OsId, ParamVal, Pin, PkgName, Step, Target,
-    ToolchainId, ToolchainRef,
+    ToolchainId, ToolchainRef, Version,
 };
 use crate::recipe::render::{
     AssignmentFiles, BuildPlan, ImageSpec, Layer, LayerSource, ResolvedStep, Runtime,
@@ -206,15 +206,17 @@ fn toolchain_layers(
     store: &RecipeStore,
     target: Target,
 ) -> Result<Vec<Layer>, ResolveError> {
-    let picked = pick_toolchains(selections, testing, os.id, store)?;
+    let mut picked = pick_toolchains(selections, testing, os.id, store)?;
+    add_requirements(&mut picked, os.id, store)?;
     check_yanks(&picked, os.id, store)?;
     check_versions(&picked)?;
-    picked
+    install_order(picked)?
         .into_iter()
         .map(|p| {
             let source = LayerSource::Toolchain {
                 tc: p.tc,
                 origins: p.origins,
+                newest_accepted: p.newest_accepted,
             };
             Ok(Layer {
                 steps: resolve_steps(&p.recipe.steps, os.pkg_install, &p.recipe.params)?,
@@ -246,6 +248,10 @@ struct Picked<'a> {
     origins: Vec<ToolchainOrigin>,
     /// True only if every assignment entry for this toolchain is marked `!`.
     allow_coexist: bool,
+    /// The picked toolchains meeting its recipe's `requires`.
+    requires: Vec<ToolchainRef>,
+    /// Added for its requirers, not picked by the assignment.
+    newest_accepted: bool,
 }
 
 /// Expands selections into install order (each toolchain followed by its
@@ -356,8 +362,153 @@ fn add_picked<'a>(
             recipe,
             origins: vec![origin],
             allow_coexist: pick.allow_coexist,
+            requires: Vec::new(),
+            newest_accepted: false,
         }),
     }
+}
+
+/// Meets every picked recipe's `requires`, chains included: a requirement the
+/// assignment picks at an accepted version uses it; one it doesn't pick at all
+/// is added at the newest version every requirer accepts.
+fn add_requirements<'a>(
+    picked: &mut Vec<Picked<'a>>,
+    os: &OsId,
+    store: &'a RecipeStore,
+) -> Result<(), ResolveError> {
+    loop {
+        let mut missing: Vec<&ToolchainId> = Vec::new();
+        for p in picked.iter() {
+            for id in p.recipe.requires.keys() {
+                if !missing.contains(&id) && !picked.iter().any(|q| &q.tc.id == id) {
+                    missing.push(id);
+                }
+            }
+        }
+        if missing.is_empty() {
+            break;
+        }
+        for id in missing {
+            let requirers: Vec<(ToolchainRef, Vec<Version>)> = picked
+                .iter()
+                .filter_map(|p| Some((p.tc.clone(), p.recipe.requires.get(id)?.clone())))
+                .collect();
+            let accepted: Vec<&Version> = requirers[0]
+                .1
+                .iter()
+                .filter(|v| requirers.iter().all(|(_, vs)| vs.contains(v)))
+                .collect();
+            let usable = |v: &&&Version| {
+                store
+                    .toolchain(id, v, os)
+                    .is_some_and(|r| r.yanked.is_empty())
+            };
+            let Some(version) = accepted
+                .iter()
+                .filter(usable)
+                .max()
+                .or_else(|| accepted.iter().max())
+            else {
+                return Err(ResolveError::RequirementsDisagree {
+                    id: id.clone(),
+                    requirers,
+                });
+            };
+            let tc = ToolchainRef {
+                id: id.clone(),
+                version: (*version).clone(),
+            };
+            let origins: Vec<ToolchainOrigin> = requirers
+                .into_iter()
+                .map(|(r, _)| ToolchainOrigin::RequiredBy(r))
+                .collect();
+            let recipe = find_toolchain(&tc, origins[0].clone(), os, store)?;
+            picked.push(Picked {
+                tc,
+                recipe,
+                origins,
+                allow_coexist: false,
+                requires: Vec::new(),
+                newest_accepted: true,
+            });
+        }
+    }
+    for i in 0..picked.len() {
+        let (requirer, recipe) = (picked[i].tc.clone(), picked[i].recipe);
+        for (id, accepted) in &recipe.requires {
+            let Some(j) = (0..picked.len())
+                .filter(|&j| &picked[j].tc.id == id && accepted.contains(&picked[j].tc.version))
+                .max_by(|&a, &b| picked[a].tc.version.cmp(&picked[b].tc.version))
+            else {
+                return Err(ResolveError::RequiredVersionRefused {
+                    requirer,
+                    id: id.clone(),
+                    accepted: accepted.clone(),
+                    picked: picked
+                        .iter()
+                        .filter(|p| &p.tc.id == id)
+                        .map(|p| (p.tc.version.clone(), p.origins.clone()))
+                        .collect(),
+                });
+            };
+            let origin = ToolchainOrigin::RequiredBy(requirer.clone());
+            if !picked[j].origins.contains(&origin) {
+                picked[j].origins.push(origin);
+            }
+            let required = picked[j].tc.clone();
+            picked[i].requires.push(required);
+        }
+    }
+    Ok(())
+}
+
+/// The picked order, except that what a toolchain requires installs before it
+/// (with the parent of an addon pulled up that way).
+fn install_order(picked: Vec<Picked>) -> Result<Vec<Picked>, ResolveError> {
+    let index = |tc: &ToolchainRef| picked.iter().position(|p| &p.tc == tc);
+    let deps: Vec<Vec<usize>> = picked
+        .iter()
+        .map(|p| {
+            let parent = match p.origins.first() {
+                Some(ToolchainOrigin::AddonOf(parent)) => index(parent),
+                _ => None,
+            };
+            parent
+                .into_iter()
+                .chain(p.requires.iter().filter_map(index))
+                .collect()
+        })
+        .collect();
+    fn visit(
+        i: usize,
+        deps: &[Vec<usize>],
+        path: &mut Vec<usize>,
+        order: &mut Vec<usize>,
+    ) -> Result<(), Vec<usize>> {
+        if order.contains(&i) {
+            return Ok(());
+        }
+        if let Some(pos) = path.iter().position(|&p| p == i) {
+            let mut cycle = path[pos..].to_vec();
+            cycle.push(i);
+            return Err(cycle);
+        }
+        path.push(i);
+        for &d in &deps[i] {
+            visit(d, deps, path, order)?;
+        }
+        path.pop();
+        order.push(i);
+        Ok(())
+    }
+    let mut order = Vec::new();
+    for i in 0..picked.len() {
+        visit(i, &deps, &mut Vec::new(), &mut order).map_err(|cycle| {
+            ResolveError::RequiresCycle(cycle.iter().map(|&c| picked[c].tc.clone()).collect())
+        })?;
+    }
+    let mut slots: Vec<Option<Picked>> = picked.into_iter().map(Some).collect();
+    Ok(order.into_iter().filter_map(|i| slots[i].take()).collect())
 }
 
 /// Checks and builds refuse a yanked toolchain, and say what to use instead.
@@ -411,7 +562,7 @@ fn check_versions(picked: &[Picked]) -> Result<(), ResolveError> {
                             let allowed = recipe.addons.get(&p.tc.id).cloned().unwrap_or_default();
                             Some((parent.clone(), allowed))
                         }
-                        ToolchainOrigin::TopLevel => None,
+                        ToolchainOrigin::TopLevel | ToolchainOrigin::RequiredBy(_) => None,
                     })
                     .collect(),
                 coexist: q.recipe.coexist,
@@ -1018,6 +1169,282 @@ mod tests {
         assert!(
             matches!(err, ResolveError::FrameworkUnavailable { ref offered_by, .. } if offered_by.is_empty()),
             "{err}"
+        );
+    }
+
+    // ---- Required toolchains -------------------------------------------------
+
+    /// gcc:13 offers pedagog-c-cpp:1, which requires python and pedagog-pytest;
+    /// pedagog-pytest requires python too, at an overlapping list. The rest are
+    /// small graphs for one rule each; x:3 is yanked.
+    fn requires_store() -> RecipeStore {
+        let yanked = "yanked:\n  - { reason: end-of-life, note: gone, since: 2026-12-19 }\n";
+        let tcs = [
+            fix_tc("gcc", "13", "os-a", "addons:\n  pedagog-c-cpp: [\"1\"]\n"),
+            fix_tc(
+                "pedagog-c-cpp",
+                "1",
+                "os-a",
+                "requires:\n  python: [\"3.11\", \"3.12\", \"3.13\"]\n  pedagog-pytest: [\"3\"]\n",
+            ),
+            fix_tc(
+                "pedagog-pytest",
+                "3",
+                "os-a",
+                "requires:\n  python: [\"3.10\", \"3.11\", \"3.12\"]\n",
+            ),
+            fix_tc("python", "3.10", "os-a", "coexist: true\n"),
+            fix_tc("python", "3.11", "os-a", "coexist: true\n"),
+            fix_tc("python", "3.12", "os-a", "coexist: true\n"),
+            fix_tc("python", "3.13", "os-a", "coexist: true\n"),
+            fix_tc(
+                "a",
+                "1",
+                "os-a",
+                "requires:\n  b: [\"1\"]\n  x: [\"1\", \"2\"]\n",
+            ),
+            fix_tc("b", "1", "os-a", "requires:\n  c: [\"1\"]\n"),
+            fix_tc("c", "1", "os-a", "requires:\n  x: [\"1\"]\n"),
+            fix_tc("d", "1", "os-a", "requires:\n  x: [\"1\"]\n"),
+            fix_tc("e", "1", "os-a", "requires:\n  x: [\"2\"]\n"),
+            fix_tc("y", "1", "os-a", "requires:\n  x: [\"1\", \"2\", \"3\"]\n"),
+            fix_tc("x", "1", "os-a", ""),
+            fix_tc("x", "2", "os-a", ""),
+            fix_tc("x", "3", "os-a", yanked),
+            fix_tc("tool", "1", "os-a", "requires:\n  lib: [\"1\"]\n"),
+            fix_tc("host", "1", "os-a", "addons:\n  lib: [\"1\"]\n"),
+            fix_tc("lib", "1", "os-a", ""),
+            fix_tc(
+                "loop",
+                "1",
+                "os-a",
+                "addons:\n  lib: [\"1\"]\nrequires:\n  lib: [\"1\"]\n",
+            ),
+        ];
+        let mut files: Vec<(&str, &str)> = vec![
+            ("os/a.yaml", FIX_OS),
+            ("platforms/workspace.yaml", FIX_PLATFORM),
+        ];
+        files.extend(tcs.iter().map(|(p, s)| (p.as_str(), s.as_str())));
+        crate::recipe::store::fixture_store(&files).unwrap()
+    }
+
+    fn resolve_required(
+        toolchains: &str,
+        framework: Option<&str>,
+    ) -> Result<ImageSpec, ResolveError> {
+        let testing = framework
+            .map(|f| format!("testing:\n  framework: {f}\n"))
+            .unwrap_or_default();
+        let yaml = format!(
+            "id: t\nname: T\nenvironment:\n  os: os-a\n  platform:\n    kind: workspace\n  toolchains: {toolchains}\n{testing}"
+        );
+        let a: AssignmentYaml = serde_yaml::from_str(&yaml).unwrap();
+        resolve(&a, &requires_store(), Target::LinuxArm64)
+    }
+
+    fn required_layers(
+        toolchains: &str,
+        framework: Option<&str>,
+    ) -> Result<Vec<Layer>, ResolveError> {
+        match resolve_required(toolchains, framework)? {
+            ImageSpec::Full { plan, .. } => Ok(plan.toolchain),
+            ImageSpec::Base { .. } => panic!("expected Full"),
+        }
+    }
+
+    fn newest_accepted(layer: &Layer) -> bool {
+        matches!(
+            layer.source,
+            LayerSource::Toolchain {
+                newest_accepted: true,
+                ..
+            }
+        )
+    }
+
+    #[test]
+    fn a_requirement_the_assignment_picks_is_used_and_installs_first() {
+        let layers = required_layers("[gcc:13, python:3.12]", Some("c-cpp:1")).unwrap();
+        assert_eq!(
+            layer_refs(&layers),
+            [
+                "gcc:13",
+                "python:3.12",
+                "pedagog-pytest:3",
+                "pedagog-c-cpp:1"
+            ]
+        );
+        assert_eq!(
+            origins(&layers[1]),
+            [
+                "listed directly",
+                "required by pedagog-c-cpp:1",
+                "required by pedagog-pytest:3"
+            ]
+        );
+        assert!(!newest_accepted(&layers[1]));
+        assert_eq!(origins(&layers[2]), ["required by pedagog-c-cpp:1"]);
+        assert!(newest_accepted(&layers[2]));
+        assert_eq!(origins(&layers[3]), ["addon of gcc:13"]);
+    }
+
+    #[test]
+    fn a_requirement_not_picked_is_added_at_the_newest_version_every_requirer_accepts() {
+        let layers = required_layers("[gcc:13]", Some("c-cpp:1")).unwrap();
+        assert_eq!(
+            layer_refs(&layers),
+            [
+                "gcc:13",
+                "python:3.12",
+                "pedagog-pytest:3",
+                "pedagog-c-cpp:1"
+            ],
+            "3.13 is pedagog-c-cpp's newest, but pedagog-pytest doesn't accept it"
+        );
+        assert_eq!(
+            origins(&layers[1]),
+            [
+                "required by pedagog-c-cpp:1",
+                "required by pedagog-pytest:3"
+            ]
+        );
+        assert!(newest_accepted(&layers[1]));
+    }
+
+    #[test]
+    fn plan_and_describe_say_what_required_a_toolchain() {
+        use crate::recipe::render::containerfile::Containerfile;
+        use crate::recipe::render::{Render, RenderOptions, describe::Describe};
+        let spec = resolve_required("[gcc:13]", Some("c-cpp:1")).unwrap();
+        let opts = RenderOptions {
+            registry: None,
+            from: crate::recipe::render::FromSource::PrebuiltBase,
+        };
+        let containerfile = Containerfile::render(&spec, &opts).to_string();
+        let describe = regex::Regex::new("\x1b\\[[0-9;]*m")
+            .unwrap()
+            .replace_all(&Describe::render(&spec, &opts).to_string(), "")
+            .into_owned();
+        for line in [
+            "Toolchain: python:3.12 (required by pedagog-c-cpp:1, required by pedagog-pytest:3) (newest they accept)",
+            "Toolchain: pedagog-pytest:3 (required by pedagog-c-cpp:1) (newest it accepts)",
+            "Toolchain: pedagog-c-cpp:1 (addon of gcc:13)",
+        ] {
+            assert!(
+                containerfile.contains(&format!("# ----- {line} -----")),
+                "{containerfile}"
+            );
+            assert!(describe.contains(line), "{describe}");
+        }
+    }
+
+    #[test]
+    fn an_off_list_pick_is_refused_naming_what_is_accepted() {
+        let err = required_layers("[gcc:13, python:3.10]", Some("c-cpp:1")).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "pedagog-c-cpp 1 works with python 3.11, 3.12 or 3.13, but the assignment picks python 3.10"
+        );
+        assert_eq!(
+            err.help().unwrap(),
+            "pick python:3.11, python:3.12 or python:3.13 in `toolchains:`"
+        );
+    }
+
+    #[test]
+    fn with_coexisting_picks_an_accepted_one_is_used() {
+        let layers = required_layers(
+            "[gcc:13, python:3.10, python:3.11, python:3.12]",
+            Some("c-cpp:1"),
+        )
+        .unwrap();
+        assert_eq!(
+            layer_refs(&layers),
+            [
+                "gcc:13",
+                "python:3.12",
+                "pedagog-pytest:3",
+                "pedagog-c-cpp:1",
+                "python:3.10",
+                "python:3.11"
+            ],
+            "the newest accepted pick, pulled up"
+        );
+        assert_eq!(origins(&layers[4]), ["listed directly"]);
+        assert_eq!(origins(&layers[5]), ["listed directly"]);
+        let layers =
+            required_layers("[gcc:13, python:3.10, python:3.13]", Some("c-cpp:1")).unwrap();
+        assert_eq!(
+            layer_refs(&layers),
+            [
+                "gcc:13",
+                "python:3.10",
+                "pedagog-pytest:3",
+                "python:3.13",
+                "pedagog-c-cpp:1"
+            ],
+            "each requirer takes the pick it accepts"
+        );
+        let err = required_layers("[gcc:13, python:3.13]", Some("c-cpp:1")).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "pedagog-pytest 3 works with python 3.10, 3.11 or 3.12, but the assignment picks python 3.13"
+        );
+    }
+
+    #[test]
+    fn requirements_with_no_common_version_are_refused() {
+        let err = required_layers("[d:1, e:1]", None).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "no version of x suits every toolchain requiring it:\n  d 1 works with x 1\n  e 1 works with x 2"
+        );
+    }
+
+    #[test]
+    fn chains_are_followed_and_a_later_link_can_refuse_an_added_version() {
+        let err = required_layers("[a:1]", None).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "c 1 works with x 1, but x 2 is installed, required by a:1"
+        );
+        assert_eq!(err.help().unwrap(), "pick x:1 in `toolchains:`");
+        let layers = required_layers("[a:1, x:1]", None).unwrap();
+        assert_eq!(layer_refs(&layers), ["x:1", "c:1", "b:1", "a:1"]);
+        assert_eq!(origins(&layers[1]), ["required by b:1"]);
+    }
+
+    #[test]
+    fn a_yanked_version_is_passed_over_when_adding_one() {
+        let layers = required_layers("[y:1]", None).unwrap();
+        assert_eq!(layer_refs(&layers), ["x:2", "y:1"]);
+        let err = required_layers("[y:1, x:3]", None).unwrap_err();
+        assert!(matches!(err, ResolveError::Yanked { .. }), "{err}");
+    }
+
+    #[test]
+    fn a_required_addon_brings_its_parent_up_with_it() {
+        let layers = required_layers("[tool:1, host:1+lib:1]", None).unwrap();
+        assert_eq!(layer_refs(&layers), ["host:1", "lib:1", "tool:1"]);
+        assert_eq!(
+            origins(&layers[1]),
+            ["addon of host:1", "required by tool:1"]
+        );
+    }
+
+    #[test]
+    fn requiring_an_own_addon_is_a_cycle() {
+        let err = required_layers("[loop:1+lib:1]", None).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "toolchains each need another installed first: loop:1 → lib:1 → loop:1"
+        );
+        let layers = required_layers("[loop:1]", None).unwrap();
+        assert_eq!(
+            layer_refs(&layers),
+            ["lib:1", "loop:1"],
+            "not its addon here"
         );
     }
 

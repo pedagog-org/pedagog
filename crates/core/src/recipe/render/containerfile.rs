@@ -667,6 +667,7 @@ mod tests {
                 source: LayerSource::Toolchain {
                     tc: "pedagog-pytest:3".to_owned().try_into().unwrap(),
                     origins: vec![],
+                    newest_accepted: false,
                 },
                 steps: vec![step("Install pedagog-pytest 3", &["install helper"])],
                 ingredients: Vec::new(),

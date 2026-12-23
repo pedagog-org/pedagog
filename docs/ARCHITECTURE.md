@@ -420,9 +420,9 @@ $HAMMER_RECIPES/
 
 Both `plan` and `vend` accept `--recipes DIR` (repeatable) to add recipe directories beyond `HAMMER_RECIPES`.
 
-**Build phase order:** BASE (OS init) → PLATFORM → TOOLCHAIN (each followed by its addons) → ASSIGNMENT (`environment.steps`) → OS CLEANUP → runtime (`EXPOSE`, `USER student`, exec-form `ENTRYPOINT`). See [BUILD-ORDER.md](BUILD-ORDER.md) for what each phase runs and why.
+**Build phase order:** BASE (OS init) → PLATFORM → TOOLCHAIN (each followed by its addons, after the toolchains it requires) → ASSIGNMENT (`environment.steps`) → OS CLEANUP → runtime (`EXPOSE`, `USER student`, exec-form `ENTRYPOINT`). See [BUILD-ORDER.md](BUILD-ORDER.md) for what each phase runs and why.
 
-Recipes are validated when loaded: OS arg hooks (`pkg.install`, optional `pkg.remove`) may only reference their declared `args`, and every declared toolchain addon must be a real recipe sharing an OS with its parent.
+Recipes are validated when loaded: OS arg hooks (`pkg.install`, optional `pkg.remove`) may only reference their declared `args`, every declared toolchain addon must be a real recipe sharing an OS with its parent, and so must every version a toolchain requires; requirements can't form a cycle.
 
 ### Platform Runtime
 
@@ -467,6 +467,10 @@ An assignment selects addons per toolchain, as `gcc:13+gdb:12` or `{id, version,
 - Each addon must be a version its parent declares; it is layered right after its parent.
 - Exact duplicates (same id and version, top-level or addon) are installed once, at the first occurrence.
 - One toolchain at several versions is refused unless each version sets `coexist: true` in its recipe, or is marked with a trailing `!` (`gdb:15!`, or `allow_coexist: true`) on every assignment entry for it. The error lists each version's origins, its parents' declared versions and their overlap, both coexist flags, and a suggested fix.
+- A toolchain recipe may **require** others, with the versions it accepts, like `addons:` (`requires: { python: ["3.11", "3.12"], pedagog-pytest: ["3"] }`):
+  - The assignment's pick is used if it's an accepted version (with several picks, the newest accepted one). A toolchain the assignment doesn't pick is added at the newest version every toolchain requiring it accepts, passing over yanked ones. A pick at no accepted version is refused, naming what's accepted ("pedagog-c-cpp 1 works with python 3.11, 3.12 or 3.13, but the assignment picks python 3.10"), even when the recipes coexist.
+  - Requirements are followed through chains. Required toolchains install before the toolchains requiring them; an addon brings its parent along, so requiring a toolchain's own addon is refused as a cycle.
+  - `hammer plan` labels them `required by …`, and `(newest it accepts)` when the assignment didn't pick them.
 - A toolchain recipe may be **yanked** (`yanked: [{ reason, note, since }]`, no `versions`: the file is one version), with `alternatives: [python:3.12]` and `cleared` reviews like a package's. Resolution refuses a yanked toolchain and suggests its alternatives, or else the versions that aren't yanked.
 
 ### Building and Running a Container Locally

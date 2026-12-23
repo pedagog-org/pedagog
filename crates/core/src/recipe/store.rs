@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use walkdir::WalkDir;
@@ -44,6 +44,7 @@ impl RecipeStore {
             Self::collect_dir(dir, &mut store, &mut errors);
         }
         store.check_addon_declarations(&mut errors);
+        store.check_requirements(&mut errors);
         store.check_toolchain_reviews(&mut errors);
         store.check_registries(&mut errors);
         store.check_packages(&mut errors);
@@ -120,6 +121,103 @@ impl RecipeStore {
                 message,
             }));
         }
+    }
+
+    /// Every required version is a real toolchain recipe sharing an OS with the
+    /// one requiring it, and requirements never lead back to where they started.
+    fn check_requirements(&self, errors: &mut Vec<LoadError>) {
+        let path_of = |key: &(ToolchainId, Version)| {
+            self.toolchain_paths.get(key).cloned().unwrap_or_default()
+        };
+        for (key, tc) in &self.toolchains {
+            let mut problems = Vec::new();
+            for (required, versions) in &tc.requires {
+                if required == &tc.id {
+                    problems.push(format!("{} requires itself", tc.id));
+                    continue;
+                }
+                if versions.is_empty() {
+                    problems.push(format!("requires {required} but accepts no version of it"));
+                }
+                for version in versions {
+                    match self.toolchains.get(&(required.clone(), version.clone())) {
+                        None => problems.push(format!(
+                            "requires {required}:{version}, but no such toolchain recipe exists"
+                        )),
+                        Some(r) if !r.os.iter().any(|os| tc.os.contains(os)) => {
+                            problems.push(format!(
+                                "requires {required}:{version}, which supports none of this toolchain's os ({})",
+                                tc.os.iter().map(|o| o.as_str()).collect::<Vec<_>>().join(", ")
+                            ));
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+            errors.extend(problems.into_iter().map(|message| LoadError {
+                path: path_of(key),
+                message,
+            }));
+        }
+        for cycle in self.requirement_cycles() {
+            let path: Vec<String> = cycle
+                .iter()
+                .chain(cycle.first())
+                .map(|(id, v)| format!("{id}:{v}"))
+                .collect();
+            errors.push(LoadError {
+                path: path_of(&cycle[0]),
+                message: format!("requirements form a cycle: {}", path.join(" → ")),
+            });
+        }
+    }
+
+    /// Each cycle among the recipes' `requires`, once, starting at its least
+    /// toolchain.
+    fn requirement_cycles(&self) -> BTreeSet<Vec<(ToolchainId, Version)>> {
+        type Key = (ToolchainId, Version);
+        fn visit(
+            store: &RecipeStore,
+            key: &Key,
+            stack: &mut Vec<Key>,
+            done: &mut BTreeSet<Key>,
+            cycles: &mut BTreeSet<Vec<Key>>,
+        ) {
+            if let Some(pos) = stack.iter().position(|k| k == key) {
+                let mut cycle = stack[pos..].to_vec();
+                let least = (0..cycle.len()).min_by_key(|&i| &cycle[i]).unwrap_or(0);
+                cycle.rotate_left(least);
+                cycles.insert(cycle);
+                return;
+            }
+            if done.contains(key) {
+                return;
+            }
+            let Some(tc) = store.toolchains.get(key) else {
+                return;
+            };
+            stack.push(key.clone());
+            for (required, versions) in &tc.requires {
+                for version in versions.iter().filter(|_| required != &tc.id) {
+                    visit(
+                        store,
+                        &(required.clone(), version.clone()),
+                        stack,
+                        done,
+                        cycles,
+                    );
+                }
+            }
+            stack.pop();
+            done.insert(key.clone());
+        }
+        let mut keys: Vec<&Key> = self.toolchains.keys().collect();
+        keys.sort();
+        let (mut done, mut cycles) = (BTreeSet::new(), BTreeSet::new());
+        for key in keys {
+            visit(self, key, &mut Vec::new(), &mut done, &mut cycles);
+        }
+        cycles
     }
 
     /// A toolchain's yanks cover its own version, and its alternatives exist.
@@ -657,6 +755,74 @@ mod tests {
             fixture_store(&[("os/a.yaml", OS), ("platforms/workspace.yaml", &fine)]).unwrap();
         let os = OsId::try_from("os-a".to_owned()).unwrap();
         assert!(store.platform(PlatformKind::Workspace, &os).is_some());
+    }
+
+    #[test]
+    fn required_toolchains_must_exist_on_a_shared_os() {
+        let cpp = toolchain(
+            "pedagog-c-cpp",
+            "1",
+            "os-a",
+            "requires:\n  python: [\"3.11\", \"3.12\", \"3.13\"]\n  pedagog-pytest: []\n",
+        );
+        let py11 = toolchain("python", "3.11", "os-a", "");
+        let py12 = toolchain("python", "3.12", "os-b", "");
+        let errs = load_errors(&[
+            ("os/a.yaml", OS),
+            ("toolchains/cpp.yaml", &cpp),
+            ("toolchains/py11.yaml", &py11),
+            ("toolchains/py12.yaml", &py12),
+        ]);
+        let mut errs = errs;
+        errs.sort();
+        assert_eq!(
+            errs,
+            [
+                "requires pedagog-pytest but accepts no version of it",
+                "requires python:3.12, which supports none of this toolchain's os (os-a)",
+                "requires python:3.13, but no such toolchain recipe exists",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_requirement_cycle_is_a_load_error_reported_once() {
+        let a = toolchain("a", "1", "os-a", "requires:\n  b: [\"1\"]\n");
+        let b = toolchain("b", "1", "os-a", "requires:\n  c: [\"1\"]\n");
+        let c = toolchain("c", "1", "os-a", "requires:\n  a: [\"1\"]\n");
+        let d = toolchain("d", "1", "os-a", "requires:\n  a: [\"1\"]\n");
+        let selfish = toolchain("e", "1", "os-a", "requires:\n  e: [\"2\"]\n");
+        let errs = load_errors(&[
+            ("os/a.yaml", OS),
+            ("toolchains/a.yaml", &a),
+            ("toolchains/b.yaml", &b),
+            ("toolchains/c.yaml", &c),
+            ("toolchains/d.yaml", &d),
+            ("toolchains/e.yaml", &selfish),
+        ]);
+        let mut errs = errs;
+        errs.sort();
+        assert_eq!(
+            errs,
+            [
+                "e requires itself",
+                "requirements form a cycle: a:1 → b:1 → c:1 → a:1",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_requirement_chain_without_a_cycle_loads() {
+        let a = toolchain("a", "1", "os-a", "requires:\n  b: [\"1\"]\n  c: [\"1\"]\n");
+        let b = toolchain("b", "1", "os-a", "requires:\n  c: [\"1\"]\n");
+        let c = toolchain("c", "1", "os-a", "");
+        let errs = load_errors(&[
+            ("os/a.yaml", OS),
+            ("toolchains/a.yaml", &a),
+            ("toolchains/b.yaml", &b),
+            ("toolchains/c.yaml", &c),
+        ]);
+        assert!(errs.is_empty(), "{errs:?}");
     }
 
     #[test]
