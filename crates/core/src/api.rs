@@ -1769,6 +1769,10 @@ pub struct RestoreRequest {
     pub submission: Option<i64>,
     #[serde(default)]
     pub undo: bool,
+    /// Only say what it would take: nothing is kept in `undo` yet, so the
+    /// student can be asked first.
+    #[serde(default)]
+    pub preview: bool,
 }
 
 /// What restoring takes: copy `write` from `from` into the workspace and

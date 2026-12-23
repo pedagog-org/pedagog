@@ -408,6 +408,9 @@ impl Files {
             .zip(self.history.files_of(info.id))
             .map(|(p, f)| (p.to_owned(), f.to_vec()))
             .ok_or((500, "that copy isn't in ~/history".to_owned()))?;
+        if req.preview {
+            return Ok(self.plan(&from, &want, &now, None));
+        }
         let undo = self
             .history
             .fill(
@@ -1116,7 +1119,19 @@ pub(crate) mod tests {
             attempt: Some(1),
             ..Default::default()
         };
+        let preview = f
+            .restore(&RestoreRequest {
+                preview: true,
+                ..req.clone()
+            })
+            .unwrap();
+        assert_eq!(preview.undo, None, "a preview keeps nothing");
+        assert_eq!(f.restorable().unwrap().undo, None);
         let plan = f.restore(&req).unwrap();
+        assert_eq!(
+            (&preview.write, &preview.remove),
+            (&plan.write, &plan.remove)
+        );
         assert_eq!(
             (plan.from.as_str(), plan.write.clone()),
             (
