@@ -5,6 +5,7 @@
 mod backup;
 mod flakes;
 mod registry_dev;
+mod restore_check;
 mod review;
 mod seed;
 mod upgrade;
@@ -87,6 +88,9 @@ enum Task {
         #[command(flatten)]
         restore: RestoreArgs,
     },
+    /// Back up, change, restore and check on kind: the database and objects,
+    /// newer objects kept and deleted, a check while serving, and retention.
+    KindRestoreCheck,
     /// Make someone an admin on kind.
     KindAddAdmin { email: String },
     /// Port-forward the api, Mailpit and GlitchTip until interrupted.
@@ -457,6 +461,7 @@ fn run(task: Task) -> Result<()> {
         Task::KindRestore { restore } => {
             backup::restore(backup::kind(), &restore.parse()?).map(drop)
         }
+        Task::KindRestoreCheck => restore_check::run(),
         Task::KindAddAdmin { email } => shown(&mut kubectl(&[
             "-n",
             "pedagog-system",
