@@ -35,6 +35,9 @@ pub enum HistoryKind {
     Ended,
     /// Staff restarted a workspace attempt's workspace.
     Restarted,
+    /// An admin deleted a workspace attempt's files: its snapshots, final
+    /// files and checkpoint (`details`: `attempt`, `copies`, `reason`).
+    FilesDeleted,
 }
 
 /// One entry, as staff read it.

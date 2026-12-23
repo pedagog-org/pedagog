@@ -183,6 +183,8 @@ pub struct Submission {
     pub size_bytes: i64,
     /// What intake did, as JSON text.
     pub receipt: String,
+    /// The workspace attempt it was submitted from (uploads: none).
+    pub attempt_id: Option<i64>,
 }
 
 /// State of a grading run (`grading_runs.status`).

@@ -10,8 +10,9 @@
 //! attempt's volume. A session stopped for idle may send one last
 //! checkpoint the same way.
 
-use sqlx::{PgConnection, PgPool};
+use sqlx::{Acquire, PgConnection, PgPool};
 
+use crate::db::history::{self, HistoryKind, Value};
 use crate::db::sessions::{Context, by_any_token as session_by_token};
 
 /// A stored copy, with its attempt's number.
@@ -28,6 +29,8 @@ pub struct SnapshotRow {
     pub bytes: i64,
     pub submission_id: Option<i64>,
     pub created_ms: i64,
+    /// Its attempt has ended.
+    pub attempt_ended: bool,
 }
 
 /// A copy to record.
@@ -115,7 +118,8 @@ macro_rules! select_snapshots {
             SnapshotRow,
             r#"SELECT w.id, w.attempt_id, a.number AS attempt_number, w.kind, w.manifest,
                       w.files, w.bytes, w.submission_id,
-                      (extract(epoch FROM w.created_at) * 1000)::int8 AS "created_ms!"
+                      (extract(epoch FROM w.created_at) * 1000)::int8 AS "created_ms!",
+                      a.state = 'ended' AS "attempt_ended!"
                  FROM workspace_snapshots w JOIN attempts a ON a.id = w.attempt_id
                 WHERE w.deleted_at IS NULL AND "# + $tail
             $(, $arg)*
@@ -166,6 +170,123 @@ pub async fn checkpoint(pool: &PgPool, attempt: i64) -> sqlx::Result<Option<Snap
     )
     .fetch_optional(pool)
     .await
+}
+
+/// What refills the attempt's empty volume: its latest checkpoint, else its
+/// final copy (an ended attempt's checkpoint goes with its volume, and staff
+/// may let it continue).
+pub async fn refill_copy(pool: &PgPool, attempt: i64) -> sqlx::Result<Option<SnapshotRow>> {
+    select_snapshots!(
+        "w.attempt_id = $1 AND w.kind IN ('checkpoint', 'final')
+         ORDER BY w.kind = 'checkpoint' DESC, w.id DESC LIMIT 1",
+        attempt
+    )
+    .fetch_optional(pool)
+    .await
+}
+
+/// The copy taken with a submission, if it's still kept.
+pub async fn of_submission(pool: &PgPool, submission: i64) -> sqlx::Result<Option<SnapshotRow>> {
+    select_snapshots!("w.submission_id = $1 LIMIT 1", submission)
+        .fetch_optional(pool)
+        .await
+}
+
+/// An ended attempt's volume, which retention deletes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DoneVolume {
+    pub attempt: i64,
+    pub volume: String,
+}
+
+/// Ended attempts whose final copy is stored and that still have a volume:
+/// the volume can go, with the checkpoint (the final copy refills a new one
+/// if staff let the attempt continue). Their sessions have all stopped.
+pub async fn done_volumes<'e>(db: impl sqlx::PgExecutor<'e>) -> sqlx::Result<Vec<DoneVolume>> {
+    sqlx::query_as!(
+        DoneVolume,
+        r#"SELECT a.id AS attempt, a.volume AS "volume!"
+             FROM attempts a
+            WHERE a.state = 'ended' AND a.final_manifest IS NOT NULL AND a.volume IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM workspace_sessions s
+                               WHERE s.attempt_id = a.id AND s.stopped_at IS NULL)
+            ORDER BY a.id"#
+    )
+    .fetch_all(db)
+    .await
+}
+
+/// Retention deleted the attempt's volume: it has none now, and its
+/// checkpoint goes too. False if the attempt took it up again meanwhile.
+pub async fn volume_deleted(
+    conn: &mut PgConnection,
+    attempt: i64,
+    volume: &str,
+) -> sqlx::Result<bool> {
+    let mut tx = conn.begin().await?;
+    let done = sqlx::query!(
+        "UPDATE attempts SET volume = NULL WHERE id = $1 AND volume = $2 AND state = 'ended'",
+        attempt,
+        volume
+    )
+    .execute(&mut *tx)
+    .await?;
+    if done.rows_affected() == 0 {
+        return Ok(false);
+    }
+    sqlx::query!(
+        "DELETE FROM workspace_snapshots WHERE attempt_id = $1 AND kind = 'checkpoint'",
+        attempt
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// An admin deletes an attempt's copies (snapshots, final files and
+/// checkpoint; its submissions stay), with their reason, recorded in the
+/// student's History. The rows stay, marked deleted, so restores and
+/// `~/history` can say so; the attempt's `final_manifest` stays as the mark
+/// that its final copy was taken, so no Job takes another. Returns how many
+/// copies it marked.
+pub async fn delete_files(pool: &PgPool, attempt: i64, by: i64, reason: &str) -> sqlx::Result<i64> {
+    let mut tx = pool.begin().await?;
+    let copies = sqlx::query!(
+        "UPDATE workspace_snapshots
+            SET deleted_at = now(), deleted_by = $2, deleted_reason = $3
+          WHERE attempt_id = $1 AND deleted_at IS NULL",
+        attempt,
+        by,
+        reason
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    let copies = i64::try_from(copies).unwrap_or(i64::MAX);
+    let who = sqlx::query!(
+        "SELECT assignment_id, user_id, number FROM attempts WHERE id = $1",
+        attempt
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let details = history::object(&[
+        ("attempt", Value::Int(i64::from(who.number))),
+        ("copies", Value::Int(copies)),
+        ("reason", Value::Str(reason)),
+    ]);
+    history::record(
+        &mut tx,
+        who.assignment_id,
+        who.user_id,
+        None,
+        Some(by),
+        HistoryKind::FilesDeleted,
+        &details,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(copies)
 }
 
 /// What a token's attempt already has, for what its stopped session may
@@ -294,16 +415,20 @@ pub async fn set_final_token(pool: &PgPool, session: i64, token_hash: &str) -> s
     Ok(done.rows_affected() == 1)
 }
 
-/// A build's `snapshot.exclude` (a JSON list), for its sessions.
+/// A build's `snapshot.exclude` (a JSON list) and `submission_dir` (`None`:
+/// the whole workspace), for its sessions.
 pub async fn set_build_excludes<'e>(
     db: impl sqlx::PgExecutor<'e>,
     build: i64,
     exclude: &str,
+    submission_dir: Option<&str>,
 ) -> sqlx::Result<()> {
     sqlx::query!(
-        "UPDATE assignment_builds SET snapshot_exclude = $2::text::jsonb WHERE id = $1",
+        "UPDATE assignment_builds SET snapshot_exclude = $2::text::jsonb, submission_dir = $3
+          WHERE id = $1",
         build,
-        exclude
+        exclude,
+        submission_dir
     )
     .execute(db)
     .await?;
@@ -411,6 +536,93 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    fn by_clock() -> Change<'static> {
+        Change {
+            actor: None,
+            details: "{}",
+        }
+    }
+
+    #[sqlx::test]
+    async fn an_ended_attempts_volume_and_checkpoint_go_once_its_final_copy_is_stored(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let (_, _, attempt, s) = running(&pool, "alice", "aaaa").await?;
+        record(&pool, &copy(attempt, "checkpoint", "m/c"))
+            .await?
+            .unwrap();
+        assert_eq!(
+            refill_copy(&pool, attempt).await?.unwrap().kind,
+            "checkpoint"
+        );
+        assert!(done_volumes(&pool).await?.is_empty(), "still running");
+        sessions::end(&pool, attempt, EndedHow::Time, None, by_clock()).await?;
+        assert!(done_volumes(&pool).await?.is_empty(), "no final copy yet");
+        record(&pool, &copy(attempt, "final", "m/f"))
+            .await?
+            .unwrap();
+        let volume = format!("ws-attempt-{s}");
+        assert_eq!(
+            done_volumes(&pool).await?,
+            [DoneVolume {
+                attempt,
+                volume: volume.clone()
+            }]
+        );
+        let mut conn = pool.acquire().await?;
+        assert!(!volume_deleted(&mut conn, attempt, "another").await?);
+        assert!(volume_deleted(&mut conn, attempt, &volume).await?);
+        assert!(done_volumes(&pool).await?.is_empty());
+        assert!(checkpoint(&pool, attempt).await?.is_none(), "gone with it");
+        assert_eq!(
+            refill_copy(&pool, attempt).await?.unwrap().kind,
+            "final",
+            "a continued attempt refills from its final copy"
+        );
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn an_admins_delete_marks_every_copy_and_tells_history(pool: PgPool) -> sqlx::Result<()> {
+        let (a, alice, attempt, _) = running(&pool, "alice", "aaaa").await?;
+        let (_, bob, other, _) = running(&pool, "bob", "bbbb").await?;
+        for (at, kind, key) in [
+            (attempt, "checkpoint", "m/1"),
+            (attempt, "submit", "m/2"),
+            (other, "submit", "m/3"),
+        ] {
+            record(&pool, &copy(at, kind, key)).await?.unwrap();
+        }
+        sessions::end(&pool, attempt, EndedHow::Time, None, by_clock()).await?;
+        record(&pool, &copy(attempt, "final", "m/4"))
+            .await?
+            .unwrap();
+        let admin = student(&pool, "admin").await?;
+        assert_eq!(
+            delete_files(&pool, attempt, admin, "a password in notes.txt").await?,
+            3
+        );
+        assert!(of_student(&pool, a, alice).await?.is_empty());
+        assert!(refill_copy(&pool, attempt).await?.is_none());
+        assert_eq!(
+            of_student(&pool, a, bob).await?.len(),
+            1,
+            "another student's stay"
+        );
+        assert!(
+            finals_due(&pool, -1, 86_400).await?.is_empty(),
+            "its final copy was taken: no Job takes another"
+        );
+        let entry = &crate::db::history::for_student(&pool, a, alice).await?[0];
+        assert_eq!(entry.kind, HistoryKind::FilesDeleted);
+        assert_eq!(entry.actor.as_deref(), Some("admin@ufl.edu"));
+        for said in [r#""copies": 3"#, r#""reason": "a password in notes.txt""#] {
+            assert!(entry.details.contains(said), "{}", entry.details);
+        }
+        assert_eq!(delete_files(&pool, attempt, admin, "again").await?, 0);
+        Ok(())
+    }
+
     #[sqlx::test]
     async fn a_stopped_sessions_token_finds_it_until_the_final_copy(
         pool: PgPool,
@@ -506,16 +718,29 @@ pub(crate) mod tests {
     }
 
     #[sqlx::test]
-    async fn builds_keep_their_snapshot_excludes(pool: PgPool) -> sqlx::Result<()> {
-        let (_, build) = workspace(&pool, "{}").await?;
-        set_build_excludes(&pool, build, r#"["data/"]"#).await?;
-        let stored = sqlx::query_scalar!(
-            r#"SELECT snapshot_exclude::text AS "e?" FROM assignment_builds WHERE id = $1"#,
+    async fn builds_keep_their_snapshot_excludes_and_submission_dir(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let (a, build) = workspace(&pool, "{}").await?;
+        set_build_excludes(&pool, build, r#"["data/"]"#, Some("src")).await?;
+        let stored = sqlx::query!(
+            r#"SELECT snapshot_exclude::text AS "e?", submission_dir FROM assignment_builds
+                WHERE id = $1"#,
             build
         )
         .fetch_one(&pool)
         .await?;
-        assert_eq!(stored.as_deref(), Some(r#"["data/"]"#));
+        assert_eq!(stored.e.as_deref(), Some(r#"["data/"]"#));
+        assert_eq!(stored.submission_dir.as_deref(), Some("src"));
+        // A session's pod is told both.
+        let alice = student(&pool, "alice").await?;
+        start(&pool, &starting(a, alice, build, "aaaa"))
+            .await?
+            .expect("started");
+        let mut tx = pool.begin().await?;
+        let admitted = sessions::claim_next(&mut tx).await?.unwrap();
+        assert_eq!(admitted.submission_dir.as_deref(), Some("src"));
+        assert_eq!(admitted.snapshot_exclude.as_deref(), Some(r#"["data/"]"#));
         Ok(())
     }
 }

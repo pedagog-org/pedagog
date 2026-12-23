@@ -599,6 +599,8 @@ pub struct Admitted {
     pub volume: Option<String>,
     /// That build's `snapshot.exclude` (JSON).
     pub snapshot_exclude: Option<String>,
+    /// That build's `submission_dir` (`None`: the whole workspace).
+    pub submission_dir: Option<String>,
 }
 
 /// Take the oldest waiting start off the queue (in the caller's
@@ -630,7 +632,8 @@ pub async fn claim_next(conn: &mut PgConnection) -> sqlx::Result<Option<Admitted
     };
     let build = sqlx::query!(
         r#"SELECT b.session_image_ref, b.runtime_params::text AS "runtime_params?", a.volume,
-                  b.snapshot_exclude::text AS "snapshot_exclude?"
+                  b.snapshot_exclude::text AS "snapshot_exclude?",
+                  b.submission_dir AS "submission_dir?"
              FROM attempts a LEFT JOIN assignment_builds b ON b.id = a.build_id
             WHERE a.id = $1"#,
         attempt
@@ -643,6 +646,7 @@ pub async fn claim_next(conn: &mut PgConnection) -> sqlx::Result<Option<Admitted
         runtime_params: build.runtime_params,
         volume: build.volume,
         snapshot_exclude: build.snapshot_exclude,
+        submission_dir: build.submission_dir,
     }))
 }
 
