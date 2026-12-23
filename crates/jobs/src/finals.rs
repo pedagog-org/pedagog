@@ -100,7 +100,7 @@ async fn tick(pool: &PgPool, sessions: &Sessions, config: &SessionsConfig) -> an
     for d in to_free(&done, &pods, &jobs) {
         match sessions.delete_volume(&d.volume).await {
             Ok(()) => {
-                if db::volume_deleted(&mut *tx, d.attempt, &d.volume).await? {
+                if db::volume_deleted(&mut tx, d.attempt, &d.volume).await? {
                     tracing::info!(attempt = d.attempt, volume = %d.volume, "volume deleted: its final copy is stored");
                 }
             }
