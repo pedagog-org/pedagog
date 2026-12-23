@@ -241,6 +241,10 @@ fn api(state: AppState) -> Router {
             "/courses/{course}/sessions/{id}/restart",
             post(sessions::restart),
         )
+        .route(
+            "/courses/{course}/attempts/{id}/files",
+            delete(files::delete),
+        )
         .route("/session/heartbeat", post(sessions::heartbeat))
         .route("/session/stream", get(sessions::stream))
         .route(

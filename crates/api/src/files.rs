@@ -11,9 +11,16 @@
 //!   against their hash;
 //! - `GET /api/session/snapshots`: the student's copies at the assignment;
 //! - `GET /api/session/snapshots/{id}` and `GET /api/session/checkpoint`
-//!   (the attempt's latest): a [`RestoreManifest`];
+//!   (what refills the attempt's volume: its latest checkpoint, else its
+//!   final copy): a [`RestoreManifest`];
 //! - `GET /api/session/snapshots/{id}/blobs/{sha256}`: a file's contents.
 //!
+//! What the student may read back follows `view_files`: their running
+//! attempt's copies always, earlier attempts' as the policy says
+//! ([`pedagog_core::snapshot::files_shown`]).
+//!
+//! Admins delete one attempt's copies, with a reason
+//! (`DELETE /api/courses/{course}/attempts/{id}/files`, [`delete`]).
 //! A live session's token does all of it. Once the session has stopped,
 //! its attempt's latest session's token still sends the attempt's final
 //! copy (and its contents), until there is one: the daemon's as the attempt
@@ -30,17 +37,18 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
 use pedagog_core::api::{
-    FileEntry, Manifest, OverLimit, RestoreManifest, SnapshotInfo, SnapshotKind, SnapshotReply,
-    SnapshotUpload,
+    DeleteFiles, FileEntry, FilesDeleted, Manifest, OverLimit, RestoreManifest, SnapshotInfo,
+    SnapshotKind, SnapshotReply, SnapshotUpload,
 };
+use pedagog_core::recipe::limits::ViewFiles;
 use pedagog_core::recipe::policy::Rules;
-use pedagog_core::snapshot::{biggest, over_limit};
+use pedagog_core::snapshot::{Standing, biggest, files_shown, over_limit};
 use pedagog_store::db::sessions::{AttemptState, Context, StopReason};
 use pedagog_store::db::snapshots::{self as db, NewSnapshot, SnapshotRow, Taken};
 use pedagog_store::objects::{Objects, workspace_file_key, workspace_manifest_key};
 use sha2::{Digest, Sha256};
 
-use crate::auth::hash_token;
+use crate::auth::{CurrentUser, hash_token};
 use crate::error::{ApiError, internal, refused, unauthorized};
 use crate::sessions::{daemon_token, hosts, rfc3339, still_member};
 use crate::state::AppState;
@@ -389,21 +397,84 @@ pub async fn list(
     let rows = db::of_student(&state.pool, c.attempt.assignment_id, c.attempt.user_id)
         .await
         .map_err(|e| internal("listing the copies", e))?;
+    let seeing = Seeing::of(&state, c.attempt.assignment_id, c.attempt.user_id).await?;
     rows.iter()
+        .filter(|r| seeing.shows_copy(&c, r))
         .map(|r| info(r, &c))
         .collect::<Result<Vec<_>, _>>()
         .map(Json)
 }
 
-/// Copy `id`, if it's this session's student's at this assignment.
+/// What a student sees of their own attempts' files now (`view_files`).
+pub(crate) struct Seeing {
+    view: ViewFiles,
+    closed: bool,
+    released: bool,
+}
+
+impl Seeing {
+    /// `user`'s at assignment `assignment_id`.
+    pub(crate) async fn of(
+        state: &AppState,
+        assignment_id: i64,
+        user: i64,
+    ) -> Result<Seeing, ApiError> {
+        let a = pedagog_store::db::assignments::assignment_by_id(&state.pool, assignment_id)
+            .await
+            .map_err(|e| internal("reading the assignment", e))?
+            .ok_or_else(|| internal("reading the assignment", "missing"))?;
+        let p = crate::policy::policy_of(state, &a).await?;
+        Ok(Seeing {
+            view: p.rules_for(Some(user)).view_files,
+            closed: p
+                .dates_for(Some(user))
+                .ended(time::OffsetDateTime::now_utc()),
+            released: p.released_at.is_some(),
+        })
+    }
+
+    /// Whether they see an attempt's files: `running` is the attempt
+    /// they're working in.
+    pub(crate) fn shows(&self, running: bool, ended: bool) -> bool {
+        files_shown(
+            self.view,
+            Standing {
+                running: running && !ended,
+                ended,
+                closed: self.closed,
+                released: self.released,
+            },
+        )
+    }
+
+    fn shows_copy(&self, c: &Context, row: &SnapshotRow) -> bool {
+        self.shows(row.attempt_id == c.attempt.id, row.attempt_ended)
+    }
+}
+
+/// Copy `id`, if it's this session's student's at this assignment and
+/// `view_files` lets them see it.
 async fn own_copy(state: &AppState, c: &Context, id: i64) -> Result<SnapshotRow, ApiError> {
     let found = db::get(&state.pool, id)
         .await
         .map_err(|e| internal("reading the copy", e))?;
-    match found {
-        Some((row, a, u)) if a == c.attempt.assignment_id && u == c.attempt.user_id => Ok(row),
-        _ => Err(refused(StatusCode::NOT_FOUND, format!("no copy {id}"))),
+    let row = match found {
+        Some((row, a, u)) if a == c.attempt.assignment_id && u == c.attempt.user_id => row,
+        _ => return Err(refused(StatusCode::NOT_FOUND, format!("no copy {id}"))),
+    };
+    let seeing = Seeing::of(state, c.attempt.assignment_id, c.attempt.user_id).await?;
+    if seeing.shows_copy(c, &row) {
+        Ok(row)
+    } else {
+        Err(hidden())
     }
+}
+
+fn hidden() -> ApiError {
+    refused(
+        StatusCode::FORBIDDEN,
+        "this assignment doesn't show you those files now",
+    )
 }
 
 async fn manifest_of(state: &AppState, row: &SnapshotRow) -> Result<Arc<Manifest>, ApiError> {
@@ -445,19 +516,70 @@ pub async fn show(
     restore_manifest(&state, &c, &row).await
 }
 
-/// `GET /api/session/checkpoint`: the attempt's latest checkpoint, which
-/// refills a lost volume; 404 if it has none.
+/// `GET /api/session/checkpoint`: what refills a lost or deleted volume:
+/// the attempt's latest checkpoint, else its final copy (retention deletes
+/// an ended attempt's volume and checkpoint, and staff may let it
+/// continue); 404 if it has neither.
 pub async fn checkpoint(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<RestoreManifest>, ApiError> {
     objects(&state)?;
     let c = holder(&state, &headers).await?.live()?.c;
-    let row = db::checkpoint(&state.pool, c.attempt.id)
+    let row = db::refill_copy(&state.pool, c.attempt.id)
         .await
         .map_err(|e| internal("reading the checkpoint", e))?
         .ok_or_else(|| refused(StatusCode::NOT_FOUND, "this attempt has no checkpoint"))?;
     restore_manifest(&state, &c, &row).await
+}
+
+/// `DELETE /api/courses/{course}/attempts/{id}/files` (admins): delete an
+/// ended attempt's copies (snapshots, final files, checkpoint), with a
+/// reason, recorded in the student's History. Its submissions stay.
+pub async fn delete(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path((course, id)): Path<(String, i64)>,
+    Json(body): Json<DeleteFiles>,
+) -> Result<Json<FilesDeleted>, ApiError> {
+    hosts(&state)?;
+    if !current.user.is_admin() {
+        return Err(refused(
+            StatusCode::FORBIDDEN,
+            "only admins delete a student's workspace files",
+        ));
+    }
+    let reason = body.reason.trim();
+    if reason.is_empty() {
+        return Err(refused(
+            StatusCode::BAD_REQUEST,
+            "say why the files are deleted: it goes in the student's History",
+        ));
+    }
+    let missing = || {
+        refused(
+            StatusCode::NOT_FOUND,
+            format!("no attempt {id} in {course}"),
+        )
+    };
+    let c = pedagog_store::db::sessions::attempt(&state.pool, id)
+        .await
+        .map_err(|e| internal("reading the attempt", e))?
+        .filter(|c| c.course_id == course)
+        .ok_or_else(missing)?;
+    if c.attempt.state != AttemptState::Ended {
+        return Err(refused(
+            StatusCode::CONFLICT,
+            "this attempt is still going: end it first, so nothing more is saved",
+        ));
+    }
+    let copies = db::delete_files(&state.pool, id, current.user.id, reason)
+        .await
+        .map_err(|e| internal("deleting the files", e))?;
+    tracing::info!(admin = current.user.id, %course, attempt = id, copies, "workspace files deleted");
+    Ok(Json(FilesDeleted {
+        copies: u32::try_from(copies).unwrap_or(u32::MAX),
+    }))
 }
 
 /// `GET /api/session/snapshots/{id}/blobs/{sha256}`: the contents of one of
@@ -492,7 +614,7 @@ pub(crate) mod tests {
     use pedagog_store::db::sessions as store;
     use sqlx::PgPool;
 
-    use crate::testing::{json, login, post, serve_sessions};
+    use crate::testing::{get, json, login, post, serve_sessions};
 
     const LAB: &str = "/courses/cop3502-f26/assignments/lab";
 
@@ -553,6 +675,15 @@ pub(crate) mod tests {
         pool: &PgPool,
         policy: Option<serde_json::Value>,
     ) -> (String, i64) {
+        let (url, id, _) = alices_session_signed_in(pool, policy).await;
+        (url, id)
+    }
+
+    /// [`alices_session`], and the server's outbox (to sign others in).
+    async fn alices_session_signed_in(
+        pool: &PgPool,
+        policy: Option<serde_json::Value>,
+    ) -> (String, i64, Outbox) {
         crate::sessions::tests::lab(pool, 120, 60).await.unwrap();
         if let Some(p) = policy {
             sqlx::query(
@@ -579,7 +710,247 @@ pub(crate) mod tests {
         store::set_token(pool, id, &hash_token("daemon-token"))
             .await
             .unwrap();
-        (url, id)
+        (url, id, outbox)
+    }
+
+    type Outbox = std::sync::Arc<std::sync::Mutex<Vec<crate::mail::Mail>>>;
+
+    /// An earlier, ended attempt of the session's student, with a copy.
+    async fn earlier_attempt(pool: &PgPool, session: i64) -> (i64, i64) {
+        let attempt = store::session(pool, session)
+            .await
+            .unwrap()
+            .unwrap()
+            .attempt
+            .id;
+        let earlier: i64 = sqlx::query_scalar(
+            "INSERT INTO attempts (assignment_id, user_id, number, build_id, state, ended_at,
+                                   ended_how)
+             SELECT assignment_id, user_id, 2, build_id, 'ended', now(), 'time'
+               FROM attempts WHERE id = $1
+             RETURNING id",
+        )
+        .bind(attempt)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let copy = db::record(
+            pool,
+            &NewSnapshot {
+                attempt: earlier,
+                kind: "final",
+                manifest: "files/manifests/earlier.json",
+                files: 1,
+                bytes: 1,
+                submission: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        (earlier, copy.id)
+    }
+
+    async fn listed(url: &str) -> Vec<i64> {
+        let list: serde_json::Value = send(
+            reqwest::Method::GET,
+            &format!("{url}/session/snapshots"),
+            "daemon-token",
+            None,
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_i64().unwrap())
+            .collect()
+    }
+
+    async fn set_view(pool: &PgPool, view: &str) {
+        sqlx::query("UPDATE assignments SET policy_overrides = $1::text::jsonb WHERE slug = 'lab'")
+            .bind(serde_json::json!({"workspace": {"view_files": view}}).to_string())
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn view_files_hides_earlier_attempts_but_never_the_running_one(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let hidden = serde_json::json!({"workspace": {"view_files": "hidden"}});
+        let (url, id) = alices_session(&pool, Some(hidden)).await;
+        let t = "daemon-token";
+        let files = [entry("main.py", b"now")];
+        snapshot(&url, t, "checkpoint", &files).await;
+        assert_eq!(put(&url, t, b"now").await, 204);
+        let (status, reply) = snapshot(&url, t, "checkpoint", &files).await;
+        assert_eq!(status, 201, "{reply}");
+        let running = reply["snapshot"]["id"].as_i64().unwrap();
+        let (_, earlier) = earlier_attempt(&pool, id).await;
+
+        assert_eq!(
+            listed(&url).await,
+            [running],
+            "hidden: the running attempt only"
+        );
+        let shown = send(
+            reqwest::Method::GET,
+            &format!("{url}/session/snapshots/{running}"),
+            t,
+            None,
+        )
+        .await;
+        assert_eq!(shown.status(), 200, "restorable mid-exam");
+        for path in [
+            format!("{url}/session/snapshots/{earlier}"),
+            format!("{url}/session/snapshots/{earlier}/blobs/{}", sha(b"now")),
+        ] {
+            let r = send(reqwest::Method::GET, &path, t, None).await;
+            assert_eq!(r.status(), 403, "{path}");
+        }
+
+        set_view(&pool, "after_attempt").await;
+        assert_eq!(listed(&url).await, [running, earlier], "that attempt ended");
+        set_view(&pool, "after_publish").await;
+        assert_eq!(listed(&url).await, [running], "not released yet");
+        sqlx::query("UPDATE assignments SET released_at = now() WHERE slug = 'lab'")
+            .execute(&pool)
+            .await?;
+        assert_eq!(listed(&url).await, [running, earlier], "released");
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn a_workspace_submissions_download_follows_view_files(pool: PgPool) -> sqlx::Result<()> {
+        use pedagog_store::db::submissions::{NewSubmission, record_workspace_submission};
+        let hidden = serde_json::json!({"workspace": {"view_files": "hidden"}});
+        let (url, id, outbox) = alices_session_signed_in(&pool, Some(hidden)).await;
+        let c = store::session(&pool, id).await?.unwrap();
+        let sub = record_workspace_submission(
+            &pool,
+            &NewSubmission {
+                assignment_id: c.attempt.assignment_id,
+                user_id: c.attempt.user_id,
+                submitted_by: None,
+                staff: false,
+                counted_at: None,
+                build_id: c.attempt.build_id.unwrap(),
+                source: pedagog_store::SubmissionSource::Workspace,
+                tree_hash: "t",
+                object_key: "k",
+                size_bytes: 1,
+                receipt: "{}",
+                activate: false,
+                attempt: false,
+            },
+            c.attempt.id,
+        )
+        .await?
+        .unwrap()
+        .submission_id;
+        let download = format!("{url}/courses/cop3502-f26/submissions/{sub}/download");
+        let alice = login(&url, &outbox, "alice@ufl.edu").await;
+        assert_eq!(
+            get(&download, &alice).await.status(),
+            200,
+            "while its attempt runs"
+        );
+        let change = store::Change {
+            actor: None,
+            details: "{}",
+        };
+        store::end(&pool, c.attempt.id, store::EndedHow::Time, None, change).await?;
+        let r = get(&download, &alice).await;
+        assert_eq!(r.status(), 403);
+        assert!(
+            json(r).await["error"]
+                .as_str()
+                .unwrap()
+                .contains("doesn't show you")
+        );
+        let prof = login(&url, &outbox, "prof@ufl.edu").await;
+        assert_eq!(
+            get(&download, &prof).await.status(),
+            200,
+            "staff see everything"
+        );
+        set_view(&pool, "visible").await;
+        assert_eq!(get(&download, &alice).await.status(), 200);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn an_admin_deletes_an_ended_attempts_files_with_a_reason(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        use pedagog_store::db::accounts::set_role;
+        let (url, id, outbox) = alices_session_signed_in(&pool, None).await;
+        let t = "daemon-token";
+        let files = [entry("notes.txt", b"my password")];
+        snapshot(&url, t, "submit", &files).await;
+        put(&url, t, b"my password").await;
+        assert_eq!(snapshot(&url, t, "submit", &files).await.0, 201);
+        let attempt = store::session(&pool, id).await?.unwrap().attempt.id;
+        set_role(&pool, "admin@ufl.edu", pedagog_store::GlobalRole::Admin).await?;
+        let admin = login(&url, &outbox, "admin@ufl.edu").await;
+        let prof = login(&url, &outbox, "prof@ufl.edu").await;
+        let path = format!("{url}/courses/cop3502-f26/attempts/{attempt}/files");
+        let delete = |token: String, reason: &'static str| {
+            let path = path.clone();
+            async move {
+                reqwest::Client::new()
+                    .delete(path)
+                    .bearer_auth(token)
+                    .header("content-type", "application/json")
+                    .body(serde_json::json!({ "reason": reason }).to_string())
+                    .send()
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(delete(prof, "because").await.status(), 403, "admins only");
+        assert_eq!(
+            delete(admin.clone(), "because").await.status(),
+            409,
+            "still going"
+        );
+        let change = store::Change {
+            actor: None,
+            details: "{}",
+        };
+        store::end(&pool, attempt, store::EndedHow::Time, None, change).await?;
+        assert_eq!(delete(admin.clone(), "  ").await.status(), 400, "no reason");
+        let wrong = reqwest::Client::new()
+            .delete(format!(
+                "{url}/courses/cop3502-f26/attempts/{}/files",
+                attempt + 99
+            ))
+            .bearer_auth(&admin)
+            .header("content-type", "application/json")
+            .body(r#"{"reason": "x"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), 404);
+        let r = delete(admin, "a password in notes.txt").await;
+        assert_eq!(r.status(), 200);
+        assert_eq!(json(r).await["copies"], 1);
+        let a = store::session(&pool, id).await?.unwrap().attempt;
+        assert!(
+            db::of_student(&pool, a.assignment_id, a.user_id)
+                .await?
+                .is_empty()
+        );
+        let kinds: Vec<String> =
+            sqlx::query_scalar("SELECT kind FROM submission_history WHERE kind = 'files_deleted'")
+                .fetch_all(&pool)
+                .await?;
+        assert_eq!(kinds.len(), 1);
+        Ok(())
     }
 
     #[sqlx::test(migrations = "../store/migrations")]
