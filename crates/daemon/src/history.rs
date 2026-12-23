@@ -310,6 +310,7 @@ pub fn plan(
     write.sort();
     remove.sort();
     RestorePlan {
+        workspace: String::new(),
         from: from.display().to_string(),
         write,
         remove,
@@ -342,6 +343,7 @@ mod tests {
             created_at: "2026-12-21T10:05:03.120Z".into(),
             files: 0,
             bytes: 0,
+            deleted_at: None,
         }
     }
 

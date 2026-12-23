@@ -663,6 +663,7 @@ pub(crate) mod tests {
             created_at: format!("2026-12-21T10:00:0{}Z", s.copies.len()),
             files: body.manifest.files.len() as u32,
             bytes,
+            deleted_at: None,
         };
         if body.kind == SnapshotKind::Checkpoint {
             s.copies
@@ -729,6 +730,7 @@ pub(crate) mod tests {
             created_at: "2026-12-21T10:00:00Z".into(),
             files: body.snapshot.files.len() as u32,
             bytes,
+            deleted_at: None,
         };
         let receipt = pedagog_core::api::Receipt {
             files: body
