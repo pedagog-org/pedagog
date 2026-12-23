@@ -45,6 +45,10 @@ pub fn router(state: AppState) -> Router {
             post(submissions::submit).layer(DefaultBodyLimit::max(max_submission)),
         )
         .route(
+            "/internal/attempts/{attempt}/submissions",
+            post(submissions::submit_workspace).layer(DefaultBodyLimit::max(max_submission)),
+        )
+        .route(
             "/internal/builds/{build}/log/{phase}",
             get(crate::build_logs::serve),
         )

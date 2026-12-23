@@ -4,6 +4,11 @@
 //! assignment's `submission:` rules, store it, and queue its grading run
 //! against the current build.
 //!
+//! `POST /internal/attempts/{attempt}/submissions[?at=<RFC 3339>]` (from the
+//! api, which has the files from the session's daemon): a workspace submit,
+//! as one `.tar.gz` of `submission_dir`'s files, graded against the
+//! attempt's build ([`normalize_workspace`]).
+//!
 //! `GET /internal/submissions/{id}` reports one.
 //!
 //! Normalization, in order: unpack a single archive (unless `archives: keep`),
@@ -21,6 +26,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use pedagog_core::recipe::platform::PlatformKind;
 use pedagog_core::recipe::submission::{Archives, Strip, SubmissionRules, Unmatched, is_junk};
+use pedagog_core::snapshot::rebuildable;
 use pedagog_store::db::{assignments as builds_db, queue, submissions as db};
 use pedagog_store::objects::submission_key;
 use pedagog_store::{Assignment, QueuedRun, SubmissionSource};
@@ -61,7 +67,6 @@ pub fn normalize(
     limits: &SubmissionLimits,
 ) -> Result<Normalized, Refused> {
     let bad = |m: String| refused(StatusCode::BAD_REQUEST, m);
-    let unprocessable = |m: String| refused(StatusCode::UNPROCESSABLE_ENTITY, m);
     let too_large = |m: String| refused(StatusCode::PAYLOAD_TOO_LARGE, m);
     let mut receipt = Receipt::default();
 
@@ -125,7 +130,45 @@ pub fn normalize(
             .collect();
         receipt.stripped = Some(folder);
     }
+    by_the_rules(tree, rules, limits, receipt)
+}
 
+/// A workspace submit's files, as its daemon took them from
+/// `submission_dir`: no archive is unpacked and no wrapping folder stripped
+/// (a workspace has neither; `strip: auto` would drop a lone `src/`), and
+/// the rebuildable folders go first, with OS clutter, so `unmatched:
+/// refuse` never refuses over them. Then the assignment's rules.
+pub fn normalize_workspace(
+    mut tree: BTreeMap<String, TreeFile>,
+    rules: &SubmissionRules,
+    limits: &SubmissionLimits,
+) -> Result<Normalized, Refused> {
+    let mut receipt = Receipt::default();
+    let before = tree.len();
+    tree.retain(|path, _| !is_junk(path));
+    receipt.junk = before - tree.len();
+    let before = tree.len();
+    tree.retain(|path, _| !rebuildable(path));
+    receipt.rebuildable = before - tree.len();
+    by_the_rules(tree, rules, limits, receipt)
+}
+
+/// The assignment's include/exclude, required paths and size, on files
+/// already gathered.
+fn by_the_rules(
+    tree: BTreeMap<String, TreeFile>,
+    rules: &SubmissionRules,
+    limits: &SubmissionLimits,
+    mut receipt: Receipt,
+) -> Result<Normalized, Refused> {
+    let unprocessable = |m: String| refused(StatusCode::UNPROCESSABLE_ENTITY, m);
+    let too_large = |m: String| refused(StatusCode::PAYLOAD_TOO_LARGE, m);
+    if tree.len() > limits.max_files {
+        return Err(too_large(format!(
+            "more than {} files submitted",
+            limits.max_files
+        )));
+    }
     let (kept, ignored): (BTreeMap<_, _>, BTreeMap<_, _>) =
         tree.into_iter().partition(|(p, _)| rules.accepts(p));
     receipt.ignored = ignored.into_keys().collect();
@@ -455,6 +498,106 @@ pub async fn submit(
     Ok((StatusCode::CREATED, Json(reply)).into_response())
 }
 
+#[derive(Deserialize)]
+pub struct WorkspaceQuery {
+    /// The time it counts at (default: now).
+    at: Option<String>,
+}
+
+/// `POST /internal/attempts/{attempt}/submissions`: a workspace submit (see
+/// the module's docs). The student's own; the api decided they may.
+pub async fn submit_workspace(
+    State(state): State<AppState>,
+    UrlPath(attempt): UrlPath<i64>,
+    Query(query): Query<WorkspaceQuery>,
+    body: axum::body::Bytes,
+) -> Result<Response, Refused> {
+    if let Some(at) = &query.at {
+        pedagog_core::recipe::policy::Instant::try_from(at.clone())
+            .map_err(|e| refused(StatusCode::BAD_REQUEST, e))?;
+    }
+    let c = pedagog_store::db::sessions::attempt(&state.pool, attempt)
+        .await
+        .map_err(|e| internal("reading the attempt", e))?
+        .ok_or_else(|| refused(StatusCode::NOT_FOUND, format!("no attempt {attempt}")))?;
+    let assignment = builds_db::assignment_by_id(&state.pool, c.attempt.assignment_id)
+        .await
+        .map_err(|e| internal("reading the assignment", e))?
+        .ok_or_else(|| internal("reading the assignment", "missing"))?;
+    let build_id = c.attempt.build_id.ok_or_else(|| {
+        refused(
+            StatusCode::CONFLICT,
+            format!("attempt {attempt} has no build to grade it"),
+        )
+    })?;
+    let settings = build_settings(&state, build_id).await?;
+    if settings.platform != PlatformKind::Workspace {
+        return Err(refused(
+            StatusCode::CONFLICT,
+            format!("{} isn't a workspace assignment", assignment.slug),
+        ));
+    }
+    let limits = state.config.submission_limits;
+    let rules = settings.submission;
+    let (normalized, packed) = tokio::task::spawn_blocking(move || {
+        let tree = untar(&body, &limits)?;
+        let normalized = normalize_workspace(tree, &rules, &limits)?;
+        let packed =
+            archive::pack(&normalized.tree).map_err(|e| internal("packing the submission", e))?;
+        Ok::<_, Refused>((normalized, packed))
+    })
+    .await
+    .map_err(|e| internal("normalizing the submission", e))??;
+    let (bytes, tree_hash) = packed;
+    let key = submission_key(&assignment.course_id, &assignment.slug, &tree_hash);
+    state
+        .objects
+        .put(&key, bytes)
+        .await
+        .map_err(|e| internal("storing the submission", e))?;
+    let receipt_json = serde_json::to_string(&normalized.receipt)
+        .map_err(|e| internal("recording the receipt", e))?;
+    let accepted = db::record_workspace_submission(
+        &state.pool,
+        &db::NewSubmission {
+            assignment_id: assignment.id,
+            user_id: c.attempt.user_id,
+            submitted_by: None,
+            staff: false,
+            counted_at: query.at.as_deref(),
+            build_id,
+            source: SubmissionSource::Workspace,
+            tree_hash: &tree_hash,
+            object_key: &key,
+            size_bytes: i64::try_from(normalized.receipt.size_bytes).unwrap_or(i64::MAX),
+            receipt: &receipt_json,
+            activate: false,
+            attempt: false,
+        },
+        attempt,
+    )
+    .await
+    .map_err(|e| internal("recording the submission", e))?
+    .map_err(|db::Refused(why)| out_of_attempts(&assignment.name, &why))?;
+    let queue_position = queue::position(&state.pool, QueuedRun::Grading(accepted.run_id))
+        .await
+        .map_err(|e| internal("reading the queue", e))?;
+    tracing::info!(
+        course = %assignment.course_id, assignment = %assignment.slug, user = c.attempt.user_id,
+        attempt, submission = accepted.submission_id, run = accepted.run_id, build = build_id,
+        files = normalized.receipt.files.len(), "workspace submission accepted"
+    );
+    let reply = Submitted {
+        submission_id: accepted.submission_id,
+        run_id: accepted.run_id,
+        build_id,
+        tree_hash,
+        queue_position,
+        receipt: normalized.receipt,
+    };
+    Ok((StatusCode::CREATED, Json(reply)).into_response())
+}
+
 /// A grading run as the status endpoints report it.
 #[derive(Debug, Serialize)]
 pub struct RunStatus {
@@ -754,6 +897,11 @@ async fn current_settings(
             ),
         )
     })?;
+    Ok((build_id, build_settings(state, build_id).await?))
+}
+
+/// A build's run settings (from its row; no archive is read).
+async fn build_settings(state: &AppState, build_id: i64) -> Result<RunSettings, Refused> {
     let mut conn = state
         .pool
         .acquire()
@@ -763,10 +911,9 @@ async fn current_settings(
         .await
         .map_err(|e| internal("reading the build", e))?
         .ok_or_else(|| internal("reading the build", format!("build {build_id} is missing")))?;
-    let settings = settings_of(state, &mut conn, &build)
+    settings_of(state, &mut conn, &build)
         .await
-        .map_err(|e| internal("reading the build's settings", e))?;
-    Ok((build_id, settings))
+        .map_err(|e| internal("reading the build's settings", e))
 }
 
 pub(crate) async fn read_parts(mut multipart: Multipart) -> Result<Vec<Part>, Refused> {
@@ -1057,6 +1204,84 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.error.contains("twice"), "{}", err.error);
+    }
+
+    fn tree(files: &[(&str, &[u8])]) -> BTreeMap<String, TreeFile> {
+        files
+            .iter()
+            .map(|(p, b)| {
+                (
+                    (*p).to_owned(),
+                    TreeFile {
+                        executable: false,
+                        content: b.to_vec(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_workspace_submit_drops_rebuildable_folders_before_the_rules() {
+        let taken = tree(&[
+            ("main.py", b"x"),
+            ("src/util.py", b"y"),
+            (".git/HEAD", b"ref"),
+            ("web/node_modules/x/index.js", b"js"),
+            (".venv/bin/python", b"py"),
+            ("src/__pycache__/util.pyc", b"pyc"),
+            ("target/debug/app", b"bin"),
+            (".DS_Store", b"junk"),
+        ]);
+        let n = normalize_workspace(
+            taken,
+            &rules("include: ['*.py', 'src/']\nunmatched: refuse"),
+            &LIMITS,
+        )
+        .unwrap();
+        assert_eq!(files(&n), ["main.py", "src/util.py"]);
+        assert_eq!((n.receipt.rebuildable, n.receipt.junk), (5, 1));
+        assert!(
+            n.receipt.ignored.is_empty(),
+            "unmatched: refuse never refuses over them"
+        );
+    }
+
+    #[test]
+    fn a_workspace_submit_is_never_stripped_or_unpacked() {
+        let zip = zip_of(&[("inner.py", b"x")]);
+        let taken = tree(&[("src/main.c", b"int main;"), ("data.zip", &zip)]);
+        let n = normalize_workspace(taken, &rules("{}"), &LIMITS).unwrap();
+        assert_eq!(files(&n), ["data.zip", "src/main.c"]);
+        let lone = tree(&[("src/main.c", b"int main;")]);
+        let n = normalize_workspace(lone, &rules("strip: auto"), &LIMITS).unwrap();
+        assert_eq!(files(&n), ["src/main.c"], "a lone src/ stays");
+        assert_eq!((n.receipt.stripped, n.receipt.unpacked), (None, None));
+        let only_zip = tree(&[("work.zip", &zip)]);
+        let n = normalize_workspace(only_zip, &rules("archives: unpack"), &LIMITS).unwrap();
+        assert_eq!(files(&n), ["work.zip"], "kept as a file");
+    }
+
+    #[test]
+    fn a_workspace_submit_keeps_the_assignments_rules() {
+        let err = normalize_workspace(
+            tree(&[("other.py", b"x")]),
+            &rules("required: [linked_list.py]"),
+            &LIMITS,
+        )
+        .unwrap_err();
+        assert!(
+            err.error.contains("missing required files"),
+            "{}",
+            err.error
+        );
+        let err = normalize_workspace(tree(&[("node_modules/a.js", b"x")]), &rules("{}"), &LIMITS)
+            .unwrap_err();
+        assert_eq!(err.error, "nothing to submit");
+        let big = vec![b'a'; 2000];
+        let err = normalize_workspace(tree(&[("a.py", &big)]), &rules("max_size: 1KiB"), &LIMITS)
+            .unwrap_err();
+        assert_eq!(err.status, StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[test]

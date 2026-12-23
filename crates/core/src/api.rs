@@ -300,6 +300,10 @@ pub struct MyCourses {
     pub courses: Vec<HomeCourse>,
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 /// What intake did with a submission (stored, and returned to the submitter).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Receipt {
@@ -309,6 +313,10 @@ pub struct Receipt {
     pub ignored: Vec<String>,
     /// OS clutter dropped (`__MACOSX/`, `.DS_Store`, ...).
     pub junk: usize,
+    /// Files in rebuildable folders (`.git`, `node_modules`, `.venv`,
+    /// `__pycache__`, `target`) a workspace submit dropped.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rebuildable: usize,
     /// The archive that was unpacked, if any.
     pub unpacked: Option<String>,
     /// The wrapping folder that was dropped, if any.

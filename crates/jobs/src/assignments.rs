@@ -56,6 +56,8 @@ pub struct Plan {
     pub runtime_params: String,
     /// A workspace's `snapshot.exclude` as a JSON list (`None`: no session).
     pub snapshot_exclude: Option<String>,
+    /// A workspace's `submission_dir` (`None`: the whole workspace).
+    pub submission_dir: Option<String>,
     /// Who started this attempt.
     pub uploaded_by: Option<i64>,
     /// The build whose upload this builds again.
@@ -136,7 +138,13 @@ pub async fn dispatch(state: &AppState, plan: Plan) -> anyhow::Result<Decision> 
     )
     .await?;
     if let Some(exclude) = &plan.snapshot_exclude {
-        snapshots_db::set_build_excludes(&mut *tx, build_id, exclude).await?;
+        snapshots_db::set_build_excludes(
+            &mut *tx,
+            build_id,
+            exclude,
+            plan.submission_dir.as_deref(),
+        )
+        .await?;
     }
     db::record_ingredients(
         &mut *tx,
@@ -650,6 +658,7 @@ mod tests {
             policy: "{}".into(),
             runtime_params: "[]".into(),
             snapshot_exclude: None,
+            submission_dir: None,
             uploaded_by: None,
             rebuild_of: None,
             warnings: Vec::new(),
