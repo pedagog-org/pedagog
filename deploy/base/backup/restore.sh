@@ -54,6 +54,13 @@ plan() {
     ;;
   *) name=$BACKUP ;;
   esac
+  if [ -z "$(rclone lsf "$BACKUPS/$name.txt")" ]; then
+    say "there's no backup $name; the backups are:"
+    for r in nightly upgrade manual; do
+      rclone lsf --files-only "$BACKUPS/$r/" | sed -n "s|^\(.*\)\.dump$|  $r/\1|p"
+    done
+    fail "help: name one of these, or latest-nightly, latest-upgrade or latest-manual"
+  fi
   echo "$name" >"$WORK/name"
   time=${name#*/}
   say "backup $name, mode $MODE, restoring $WHAT"
