@@ -144,9 +144,37 @@ pub fn out_of_attempts(limit: Limit, used: i64) -> Option<String> {
     }
 }
 
+/// Why a workspace attempt takes no more submissions: it has had its
+/// `submissions_per_attempt`.
+pub fn out_of_submissions(limit: Limit, used: i64) -> Option<String> {
+    match limit {
+        Limit::Max(n) if used >= i64::from(n) => Some(if n == 1 {
+            "you've submitted once this attempt, which is all it takes".to_owned()
+        } else {
+            format!("you've submitted {n} times this attempt, which is all it takes")
+        }),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_attempt_takes_its_submissions_and_no_more() {
+        assert_eq!(out_of_submissions(Limit::Unlimited, 99), None);
+        assert_eq!(out_of_submissions(Limit::Max(3), 2), None);
+        assert_eq!(
+            out_of_submissions(Limit::Max(3), 3).as_deref(),
+            Some("you've submitted 3 times this attempt, which is all it takes")
+        );
+        assert!(
+            out_of_submissions(Limit::Max(1), 1)
+                .unwrap()
+                .contains("once")
+        );
+    }
 
     fn c(id: i64, at: &str, graded: Graded) -> Candidate {
         Candidate {

@@ -436,6 +436,7 @@ Assignment: hw1
                 )
                 .unwrap(),
                 snapshot: serde_yaml::from_str("exclude: ['*.bin', data/]\n").unwrap(),
+                submission_dir: None,
             });
         }
         let out = plain(Describe::render(

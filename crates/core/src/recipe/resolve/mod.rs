@@ -7,7 +7,7 @@ use std::num::NonZeroU16;
 
 use crate::recipe::assignment::{AssignmentYaml, Testing, ToolchainPick, ToolchainSelection};
 use crate::recipe::os::PkgArg;
-use crate::recipe::platform::{PlatformKind, PlatformSpec, check_submission_dir};
+use crate::recipe::platform::{PlatformKind, PlatformSpec, SUBMISSION_DIR, check_submission_dir};
 use crate::recipe::primitives::ingredient::pins;
 use crate::recipe::primitives::{
     ArgHook, Command, HookParams, Ingredient, OsId, ParamVal, Pin, PkgName, Step, Target,
@@ -94,6 +94,7 @@ pub fn resolve(
         session: env.platform.kind.has_session().then(|| SessionSettings {
             spec: assignment.session.clone().unwrap_or_default(),
             snapshot: assignment.snapshot.clone().unwrap_or_default(),
+            submission_dir: platform.submission_dir,
         }),
     })
 }
@@ -143,6 +144,7 @@ struct PlatformArtifact {
     entrypoint: Vec<String>,
     ports: Vec<u16>,
     runtime_params: Vec<RuntimeParam>,
+    submission_dir: Option<String>,
 }
 
 fn platform_artifact(
@@ -165,6 +167,12 @@ fn platform_artifact(
     if spec.kind == PlatformKind::Workspace {
         check_submission_dir(&params).map_err(ResolveError::InvalidParams)?;
     }
+    let submission_dir = match params.get(SUBMISSION_DIR) {
+        Some(ParamVal::Str(dir)) => Some(dir.trim_end_matches('/'))
+            .filter(|d| !d.is_empty() && *d != ".")
+            .map(str::to_owned),
+        _ => None,
+    };
     let entrypoint = interpolate_args(&platform.hooks.entrypoint, &params)
         .map_err(|message| interp_error("platform entrypoint", message))?;
     let ports = interpolate_args(&platform.hooks.ports, &params)
@@ -182,6 +190,7 @@ fn platform_artifact(
         entrypoint,
         ports,
         runtime_params,
+        submission_dir,
     })
 }
 
@@ -742,11 +751,13 @@ mod tests {
                 "id: t\nname: T\nenvironment:\n  os: os-a\n  platform:\n    kind: workspace{params}\n"
             );
             let a: AssignmentYaml = serde_yaml::from_str(&yaml).unwrap();
-            resolve(&a, &store, Target::LinuxArm64).map(|_| ())
+            resolve(&a, &store, Target::LinuxArm64)
+                .map(|spec| spec.submission_dir().map(str::to_owned))
         };
-        assert!(resolve_with("").is_ok(), "default `.`");
-        assert!(resolve_with("src").is_ok());
-        assert!(resolve_with("src/").is_ok());
+        assert_eq!(resolve_with("").unwrap(), None, "default `.`");
+        assert_eq!(resolve_with(".").unwrap(), None);
+        assert_eq!(resolve_with("src").unwrap().as_deref(), Some("src"));
+        assert_eq!(resolve_with("src/").unwrap().as_deref(), Some("src"));
         for bad in ["../etc", "/home/student", "a/../../b"] {
             let err = resolve_with(bad).unwrap_err().to_string();
             assert!(err.contains("submission_dir"), "{bad}: {err}");
