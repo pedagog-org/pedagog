@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use pedagog_core::api::{
     FileEntry, Manifest, OverLimit, RecordSaved, RecordState, RestoreManifest, SnapshotInfo,
-    SnapshotKind, SnapshotReply,
+    SnapshotKind, SnapshotReply, WorkspaceSubmit, WorkspaceSubmitReply, WorkspaceSubmitted,
 };
 
 /// Rounds of manifest, contents, manifest before a copy gives up (a file
@@ -68,6 +68,14 @@ fn refused(response: reqwest::blocking::Response) -> Failed {
         status: Some(status),
         why: format!("{status}: {}", said.trim()),
     }
+}
+
+/// What a refusal says: its `error`, or the text itself.
+fn said(text: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|v| v["error"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| text.trim().to_owned())
 }
 
 /// The JSON a response holds (reqwest's `json` feature isn't on).
@@ -167,6 +175,68 @@ impl Api {
                     continue;
                 };
                 self.put(root, file).map_err(failed)?;
+            }
+        }
+        Err(CopyError::Failed(
+            "files kept changing as they were sent".into(),
+        ))
+    }
+
+    /// Submit: `submission` (its files under `submission_root`) to be
+    /// graded, with `snapshot` (the whole workspace under `root`) kept
+    /// beside it. Like a copy: the manifests, then only the contents the api
+    /// lacks, then the manifests again.
+    pub fn submit(
+        &self,
+        root: &Path,
+        snapshot: &Manifest,
+        submission_root: &Path,
+        submission: &Manifest,
+        submitted_at: Option<String>,
+    ) -> Result<WorkspaceSubmitted, CopyError> {
+        let failed = |f: Failed| CopyError::Failed(f.why);
+        let body = serde_json::to_vec(&WorkspaceSubmit {
+            snapshot: snapshot.clone(),
+            submission: submission.clone(),
+            submitted_at,
+        })
+        .map_err(|e| CopyError::Failed(e.to_string()))?;
+        let mut by_hash: HashMap<&str, (&Path, &FileEntry)> = HashMap::new();
+        for f in &snapshot.files {
+            by_hash.insert(f.sha256.as_str(), (root, f));
+        }
+        for f in &submission.files {
+            by_hash.insert(f.sha256.as_str(), (submission_root, f));
+        }
+        for _ in 0..ROUNDS {
+            let response = self
+                .http
+                .post(format!("{}/api/session/submissions", self.base))
+                .bearer_auth(self.token().map_err(failed)?)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body.clone())
+                .send()
+                .map_err(|e| CopyError::Failed(e.to_string()))?;
+            let status = response.status().as_u16();
+            if status == 413 {
+                let text = response.text().unwrap_or_default();
+                return Err(match serde_json::from_str::<OverLimit>(&text) {
+                    Ok(over) => CopyError::Over(over),
+                    Err(_) => CopyError::Refused(413, said(&text)),
+                });
+            }
+            if !response.status().is_success() {
+                let text = response.text().unwrap_or_default();
+                return Err(CopyError::Refused(status, said(&text)));
+            }
+            let reply: WorkspaceSubmitReply = read(response).map_err(failed)?;
+            if let Some(done) = reply.submitted {
+                return Ok(done);
+            }
+            for sha in &reply.missing {
+                if let Some((from, file)) = by_hash.get(sha.as_str()) {
+                    self.put(from, file).map_err(failed)?;
+                }
             }
         }
         Err(CopyError::Failed(

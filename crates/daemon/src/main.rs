@@ -27,6 +27,7 @@
 //! `PEDAGOG_PARAM_RECORD_TERMINALS`, the session's `record_terminals`
 //! runtime param (`true` records; absent, as on a platform without it, or
 //! `false`, doesn't).
+//! `PEDAGOG_SUBMISSION_DIR`, what a submit takes (relative to the workspace).
 
 mod copies;
 mod history;
@@ -66,6 +67,8 @@ pub struct Config {
     pub history_dir: PathBuf,
     /// `snapshot.exclude` as stored (a JSON list).
     pub exclude: Option<String>,
+    /// What a submit takes, relative to the workspace (`.`: all of it).
+    pub submission_dir: String,
     /// How often the workspace is checkpointed, if it changed.
     pub checkpoint_every: Duration,
     /// Keep a terminal record (`record_terminals`).
@@ -98,9 +101,18 @@ impl Config {
                 .unwrap_or_else(|| "/home/student/history".into())
                 .into(),
             exclude: var("PEDAGOG_SNAPSHOT_EXCLUDE"),
+            submission_dir: var("PEDAGOG_SUBMISSION_DIR").unwrap_or_else(|| ".".into()),
             checkpoint_every: CHECKPOINT_EVERY,
             record_terminals: var("PEDAGOG_PARAM_RECORD_TERMINALS").as_deref() == Some("true"),
         })
+    }
+
+    /// The folder a submit takes its files from.
+    pub fn submission_root(&self) -> PathBuf {
+        match self.submission_dir.trim_matches('/') {
+            "" | "." => self.workspace_dir.clone(),
+            dir => self.workspace_dir.join(dir),
+        }
     }
 }
 
@@ -146,6 +158,10 @@ fn serve() -> Result<(), String> {
         walk::Walker::new(
             &config.workspace_dir,
             pedagog_core::snapshot::Rules::from_json(config.exclude.as_deref())?,
+        ),
+        walk::Walker::new(
+            config.submission_root(),
+            pedagog_core::snapshot::Rules::default(),
         ),
         history::History::new(&config.history_dir, history::BUDGET),
     );
@@ -303,6 +319,7 @@ mod tests {
             workspace_dir: dir.join("ws"),
             history_dir: dir.join("history"),
             exclude: None,
+            submission_dir: ".".into(),
             checkpoint_every: Duration::from_secs(60),
             record_terminals: false,
         };

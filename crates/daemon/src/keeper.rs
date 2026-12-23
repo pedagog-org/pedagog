@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use pedagog_core::api::{
     FileEntry, FileWarning, LocalCopy, LocalRestorable, LocalSnapshot, Manifest, OverLimit,
-    RestorePlan, RestoreRequest, SnapshotInfo, SnapshotKind,
+    RestorePlan, RestoreRequest, SnapshotInfo, SnapshotKind, WorkspaceSubmitted,
 };
 use pedagog_core::snapshot::Rules;
 
@@ -31,6 +31,9 @@ const NAMED: usize = 5;
 pub struct Files {
     api: Api,
     walker: Walker,
+    /// `submission_dir`'s files, without rebuildable folders and clutter
+    /// (the assignment's `snapshot.exclude` doesn't apply).
+    submitter: Walker,
     history: History,
     /// The manifest last stored as a checkpoint, or refused as too big.
     last: Option<String>,
@@ -69,11 +72,22 @@ fn warn(shared: &Shared, kind: SnapshotKind, message: String, over: Option<OverL
     }
 }
 
+/// Why a submit wasn't taken.
+#[derive(Debug)]
+pub enum NotSubmitted {
+    /// The workspace is over the student's size limit for copies.
+    Over(OverLimit),
+    /// An HTTP status and what to say: the api's or jobs' refusal (the
+    /// files, the rules, the attempt's end), or why it couldn't be sent.
+    Said(u16, String),
+}
+
 impl Files {
-    pub fn new(api: Api, walker: Walker, history: History) -> Self {
+    pub fn new(api: Api, walker: Walker, submitter: Walker, history: History) -> Self {
         Files {
             api,
             walker,
+            submitter,
             history,
             last: None,
             undo: None,
@@ -223,6 +237,45 @@ impl Files {
                 warn(shared, kind, format!("the final copy: {e}"), None);
             }
             Err(e) => warn(shared, kind, format!("the final copy: {e}"), None),
+        }
+    }
+
+    /// `POST /v1/submit`: submit `submission_dir`'s files, with a snapshot
+    /// of the workspace. Only what the student could do themselves: the
+    /// api decides whether it's taken, and jobs applies the rules.
+    pub fn submit(&mut self, shared: &Shared) -> Result<WorkspaceSubmitted, NotSubmitted> {
+        let submitted_at = shared.lock().ok().map(|m| m.now_text(now_ms()));
+        let snapshot = self.walk(shared, SnapshotKind::Submit).manifest;
+        let walked = self.submitter.walk();
+        if !walked.unreadable.is_empty() {
+            return Err(NotSubmitted::Said(
+                422,
+                format!(
+                    "these couldn't be read, so nothing was submitted: {}",
+                    walked.unreadable.join(", ")
+                ),
+            ));
+        }
+        let done = self.api.submit(
+            self.walker.root(),
+            &snapshot,
+            self.submitter.root(),
+            &walked.manifest,
+            submitted_at,
+        );
+        match done {
+            Ok(done) => {
+                if let Err(e) = self.fill_history() {
+                    tracing::info!("filling ~/history after a submit: {}", e.why);
+                }
+                Ok(done)
+            }
+            Err(CopyError::Over(over)) => Err(NotSubmitted::Over(over)),
+            Err(CopyError::Refused(status, why)) => Err(NotSubmitted::Said(status, why)),
+            Err(CopyError::Failed(why)) => Err(NotSubmitted::Said(
+                502,
+                format!("the submission couldn't be sent: {why}"),
+            )),
         }
     }
 
@@ -529,7 +582,9 @@ pub(crate) mod tests {
     use axum::http::{HeaderMap, StatusCode};
     use axum::response::{IntoResponse, Response};
     use axum::routing::{get, post, put};
-    use pedagog_core::api::{RestoreManifest, SnapshotReply, SnapshotUpload};
+    use pedagog_core::api::{
+        RestoreManifest, SnapshotReply, SnapshotUpload, WorkspaceSubmit, WorkspaceSubmitReply,
+    };
 
     use crate::walk::sha256_of;
     use crate::walk::tests::Temp;
@@ -548,6 +603,8 @@ pub(crate) mod tests {
         /// The attempt's terminal record, and whether it's final.
         pub record: Option<(pedagog_core::terminals::TerminalRecord, bool)>,
         pub record_limit: u64,
+        /// Submits taken.
+        pub submits: Vec<WorkspaceSubmit>,
     }
 
     pub(crate) type Fake = Arc<Mutex<Store>>;
@@ -618,6 +675,88 @@ pub(crate) mod tests {
         let reply = SnapshotReply {
             missing: Vec::new(),
             snapshot: Some(info),
+        };
+        (StatusCode::CREATED, Json(reply)).into_response()
+    }
+
+    async fn submit(
+        State(store): State<Fake>,
+        headers: HeaderMap,
+        Json(body): Json<WorkspaceSubmit>,
+    ) -> Response {
+        if refuse(&store, &headers) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        let mut s = store.lock().unwrap();
+        let bytes = body.snapshot.bytes();
+        if let Some(limit) = s.limit.filter(|l| bytes > *l) {
+            let over = OverLimit {
+                error: format!("{bytes} is over {limit}"),
+                bytes,
+                limit,
+                biggest: Vec::new(),
+            };
+            return (StatusCode::PAYLOAD_TOO_LARGE, Json(over)).into_response();
+        }
+        let mut missing: Vec<String> = body
+            .snapshot
+            .files
+            .iter()
+            .chain(&body.submission.files)
+            .filter(|f| !s.blobs.contains_key(&f.sha256))
+            .map(|f| f.sha256.clone())
+            .collect();
+        missing.sort();
+        missing.dedup();
+        if !missing.is_empty() {
+            let reply = WorkspaceSubmitReply {
+                missing,
+                submitted: None,
+            };
+            return Json(reply).into_response();
+        }
+        if body.submission.files.is_empty() {
+            let refusal = serde_json::json!({"error": "nothing to submit"});
+            return (StatusCode::UNPROCESSABLE_ENTITY, Json(refusal)).into_response();
+        }
+        let id = s.submits.len() as i64 + 1;
+        let snapshot = SnapshotInfo {
+            id: 100 + id,
+            kind: SnapshotKind::Submit,
+            attempt: 1,
+            current: true,
+            submission: Some(id),
+            created_at: "2026-12-21T10:00:00Z".into(),
+            files: body.snapshot.files.len() as u32,
+            bytes,
+        };
+        let receipt = pedagog_core::api::Receipt {
+            files: body
+                .submission
+                .files
+                .iter()
+                .map(|f| f.path.clone())
+                .collect(),
+            ..Default::default()
+        };
+        s.submits.push(body);
+        let done = WorkspaceSubmitted {
+            submitted: pedagog_core::api::Submitted {
+                submission_id: id,
+                run_id: id,
+                build_id: 1,
+                tree_hash: "t".into(),
+                queue_position: Some(1),
+                receipt,
+            },
+            counted_at: "2026-12-21T10:00:00Z".into(),
+            late: None,
+            snapshot,
+            submissions_left: None,
+        };
+        let reply = WorkspaceSubmitReply {
+            missing: Vec::new(),
+            submitted: Some(done),
         };
         (StatusCode::CREATED, Json(reply)).into_response()
     }
@@ -719,9 +858,15 @@ pub(crate) mod tests {
             .route("/api/session/snapshots/{id}", get(show))
             .route("/api/session/snapshots/{id}/blobs/{sha}", get(blob))
             .route("/api/session/checkpoint", get(checkpoint))
+            .route("/api/session/submissions", post(submit))
             .route("/api/session/blobs/{sha}", put(put_blob))
             .route("/api/session/record", get(get_record).put(put_record))
             .with_state(store);
+        serve_blocking(app)
+    }
+
+    /// Serve `app` on its own thread; its address.
+    pub(crate) fn serve_blocking(app: axum::Router) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -745,11 +890,12 @@ pub(crate) mod tests {
         Files::new(
             Api::new(url, &t.0.join("token")).unwrap(),
             Walker::new(t.0.join("ws"), rules),
+            Walker::new(t.0.join("ws"), Rules::default()),
             History::new(t.0.join("history"), history::BUDGET),
         )
     }
 
-    fn running() -> Shared {
+    pub(crate) fn running() -> Shared {
         let shared = Shared::default();
         shared
             .lock()
@@ -796,6 +942,63 @@ pub(crate) mod tests {
         let state = shared.lock().unwrap().state(0);
         assert_eq!(state.files.checkpoint.unwrap().files, 3);
         assert!(state.files.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_submit_sends_submission_dirs_files_and_a_snapshot_of_the_workspace() {
+        let t = Temp::new("keeper-submit");
+        let store = Fake::default();
+        std::fs::write(t.0.join("token"), "s3cret\n").unwrap();
+        let mut f = Files::new(
+            Api::new(&fake_api(store.clone()), &t.0.join("token")).unwrap(),
+            Walker::new(t.0.join("ws"), Rules::new(vec!["data/".into()]).unwrap()),
+            Walker::new(t.0.join("ws/src"), Rules::default()),
+            History::new(t.0.join("history"), history::BUDGET),
+        );
+        let shared = running();
+        t.write("ws/src/main.py", b"print(1)");
+        t.write("ws/src/__pycache__/main.pyc", b"rebuildable");
+        t.write("ws/src/data/input.txt", b"in the submission");
+        t.write("ws/notes.txt", b"only in the snapshot");
+        t.write("ws/data/big.bin", b"excluded from snapshots");
+        let done = f.submit(&shared).unwrap();
+        assert_eq!(
+            done.submitted.receipt.files,
+            ["data/input.txt", "main.py"],
+            "relative to submission_dir; snapshot.exclude doesn't apply"
+        );
+        let s = store.lock().unwrap();
+        let sent = &s.submits[0];
+        let paths: Vec<&str> = sent
+            .snapshot
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            ["notes.txt", "src/main.py"],
+            "the whole workspace by the snapshot rules, `data/` at any depth"
+        );
+        assert_eq!(s.puts.len(), 3, "each content once");
+        assert!(
+            sent.submitted_at.is_some(),
+            "stamped by the session's clock"
+        );
+        drop(s);
+
+        store.lock().unwrap().limit = Some(10);
+        match f.submit(&shared) {
+            Err(NotSubmitted::Over(over)) => assert_eq!(over.limit, 10),
+            other => panic!("expected over the limit: {other:?}"),
+        }
+        store.lock().unwrap().limit = None;
+        std::fs::remove_dir_all(t.0.join("ws/src")).unwrap();
+        std::fs::create_dir_all(t.0.join("ws/src")).unwrap();
+        match f.submit(&shared) {
+            Err(NotSubmitted::Said(422, why)) => assert_eq!(why, "nothing to submit"),
+            other => panic!("expected the api's refusal: {other:?}"),
+        }
     }
 
     #[test]
