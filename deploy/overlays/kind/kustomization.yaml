@@ -2,7 +2,8 @@
 # storage, dev-mode jobs reading the recipes mounted into the node, the jobs and
 # api images loaded straight into the node (`just kind-load-jobs`,
 # `just kind-load-api`), Mailpit catching the api's mail, and session hosts at
-# https://<host>.ws.localhost:18443 with the cluster's own CA. Dev-only secrets.
+# https://<host>.ws.localhost:18443 signed by kind's local CA (`cargo xtask
+# kind-ca`). Dev-only secrets.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:

@@ -3,6 +3,7 @@
 //! script. `just` recipes call these.
 
 mod flakes;
+mod kind_ca;
 mod registry_dev;
 mod review;
 mod seed;
@@ -56,6 +57,9 @@ enum Task {
     /// Apply the kind overlay, let the node pull from the in-cluster registry,
     /// and wait until jobs has stored the ingredients the recipes pin.
     KindDeploy,
+    /// Make kind's local CA if needed (target/kind/ws-ca.crt, which signs the
+    /// session hosts on every cluster) and print how to trust it in a browser.
+    KindCa,
     /// Upgrade kind to this checkout as production upgrades: build the images,
     /// stop api and jobs, load the images, apply the overlay, start both (the
     /// first to start migrates).
@@ -374,6 +378,7 @@ fn run(task: Task) -> Result<()> {
             kind_deploy(&root())?;
             wait_ingredients()
         }
+        Task::KindCa => kind_ca::kind_ca(),
         Task::KindUpgrade => upgrade::kind_upgrade(),
         Task::KindAddAdmin { email } => shown(&mut kubectl(&[
             "-n",
@@ -934,13 +939,17 @@ fn deploy_files(dir: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// A short key for the manifests `kind-deploy` would apply from `dir`: their
-/// paths and contents as they are on disk, committed or not.
+/// paths and contents as they are on disk, committed or not, and the local CA
+/// it puts in.
 fn deploy_key(dir: &Path) -> Result<String> {
     let mut text = String::new();
     for f in deploy_files(dir)? {
         let bytes = std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?;
         let path = f.strip_prefix(dir).unwrap_or(&f).display().to_string();
         text.push_str(&format!("{path}\0{}\0", String::from_utf8_lossy(&bytes)));
+    }
+    if let Some(ca) = kind_ca::Ca::here().pem() {
+        text.push_str(&format!("ws-ca.crt\0{ca}\0"));
     }
     review::key(dir, &text)
 }
@@ -964,9 +973,17 @@ fn deploy_stamp() -> Option<String> {
 }
 
 /// Apply the kind overlay from the checkout at `dir`. Its Certificates and
-/// Issuers need cert-manager's CRDs and webhook, so those go first. Stamps the
-/// cluster with the manifests' [`deploy_key`] once all of them applied.
+/// Issuers need cert-manager's CRDs and webhook, so those go first, then the
+/// local CA its sessions Issuer signs with. Stamps the cluster with the
+/// manifests' [`deploy_key`] once all of them applied.
 fn kind_deploy(dir: &Path) -> Result<()> {
+    let ca = kind_ca::Ca::here();
+    if ca.ensure()? {
+        println!(
+            "made kind's local CA, {} (`cargo xtask kind-ca` says how to trust it)",
+            ca.cert().display()
+        );
+    }
     let key = deploy_key(dir)?;
     // A deploy that stops partway leaves no stamp, so the next review redeploys.
     let unstamp = format!("{DEPLOY_STAMP}-");
@@ -994,6 +1011,7 @@ fn kind_deploy(dir: &Path) -> Result<()> {
         "deploy/cert-manager-webhook",
         "--timeout=300s",
     ]))?;
+    ca.install()?;
     let manifests = ok(kubectl(&["kustomize", "deploy/overlays/kind"]).current_dir(dir))?;
     recreate_setup_jobs(&manifests)?;
     // A webhook that just turned ready can refuse for a few seconds while its CA is injected.
