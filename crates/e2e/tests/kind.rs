@@ -1391,8 +1391,9 @@ fn session_idle_checkpoints(e: &Env) -> Result<String> {
     ))
 }
 
-/// Every terminal's shell, as the workspace's policy.json has it.
-const TERMINAL: &str = "/usr/local/bin/pedagog-terminal";
+/// Every terminal's shell, as the workspace's policy.json has it: named bash,
+/// so VS Code adds its shell integration.
+const TERMINAL: &str = "/usr/local/lib/pedagog-terminal/bash";
 
 /// A terminal in session `id`'s workspace, as code-server opens one:
 /// `pedagog-terminal ARGS`, typed `input`. Wait for it with [`closed`].
@@ -1423,6 +1424,62 @@ fn terminal(id: i64, args: &[&str], input: &str) -> Result<std::process::Child> 
             .map_err(|x| format!("typing in {TERMINAL}: {x}"))?;
     }
     Ok(child)
+}
+
+/// A terminal as VS Code opens one with its shell integration (code-server's
+/// own script, `--init-file`, `VSCODE_INJECTION`), `line` typed in it: what
+/// it printed, which has to carry VS Code's marks for that line.
+fn integrated(id: i64, line: &str) -> Result<String> {
+    use std::io::Write;
+    let script = in_workspace(
+        id,
+        "find /usr/lib/code-server -name shellIntegration-bash.sh | head -n 1",
+    )?;
+    let script = script.trim();
+    require(!script.is_empty(), || {
+        "code-server has no shellIntegration-bash.sh".into()
+    })?;
+    let pod = format!("ws-{id}");
+    let mut child = kubectl(&[
+        "-n",
+        SESSIONS_NS,
+        "exec",
+        "-i",
+        &pod,
+        "-c",
+        "workspace",
+        "--",
+        "env",
+        "VSCODE_INJECTION=1",
+        TERMINAL,
+        "--init-file",
+        script,
+    ])
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    .spawn()
+    .map_err(|x| format!("kubectl exec {TERMINAL}: {x}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(format!("{line}\nexit\n").as_bytes())
+            .map_err(|x| format!("typing in {TERMINAL}: {x}"))?;
+    }
+    let said = closed(child)?;
+    for mark in [
+        "\x1b]633;A".to_owned(),
+        "\x1b]633;C".to_owned(),
+        "\x1b]633;D".to_owned(),
+        format!("\x1b]633;E;{line}"),
+    ] {
+        require(said.contains(&mark), || {
+            format!("VS Code's mark {mark:?} isn't in {said:?}")
+        })?;
+    }
+    require(!said.contains("\x1b]6973;"), || {
+        format!("the record's marks reached the terminal: {said:?}")
+    })?;
+    Ok(said)
 }
 
 /// What a [`terminal`] printed, once it's closed.
@@ -1560,6 +1617,7 @@ fn terminals_are_recorded(e: &Env) -> Result<String> {
         "sleep 1\npython3 -c 'print(\"e2e-debug-\" + \"ran\")'\nsleep 3\nexit\n",
     )?;
     let task = terminal(id, &["-c", "echo e2e-task-ran"], "")?;
+    integrated(id, "echo e2e-integrated")?;
     in_workspace(
         id,
         "exec python3 -c 'import time; time.sleep(3)' e2e-outside",
@@ -1591,6 +1649,7 @@ fn terminals_are_recorded(e: &Env) -> Result<String> {
     require(
         commands.contains("$ echo e2e-first-one")
             && commands.contains("$ echo e2e-task-ran")
+            && commands.contains("$ echo e2e-integrated")
             && commands.contains("e2e-debug-"),
         || format!("the commands: {commands}"),
     )?;
@@ -1640,6 +1699,7 @@ fn terminals_are_recorded(e: &Env) -> Result<String> {
     })?;
     Ok(format!(
         "policy.json locks every terminal to {TERMINAL}, not writable by the student; \
+         VS Code's shell integration works in a recorded terminal (its marks, ours taken out); \
          two terminals at once, a task and a program outside one recorded ({} bytes, \
          the 3MB of output kept to its head and tail); the outside list has only the \
          program outside; the end finished the record",
@@ -1761,6 +1821,7 @@ fn terminal_records_off_records_nothing(e: &Env) -> Result<String> {
     require(said.trim() == "e2e-unrecorded", || {
         format!("the terminal said {said:?}")
     })?;
+    integrated(id, "echo e2e-unrecorded-integrated")?;
     in_workspace(id, "date > /home/student/workspace/e2e-unrecorded.txt")?;
     let since = time::OffsetDateTime::now_utc() - time::Duration::seconds(1);
     let daemon = DaemonForward::open(id)?;
@@ -1795,7 +1856,8 @@ fn terminal_records_off_records_nothing(e: &Env) -> Result<String> {
         },
     )?;
     Ok(format!(
-        "session {id} with record_terminals off: the terminal ran, unrecorded; a checkpoint \
+        "session {id} with record_terminals off: the terminal ran, unrecorded, with VS Code's \
+         shell integration as in a recorded one; a checkpoint \
          but no record, no terminals.txt, no row; its containers' process lists apart"
     ))
 }

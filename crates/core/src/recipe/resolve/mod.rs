@@ -1825,12 +1825,23 @@ mod tests {
             .expect("the workspace platform writes policy.json");
         let text = &step.commands[0].0;
         for want in [
-            r#""TerminalProfilesLinux": { "pedagog": { "path": "/usr/local/bin/pedagog-terminal" } }"#,
+            r#""TerminalProfilesLinux": { "pedagog": { "path": "/usr/local/lib/pedagog-terminal/bash" } }"#,
             r#""TerminalDefaultProfileLinux": "pedagog""#,
-            r#""TerminalAutomationProfileLinux": { "path": "/usr/local/bin/pedagog-terminal" }"#,
+            r#""TerminalAutomationProfileLinux": { "path": "/usr/local/lib/pedagog-terminal/bash" }"#,
         ] {
             assert!(text.contains(want), "{want} in\n{text}");
         }
+        // VS Code adds its shell integration only to a shell whose file is
+        // named bash.
+        let written = plan
+            .platform
+            .steps
+            .iter()
+            .flat_map(|s| &s.commands)
+            .any(|c| {
+                c.0.contains("cat > /usr/local/lib/pedagog-terminal/bash << 'TERMINAL'")
+            });
+        assert!(written, "pedagog-terminal is written as a file named bash");
     }
 
     #[test]
