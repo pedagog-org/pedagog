@@ -848,16 +848,13 @@ fn run_builds(cmd: BuildsCmd) -> Result<()> {
     let path = build_log::path(&segment(&chosen.id), &segment(&assignment), build, &phase);
     let print_stored = || -> Result<()> {
         let text = build_log::stored(&to, &path).map_err(|e| miette!("{e}"))?;
-        print!("{text}");
-        if !text.is_empty() && !text.ends_with('\n') {
-            println!();
-        }
-        Ok(())
+        build_log::print_text(&mut build_log::printed(std::io::stdout().lock()), &text)
+            .map_err(|e| miette!("write error: {e}"))
     };
     if !follow {
         return print_stored();
     }
-    let mut out = std::io::stdout().lock();
+    let mut out = build_log::printed(std::io::stdout().lock());
     match build_log::follow(&to, &path, |line| {
         let _ = writeln!(out, "{line}");
         let _ = out.flush();
@@ -885,7 +882,7 @@ fn follow_to_stderr(
     let path = build_log::path(&segment(course), &segment(assignment), build, phase);
     let mut printed = 0usize;
     let followed = {
-        let mut err = std::io::stderr().lock();
+        let mut err = build_log::printed(std::io::stderr().lock());
         build_log::follow(to, &path, |line| {
             printed += 1;
             let _ = writeln!(err, "{line}");
@@ -909,14 +906,11 @@ fn needs_stored(how: &build_log::Followed, printed: usize) -> bool {
     matches!(how, build_log::Followed::NotRunning) || printed == 0
 }
 
-/// A phase's stored log to stderr, if it has one.
+/// A phase's stored log to stderr, if it has one (colour codes stripped
+/// unless stderr is a terminal).
 fn stored_to_stderr(to: &upload::Endpoint, path: &str) {
     if let Ok(text) = build_log::stored(to, path) {
-        let mut err = std::io::stderr().lock();
-        let _ = write!(err, "{text}");
-        if !text.is_empty() && !text.ends_with('\n') {
-            let _ = writeln!(err);
-        }
+        let _ = build_log::print_text(&mut build_log::printed(std::io::stderr().lock()), &text);
     }
 }
 

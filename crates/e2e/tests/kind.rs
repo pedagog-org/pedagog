@@ -3547,6 +3547,11 @@ fn build_log_streams(e: &Env) -> Result<String> {
         stored_ok && stored.lines().next() == Some(lines[0].as_str()),
         || format!("the stored log doesn't start like the followed one: {stored}"),
     )?;
+    // Kaniko colours its log; piped, hammer prints it without the codes.
+    require(
+        !stored.contains('\u{1b}') && !lines.iter().any(|l| l.contains('\u{1b}')),
+        || format!("colour codes in a piped log: {stored}"),
+    )?;
     require(stored.lines().count() == lines.len(), || {
         format!(
             "followed {} lines, stored {}",
