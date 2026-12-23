@@ -65,6 +65,12 @@ jobs:
           WORKSPACES_BUCKET: pedagog-workspaces
           WORKSPACES_ACCESS_KEY_ID: GK000000000000000000000002
           WORKSPACES_SECRET_ACCESS_KEY: "0000000000000000000000000000000000000000000000000000000000000003"
+          # The backups' bucket and two keys (the bootstrap makes them; as kind's).
+          BACKUPS_BUCKET: pedagog-backups
+          BACKUPS_ACCESS_KEY_ID: GK000000000000000000000003
+          BACKUPS_SECRET_ACCESS_KEY: "0000000000000000000000000000000000000000000000000000000000000004"
+          RESTORE_ACCESS_KEY_ID: GK000000000000000000000004
+          RESTORE_SECRET_ACCESS_KEY: "0000000000000000000000000000000000000000000000000000000000000005"
         run: |
           yq '.data["garage.toml"]' deploy/base/garage/configmap.yaml > "$RUNNER_TEMP/garage.toml"
           yq '.data["bootstrap.sh"]' deploy/base/garage/configmap.yaml > "$RUNNER_TEMP/bootstrap.sh"
