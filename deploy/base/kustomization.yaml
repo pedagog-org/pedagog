@@ -23,6 +23,7 @@ resources:
   - garage/service.yaml
   - garage/bootstrap-job.yaml
   - garage/network-policy.yaml
+  - backup/
   - glitchtip/deployment.yaml
   - glitchtip/service.yaml
   - glitchtip/network-policy.yaml
