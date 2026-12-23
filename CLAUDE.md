@@ -36,6 +36,7 @@
 - Rust only.
 - Comments only where behavior is non-obvious. No paragraph-length comment blocks.
 - Dependencies: ask the user before adding any new dependency.
+- Error messages are friendly and useful, modelled on rustc's: what's wrong in the user's terms, where (file, field, line), why if it isn't obvious, and a `help:` line with a concrete fix when there is one. Raw parser or serde text (e.g. "missing field `id`") never reaches a user. This covers hammer, api refusals, the web UI, the daemon, the `pedagog` command and the test frameworks.
 
 ## Response Format
 
