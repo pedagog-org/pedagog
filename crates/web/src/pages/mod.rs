@@ -4,6 +4,7 @@ pub mod assignment;
 pub mod course;
 pub mod home;
 pub mod login;
+pub mod workspace;
 
 use leptos::prelude::*;
 use leptos_router::components::A;

@@ -26,7 +26,7 @@ use crate::upload::{Picked, check};
 
 /// Where the shown submission's run is, from the stream.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Tracked {
+pub(crate) struct Tracked {
     submission: i64,
     status: Option<RunState>,
     position: Option<i64>,
@@ -152,6 +152,22 @@ fn StudentAssignment() -> impl IntoView {
         );
     });
 
+    // A workspace assignment's own page (and whether sessions are on), kept
+    // apart so the page's refetches don't start it over.
+    let workspace = Memo::new(move |_| {
+        page.with(|p| match p {
+            Some(Ok(p)) => Some((p.workspace, p.sessions)),
+            _ => None,
+        })
+    });
+    // The latest page that loaded: a failed refetch keeps it.
+    let last_page =
+        Memo::new(
+            move |prev: Option<&Option<StudentAssignmentPage>>| match page.get() {
+                Some(Ok(p)) => Some(p),
+                _ => prev.cloned().flatten(),
+            },
+        );
     let title = move || match page.get() {
         Some(Ok(p)) => p.assignment.name,
         _ => slug.get(),
@@ -163,6 +179,35 @@ fn StudentAssignment() -> impl IntoView {
                 <span aria-hidden="true">"/"</span>
                 <span aria-current="page">{title}</span>
             </nav>
+            {move || match workspace.get() {
+                Some((true, true)) => {
+                    view! {
+                        <crate::pages::workspace::Workspace page=last_page.into() course=course.get_untracked()
+                            slug=slug.get_untracked() results=results history=history tracked=tracked/>
+                    }
+                    .into_any()
+                }
+                Some((true, false)) => (move || {
+                    let Some(Ok(p)) = page.get() else { return ().into_any() };
+                    let rows = match history.get() {
+                        Some(Ok(rows)) => rows,
+                        _ => Vec::new(),
+                    };
+                    let shown = match results.get() {
+                        Some(Ok(r)) => r,
+                        _ => None,
+                    };
+                    view! {
+                        <Header page=p.clone()/>
+                        <crate::pages::workspace::Unavailable page=p rows=rows results=shown
+                            tracked=tracked course=course.get_untracked()/>
+                    }
+                    .into_any()
+                })
+                .into_any(),
+                _ => ().into_any(),
+            }}
+            <Show when=move || workspace.get().is_none_or(|(w, _)| !w)>
             {move || match page.get() {
                 None => view! { <Loading/> }.into_any(),
                 Some(Err(p)) => view! { <Failed problem=p/> }.into_any(),
@@ -200,6 +245,7 @@ fn StudentAssignment() -> impl IntoView {
                     _ => ().into_any(),
                 }}
             </div>
+            </Show>
         </Shell>
     }
 }
@@ -246,11 +292,14 @@ fn Header(page: StudentAssignmentPage) -> impl IntoView {
 
 /// The shown submission: grading (live), couldn't be graded, or results.
 #[component]
-fn Outcome(
+pub(crate) fn Outcome(
     mine: MyResults,
     tracked: RwSignal<Tracked>,
     deadline: Option<String>,
     course: String,
+    /// A link to download its files (none on a workspace's pages).
+    #[prop(default = true)]
+    downloads: bool,
 ) -> impl IntoView {
     let at = crate::time::clock(&mine.counted_at);
     let counts = mine.counts;
@@ -298,7 +347,7 @@ fn Outcome(
                             <h2 class="h2" id="res-h2">"Your results"</h2>
                             <span class="small muted">"from your submission at "<When rfc3339=mine.counted_at.clone()/>
                                 {counts.then(|| view! { <span class="badge b-accent" style="margin-left: 6px"><span class="gl" aria-hidden="true">"★"</span>"Counts"</span> })}
-                                <DownloadLink href=download_url(&course, mine.submission) label="Download the files of this submission".into() text="Download"/>
+                                {downloads.then(|| view! { <DownloadLink href=download_url(&course, mine.submission) label="Download the files of this submission".into() text="Download"/> })}
                             </span>
                         </div>
                         <RunNotes notes=mine.notes.clone() heading=NOTES_HEADING/>
@@ -794,7 +843,7 @@ fn Receipt(reply: SubmitReply, again: impl Fn() + 'static) -> impl IntoView {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -887,7 +936,7 @@ mod tests {
     }
 
     /// A graded submission in your list.
-    pub(super) fn row(id: i64, counts: bool) -> SubmissionRow {
+    pub(crate) fn row(id: i64, counts: bool) -> SubmissionRow {
         SubmissionRow {
             id,
             counted_at: String::new(),
@@ -1458,6 +1507,8 @@ mod browser {
             rules: Some(SubmitRules::default()),
             highest: false,
             scores_note: None,
+            workspace: false,
+            sessions: false,
         }
     }
 
