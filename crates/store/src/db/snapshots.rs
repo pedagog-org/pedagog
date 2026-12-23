@@ -162,6 +162,55 @@ pub async fn of_student(
     .await
 }
 
+/// A copy an admin deleted: its row as it was, and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeletedCopy {
+    pub row: SnapshotRow,
+    pub deleted_ms: i64,
+}
+
+/// A student's copies at an assignment that an admin deleted, oldest first
+/// (checkpoints aren't listed: the student never sees them).
+pub async fn deleted_of_student(
+    pool: &PgPool,
+    assignment_id: i64,
+    user: i64,
+) -> sqlx::Result<Vec<DeletedCopy>> {
+    let rows = sqlx::query!(
+        r#"SELECT w.id, w.attempt_id, a.number AS attempt_number, w.kind, w.manifest,
+                  w.files, w.bytes, w.submission_id,
+                  (extract(epoch FROM w.created_at) * 1000)::int8 AS "created_ms!",
+                  a.state = 'ended' AS "attempt_ended!",
+                  (extract(epoch FROM w.deleted_at) * 1000)::int8 AS "deleted_ms!"
+             FROM workspace_snapshots w JOIN attempts a ON a.id = w.attempt_id
+            WHERE w.deleted_at IS NOT NULL AND w.kind <> 'checkpoint'
+              AND a.assignment_id = $1 AND a.user_id = $2
+            ORDER BY w.id"#,
+        assignment_id,
+        user
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| DeletedCopy {
+            row: SnapshotRow {
+                id: r.id,
+                attempt_id: r.attempt_id,
+                attempt_number: r.attempt_number,
+                kind: r.kind,
+                manifest: r.manifest,
+                files: r.files,
+                bytes: r.bytes,
+                submission_id: r.submission_id,
+                created_ms: r.created_ms,
+                attempt_ended: r.attempt_ended,
+            },
+            deleted_ms: r.deleted_ms,
+        })
+        .collect())
+}
+
 /// The attempt's latest checkpoint.
 pub async fn checkpoint(pool: &PgPool, attempt: i64) -> sqlx::Result<Option<SnapshotRow>> {
     select_snapshots!(
@@ -608,6 +657,17 @@ pub(crate) mod tests {
             3
         );
         assert!(of_student(&pool, a, alice).await?.is_empty());
+        let deleted = deleted_of_student(&pool, a, alice).await?;
+        assert_eq!(
+            deleted
+                .iter()
+                .map(|d| d.row.kind.as_str())
+                .collect::<Vec<_>>(),
+            ["submit", "final"],
+            "kept, marked, for ~/history and restore to say so; not the checkpoint"
+        );
+        assert!(deleted.iter().all(|d| d.deleted_ms > 0));
+        assert!(deleted_of_student(&pool, a, bob).await?.is_empty());
         assert!(refill_copy(&pool, attempt).await?.is_none());
         assert_eq!(
             of_student(&pool, a, bob).await?.len(),
