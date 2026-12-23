@@ -551,6 +551,19 @@ pub async fn message_from(pool: &PgPool, attempt: i64) -> sqlx::Result<Option<(S
     Ok(row.map(|r| (r.by, r.at)))
 }
 
+/// An attempt by id, with its latest session.
+pub async fn attempt(pool: &PgPool, id: i64) -> sqlx::Result<Option<Context>> {
+    select_contexts!(
+        "s.id = (SELECT max(id) FROM workspace_sessions WHERE attempt_id = a.id)",
+        "WHERE a.id = $1",
+        id
+    )
+    .fetch_optional(pool)
+    .await?
+    .map(ContextRow::context)
+    .transpose()
+}
+
 /// Attempts whose clock may be running (neither ended nor stopped for
 /// later), with their live session if any: what the controller checks.
 pub async fn open<'e>(db: impl sqlx::PgExecutor<'e>) -> sqlx::Result<Vec<Context>> {
