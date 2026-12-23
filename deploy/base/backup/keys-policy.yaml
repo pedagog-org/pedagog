@@ -1,0 +1,58 @@
+# jobs may create Jobs in pedagog-data (the registry's GC), so this keeps it
+# from making one that mounts, or takes env from, the backups' keys: only
+# backup and restore Jobs hold them (docs/ARCHITECTURE.md, Backups).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: pedagog-jobs-no-backup-keys
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: pedagog-data
+    resourceRules:
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["jobs", "cronjobs"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: by-pedagog-jobs
+      expression: request.userInfo.username == 'system:serviceaccount:pedagog-builds:pedagog-jobs'
+  variables:
+    - name: keys
+      expression: "['garage-backups-key', 'garage-restore-key']"
+    - name: pod
+      expression: >-
+        request.kind.kind == 'Pod' ? object.spec :
+        request.kind.kind == 'Job' ? object.spec.template.spec :
+        object.spec.jobTemplate.spec.template.spec
+    - name: containers
+      expression: >-
+        variables.pod.containers +
+        (has(variables.pod.initContainers) ? variables.pod.initContainers : [])
+  validations:
+    - expression: >-
+        !has(variables.pod.volumes) || !variables.pod.volumes.exists(v,
+          (has(v.secret) && has(v.secret.secretName) && v.secret.secretName in variables.keys) ||
+          (has(v.projected) && has(v.projected.sources) && v.projected.sources.exists(s,
+            has(s.secret) && has(s.secret.name) && s.secret.name in variables.keys)))
+      message: pedagog-jobs may not mount the backups' keys (garage-backups-key, garage-restore-key)
+    - expression: >-
+        !variables.containers.exists(c,
+          (has(c.env) && c.env.exists(e, has(e.valueFrom) && has(e.valueFrom.secretKeyRef) &&
+            e.valueFrom.secretKeyRef.name in variables.keys)) ||
+          (has(c.envFrom) && c.envFrom.exists(f, has(f.secretRef) && f.secretRef.name in variables.keys)))
+      message: pedagog-jobs may not take env from the backups' keys (garage-backups-key, garage-restore-key)
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: pedagog-jobs-no-backup-keys
+spec:
+  policyName: pedagog-jobs-no-backup-keys
+  validationActions: [Deny]
