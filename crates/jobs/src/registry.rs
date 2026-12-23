@@ -302,13 +302,16 @@ pub async fn check_postgres(state: &AppState, maintenance: &Maintenance) -> anyh
 }
 
 /// Background: the cleanup once a day at `at` (UTC), on one replica, and
-/// Postgres's size every hour.
+/// Postgres's size and the nightly backup's age every hour.
 pub async fn run(state: AppState) {
     let mut last_postgres = tokio::time::Instant::now() - Duration::from_secs(3600);
     loop {
         if last_postgres.elapsed() >= Duration::from_secs(3600) {
             if let Err(e) = check_postgres(&state, &state.maintenance).await {
                 tracing::warn!(error = %e, "checking postgres's size failed");
+            }
+            if let Err(e) = crate::backups::check(&state.maintenance).await {
+                tracing::warn!(error = %e, "checking the nightly backup failed");
             }
             last_postgres = tokio::time::Instant::now();
         }
