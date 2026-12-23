@@ -538,8 +538,8 @@ pub(crate) async fn mine_of(
         activated_by,
         counts,
         counts_hidden,
-    } = chosen(&state, a.id, user, asked, !p.which_counts_shown(mine)).await?;
-    let run = latest_run(&state, &s).await?;
+    } = chosen(state, a.id, user, asked, !p.which_counts_shown(mine)).await?;
+    let run = latest_run(state, &s).await?;
     let now = OffsetDateTime::now_utc();
     let ended = p.dates_for(mine).ended(now);
     let released = p.released_at.is_some();
