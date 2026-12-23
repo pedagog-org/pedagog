@@ -2,6 +2,7 @@
 //! personas, end-to-end tests, pre-commit checks), so none of them is a shell
 //! script. `just` recipes call these.
 
+mod backup;
 mod flakes;
 mod registry_dev;
 mod review;
@@ -60,6 +61,32 @@ enum Task {
     /// stop api and jobs, load the images, apply the overlay, start both (the
     /// first to start migrates).
     KindUpgrade,
+    /// Take a manual backup on another cluster, such as production
+    /// (docs/SETUP.md, Backups): the database, then Garage's objects.
+    Backup {
+        /// The kubeconfig context (never kind's: use `kind-backup`).
+        #[arg(long)]
+        context: String,
+    },
+    /// Restore a backup on another cluster (docs/SETUP.md, Restoring): check
+    /// it, then stop api and jobs, back up how things are, restore, start both.
+    Restore {
+        #[command(flatten)]
+        restore: RestoreArgs,
+        /// The kubeconfig context (never kind's: use `kind-restore`).
+        #[arg(long)]
+        context: String,
+        /// Don't ask: the context's name, as the confirmation.
+        #[arg(long)]
+        yes: Option<String>,
+    },
+    /// Take a manual backup on kind.
+    KindBackup,
+    /// Restore a backup on kind.
+    KindRestore {
+        #[command(flatten)]
+        restore: RestoreArgs,
+    },
     /// Make someone an admin on kind.
     KindAddAdmin { email: String },
     /// Port-forward the api, Mailpit and GlitchTip until interrupted.
@@ -175,6 +202,39 @@ enum Task {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+}
+
+/// Which backup a restore brings back, and how.
+#[derive(clap::Args)]
+struct RestoreArgs {
+    /// A backup's name (e.g. `nightly/2026-12-22T090000Z`), or latest-nightly,
+    /// latest-upgrade or latest-manual.
+    #[arg(default_value = "latest-nightly")]
+    backup: String,
+    /// all, database, objects, or objects:<bucket>/<prefix>.
+    #[arg(long, default_value = "all")]
+    what: String,
+    /// Only check that it restores, and count what's newer: nothing stops or changes.
+    #[arg(long)]
+    check: bool,
+    /// keep or delete the objects newer than the backup (asked if not given).
+    #[arg(long)]
+    newer: Option<String>,
+}
+
+impl RestoreArgs {
+    fn parse(self) -> Result<backup::Restore> {
+        Ok(backup::Restore {
+            backup: self.backup,
+            what: backup::What::parse(&self.what)?,
+            check: self.check,
+            newer: self
+                .newer
+                .as_deref()
+                .map(backup::Newer::parse)
+                .transpose()?,
+        })
+    }
 }
 
 /// Local images: the registry prefix and the per-container limits (sized for
@@ -375,6 +435,28 @@ fn run(task: Task) -> Result<()> {
             wait_ingredients()
         }
         Task::KindUpgrade => upgrade::kind_upgrade(),
+        Task::Backup { context } => {
+            backup::production(&context)?;
+            backup::backup(&context, backup::Kind::Manual).map(|n| println!("backup {n}"))
+        }
+        Task::Restore {
+            restore,
+            context,
+            yes,
+        } => {
+            backup::production(&context)?;
+            let r = restore.parse()?;
+            if !r.check {
+                backup::confirm(&context, yes.as_deref(), &format!("restoring {}", r.backup))?;
+            }
+            backup::restore(&context, &r).map(drop)
+        }
+        Task::KindBackup => {
+            backup::backup(backup::kind(), backup::Kind::Manual).map(|n| println!("backup {n}"))
+        }
+        Task::KindRestore { restore } => {
+            backup::restore(backup::kind(), &restore.parse()?).map(drop)
+        }
         Task::KindAddAdmin { email } => shown(&mut kubectl(&[
             "-n",
             "pedagog-system",
