@@ -1,7 +1,7 @@
 # Automatic backups, and upgrade and rollback commands (#193)
 
-- **Status:** draft for review. Q1–Q25 were decided on 2026-12-22 (Decisions). New questions
-  start at Q26. Nothing here is implemented yet.
+- **Status:** reviewed. Q1–Q29 were decided on 2026-12-22 (Decisions), and none are open.
+  Nothing here is implemented yet.
 - **Follows:** #187 / #190 (`docs/plans/2026-12-20-upgrade-procedure.md`): upgrades stop
   `api` and `jobs`, apply the new version, and start both. SETUP's step 3 has an admin take a
   `pg_dump` by hand, onto their own machine.
@@ -11,8 +11,7 @@
   - #244: Garage's volume and disk alert (was Q11);
   - #169: pushes go through a port-forward;
   - #166: the production cluster and its burn-in.
-- **Recommended answers** to Q26 and later are written into the design. Each is marked with
-  its number, e.g. (Q26).
+- **Decisions** are marked in the design by their number, e.g. (Q26).
 
 ## Rationale
 
@@ -80,6 +79,12 @@
 - **Q24:** `backup` and `restore` take `--context` too.
 - **Q25:** two PRs: backups (`feat/backups`), then the upgrade, rollback and production
   commands (`feat/prod-commands`).
+- **Q26:** release history lives in a ConfigMap `pedagog-releases` in `pedagog-system`, written
+  by `upgrade` and `rollback`.
+- **Q27:** `rollback` renders the old commit's overlay from git, in a worktree, with today's
+  site values applied as a patch. It refuses if the patch doesn't apply.
+- **Q28:** a safety backup (database and objects) is taken before every restore and rollback.
+- **Q29:** `kind-rollback-check` runs in the nightly e2e.
 
 ## What a backup brings back
 
@@ -490,26 +495,7 @@
 
 ## Open questions
 
-26. **Release history in a ConfigMap `pedagog-releases`** in `pedagog-system`, written by
-    `upgrade` and `rollback` (from, to, time, backup, migrations). Alternatives:
-    - annotations on the api Deployment: lost on re-apply, and holds one step only;
-    - a file on the admin's machine: lost with the machine, or with another admin.
-    Yes?
-27. **Rollback renders the old release's overlay from git,** at its commit, with today's site
-    values applied as a patch (`git diff` of `deploy/overlays/prod/`), and refuses if the patch
-    doesn't apply. Alternatives:
-    - the upgrade stores the exact manifests it applied in the cluster: exact, but cert-manager's
-      and Traefik's CRDs push a ConfigMap past 1 MiB, so it needs splitting or a Garage object;
-    - keep them on the admin's machine: lost with it.
-    Yes?
-28. **Every restore and rollback first takes a `manual` safety backup** of the current state
-    (database and objects), so the restore can itself be undone and deleted newer objects stay
-    recoverable. It costs a dump (about 25–60 s on a Pi) and seconds of copies. Alternative:
-    rely on `pedagog_replaced_<time>` alone, which keeps the database but not objects deleted
-    with `newer=delete`. Yes?
-29. **`kind-rollback-check` in the nightly e2e** builds the previous commit's images (about 10
-    more minutes of CI), so the rollback path is exercised every night. Alternative: unit tests
-    and a dry run only, with the first real rollback at the burn-in (#166). Yes?
+None open: Q26–Q29 were decided on 2026-12-22 (Decisions).
 
 - **New dependencies:** rclone (approved, Q14). Nothing else.
 - **Reminder:** the FERPA and UF notes are a summary, not legal advice. Verify with UF's
