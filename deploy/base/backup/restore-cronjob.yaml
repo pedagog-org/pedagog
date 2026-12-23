@@ -1,0 +1,361 @@
+# Only a template, never scheduled: a restore is
+# `kubectl create job --from=cronjob/postgres-restore restore-<time>`, with what to
+# restore in the ConfigMap postgres-restore (`cargo xtask restore` makes both;
+# docs/SETUP.md, Restoring). Its steps run in order (restore.sh).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: postgres-restore
+  namespace: pedagog-data
+spec:
+  suspend: true
+  schedule: "0 0 31 2 *"
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 7200
+      template:
+        metadata:
+          labels:
+            app: postgres-backup
+            pedagog.io/backup-step: restore
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 70
+            runAsGroup: 70
+            fsGroup: 70
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            - name: plan
+              image: docker.io/rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
+              command: [sh, /scripts/restore.sh, plan]
+              env:
+                - name: BACKUP
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-restore
+                      key: backup
+                - name: MODE
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-restore
+                      key: mode
+                - name: WHAT
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-restore
+                      key: what
+                - name: NEWER
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-restore
+                      key: newer
+                - name: BUCKETS
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-backup-settings
+                      key: buckets
+                - name: HOME
+                  value: /work
+                - name: RCLONE_CONFIG_GARAGE_TYPE
+                  value: s3
+                - name: RCLONE_CONFIG_GARAGE_PROVIDER
+                  value: Other
+                - name: RCLONE_CONFIG_GARAGE_ENDPOINT
+                  value: http://garage-service.pedagog-data.svc:3900
+                - name: RCLONE_CONFIG_GARAGE_REGION
+                  value: garage
+                - name: RCLONE_CONFIG_GARAGE_FORCE_PATH_STYLE
+                  value: "true"
+                - name: RCLONE_S3_NO_CHECK_BUCKET
+                  value: "true"
+                # Reads pedagog-backups, writes the app buckets.
+                - name: RCLONE_CONFIG_GARAGE_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: garage-restore-key
+                      key: access-key-id
+                - name: RCLONE_CONFIG_GARAGE_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: garage-restore-key
+                      key: secret-access-key
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  cpu: "1"
+                  memory: 512Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                - name: work
+                  mountPath: /work
+            - name: database
+              image: postgres:16-alpine
+              command: [sh, /scripts/restore.sh, database]
+              env:
+                - name: BACKUP
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-restore
+                      key: backup
+                - name: MODE
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-restore
+                      key: mode
+                - name: WHAT
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-restore
+                      key: what
+                - name: NEWER
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-restore
+                      key: newer
+                - name: BUCKETS
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-backup-settings
+                      key: buckets
+                - name: PGHOST
+                  value: postgres-service.pedagog-data.svc
+                - name: PGUSER
+                  value: pedagog
+                - name: PGDATABASE
+                  value: pedagog
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: postgres-credentials
+                      key: password
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  cpu: "1"
+                  memory: 512Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                - name: work
+                  mountPath: /work
+            - name: objects
+              image: docker.io/rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
+              command: [sh, /scripts/restore.sh, objects]
+              env:
+                - name: BACKUP
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-restore
+                      key: backup
+                - name: MODE
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-restore
+                      key: mode
+                - name: WHAT
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-restore
+                      key: what
+                - name: NEWER
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-restore
+                      key: newer
+                - name: BUCKETS
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-backup-settings
+                      key: buckets
+                - name: HOME
+                  value: /work
+                - name: RCLONE_CONFIG_GARAGE_TYPE
+                  value: s3
+                - name: RCLONE_CONFIG_GARAGE_PROVIDER
+                  value: Other
+                - name: RCLONE_CONFIG_GARAGE_ENDPOINT
+                  value: http://garage-service.pedagog-data.svc:3900
+                - name: RCLONE_CONFIG_GARAGE_REGION
+                  value: garage
+                - name: RCLONE_CONFIG_GARAGE_FORCE_PATH_STYLE
+                  value: "true"
+                - name: RCLONE_S3_NO_CHECK_BUCKET
+                  value: "true"
+                # Reads pedagog-backups, writes the app buckets.
+                - name: RCLONE_CONFIG_GARAGE_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: garage-restore-key
+                      key: access-key-id
+                - name: RCLONE_CONFIG_GARAGE_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: garage-restore-key
+                      key: secret-access-key
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  cpu: "1"
+                  memory: 512Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                - name: work
+                  mountPath: /work
+            - name: swap
+              image: postgres:16-alpine
+              command: [sh, /scripts/restore.sh, swap]
+              env:
+                - name: BACKUP
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-restore
+                      key: backup
+                - name: MODE
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-restore
+                      key: mode
+                - name: WHAT
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-restore
+                      key: what
+                - name: NEWER
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-restore
+                      key: newer
+                - name: BUCKETS
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-backup-settings
+                      key: buckets
+                - name: PGHOST
+                  value: postgres-service.pedagog-data.svc
+                - name: PGUSER
+                  value: pedagog
+                - name: PGDATABASE
+                  value: pedagog
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: postgres-credentials
+                      key: password
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  cpu: "1"
+                  memory: 512Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                - name: work
+                  mountPath: /work
+          containers:
+            - name: finish
+              image: docker.io/rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
+              command: [sh, /scripts/restore.sh, finish]
+              env:
+                - name: BACKUP
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-restore
+                      key: backup
+                - name: MODE
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-restore
+                      key: mode
+                - name: WHAT
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-restore
+                      key: what
+                - name: NEWER
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-restore
+                      key: newer
+                - name: BUCKETS
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-backup-settings
+                      key: buckets
+                - name: HOME
+                  value: /work
+                - name: RCLONE_CONFIG_GARAGE_TYPE
+                  value: s3
+                - name: RCLONE_CONFIG_GARAGE_PROVIDER
+                  value: Other
+                - name: RCLONE_CONFIG_GARAGE_ENDPOINT
+                  value: http://garage-service.pedagog-data.svc:3900
+                - name: RCLONE_CONFIG_GARAGE_REGION
+                  value: garage
+                - name: RCLONE_CONFIG_GARAGE_FORCE_PATH_STYLE
+                  value: "true"
+                - name: RCLONE_S3_NO_CHECK_BUCKET
+                  value: "true"
+                # Reads pedagog-backups, writes the app buckets.
+                - name: RCLONE_CONFIG_GARAGE_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: garage-restore-key
+                      key: access-key-id
+                - name: RCLONE_CONFIG_GARAGE_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: garage-restore-key
+                      key: secret-access-key
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  cpu: "1"
+                  memory: 512Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                - name: work
+                  mountPath: /work
+          volumes:
+            - name: scripts
+              configMap:
+                name: postgres-backup-scripts
+            - name: work
+              emptyDir:
+                sizeLimit: 5Gi

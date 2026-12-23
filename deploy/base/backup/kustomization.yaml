@@ -1,0 +1,29 @@
+# Backups of the pedagog database and Garage's objects into Garage's
+# `pedagog-backups` bucket: nightly, before each upgrade, and by hand; and the
+# template for restoring one (docs/ARCHITECTURE.md, Backups; docs/SETUP.md,
+# Restoring).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - backup-cronjob.yaml
+  - restore-cronjob.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: pedagog-backup
+configMapGenerator:
+  - name: postgres-backup-scripts
+    namespace: pedagog-data
+    files:
+      - backup.sh
+      - restore.sh
+      - dump.sql
+      - counts.sql
+      - referenced-keys.sql
+  # How many backups of each kind to keep, and the buckets whose objects are copied.
+  - name: postgres-backup-settings
+    namespace: pedagog-data
+    literals:
+      - keep-nightly=14
+      - keep-upgrade=10
+      - keep-manual=5
+      - buckets=pedagog pedagog-workspaces

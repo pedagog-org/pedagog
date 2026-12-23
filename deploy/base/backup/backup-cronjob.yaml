@@ -1,0 +1,145 @@
+# Nightly backups, and the template for every other one: an upgrade runs
+# `kubectl create job --from=cronjob/postgres-backup upgrade-<time>`; the Job's
+# name says what it is (backup.sh). The dump comes first, then the objects.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: postgres-backup
+  namespace: pedagog-data
+spec:
+  schedule: "0 4 * * *"
+  timeZone: America/New_York
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 7200
+      template:
+        metadata:
+          labels:
+            app: postgres-backup
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 70
+            runAsGroup: 70
+            fsGroup: 70
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            - name: dump
+              image: postgres:16-alpine
+              command: [sh, /scripts/backup.sh, dump]
+              env:
+                - name: JOB_NAME
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.labels['job-name']
+                - name: PGHOST
+                  value: postgres-service.pedagog-data.svc
+                - name: PGUSER
+                  value: pedagog
+                - name: PGDATABASE
+                  value: pedagog
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: postgres-credentials
+                      key: password
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  cpu: "1"
+                  memory: 512Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                - name: work
+                  mountPath: /work
+          containers:
+            - name: copy
+              image: docker.io/rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
+              command: [sh, /scripts/backup.sh, copy]
+              env:
+                - name: JOB_NAME
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.labels['job-name']
+                - name: HOME
+                  value: /work
+                - name: BUCKETS
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-backup-settings
+                      key: buckets
+                - name: KEEP_NIGHTLY
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-backup-settings
+                      key: keep-nightly
+                - name: KEEP_UPGRADE
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-backup-settings
+                      key: keep-upgrade
+                - name: KEEP_MANUAL
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres-backup-settings
+                      key: keep-manual
+                - name: RCLONE_CONFIG_GARAGE_TYPE
+                  value: s3
+                - name: RCLONE_CONFIG_GARAGE_PROVIDER
+                  value: Other
+                - name: RCLONE_CONFIG_GARAGE_ENDPOINT
+                  value: http://garage-service.pedagog-data.svc:3900
+                - name: RCLONE_CONFIG_GARAGE_REGION
+                  value: garage
+                - name: RCLONE_CONFIG_GARAGE_FORCE_PATH_STYLE
+                  value: "true"
+                - name: RCLONE_S3_NO_CHECK_BUCKET
+                  value: "true"
+                # Reads the app buckets, writes only pedagog-backups.
+                - name: RCLONE_CONFIG_GARAGE_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: garage-backups-key
+                      key: access-key-id
+                - name: RCLONE_CONFIG_GARAGE_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: garage-backups-key
+                      key: secret-access-key
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  cpu: "1"
+                  memory: 512Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                - name: work
+                  mountPath: /work
+          volumes:
+            - name: scripts
+              configMap:
+                name: postgres-backup-scripts
+            - name: work
+              emptyDir:
+                sizeLimit: 5Gi
