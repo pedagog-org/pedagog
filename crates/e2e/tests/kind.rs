@@ -1634,6 +1634,20 @@ fn terminals_are_recorded(e: &Env) -> Result<String> {
             )
         },
     )?;
+    // VS Code's tab title: the wrapper's command line reads as the program
+    // in front in its terminal.
+    let busy = terminal(id, &[], "sleep 6\nexit\n")?;
+    std::thread::sleep(Duration::from_secs(3));
+    let titles = in_workspace(
+        id,
+        "for p in /proc/[0-9]*; do \
+           if [ \"$(cat $p/comm 2>/dev/null)\" = pedagog ]; then tr '\\0' '\\n' < $p/cmdline | head -n 1; fi; \
+         done",
+    )?;
+    closed(busy)?;
+    require(titles.lines().any(|t| t == "sleep"), || {
+        format!("the wrappers' command lines, for their tabs: {titles:?}")
+    })?;
     // Something to checkpoint, which the record goes with.
     in_workspace(id, "date > /home/student/workspace/e2e-terminals.txt")?;
 
@@ -1699,7 +1713,8 @@ fn terminals_are_recorded(e: &Env) -> Result<String> {
     })?;
     Ok(format!(
         "policy.json locks every terminal to {TERMINAL}, not writable by the student; \
-         VS Code's shell integration works in a recorded terminal (its marks, ours taken out); \
+         VS Code's shell integration works in a recorded terminal (its marks, ours taken out) \
+         and its tab's title follows the program in front; \
          two terminals at once, a task and a program outside one recorded ({} bytes, \
          the 3MB of output kept to its head and tail); the outside list has only the \
          program outside; the end finished the record",
