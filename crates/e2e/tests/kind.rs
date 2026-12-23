@@ -1427,8 +1427,9 @@ fn terminal(id: i64, args: &[&str], input: &str) -> Result<std::process::Child> 
 }
 
 /// A terminal as VS Code opens one with its shell integration (code-server's
-/// own script, `--init-file`, `VSCODE_INJECTION`), `line` typed in it: what
-/// it printed, which has to carry VS Code's marks for that line.
+/// own script, `--init-file`, `VSCODE_INJECTION`, in a pseudo-terminal:
+/// bash reads no `--init-file` without one), `line` typed in it: what it
+/// printed, which has to carry VS Code's marks for that line.
 fn integrated(id: i64, line: &str) -> Result<String> {
     use std::io::Write;
     let script = in_workspace(
@@ -1451,9 +1452,10 @@ fn integrated(id: i64, line: &str) -> Result<String> {
         "--",
         "env",
         "VSCODE_INJECTION=1",
-        TERMINAL,
-        "--init-file",
-        script,
+        "script",
+        "-qfec",
+        &format!("{TERMINAL} --init-file '{script}'"),
+        "/dev/null",
     ])
     .stdin(std::process::Stdio::piped())
     .stdout(std::process::Stdio::piped())
