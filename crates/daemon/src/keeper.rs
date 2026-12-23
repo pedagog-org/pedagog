@@ -283,9 +283,18 @@ impl Files {
     /// there, newest first, while they fit; the copies, all of them.
     pub fn fill_history(&mut self) -> Result<Vec<SnapshotInfo>, Failed> {
         let listed = self.api.list()?;
+        for deleted in listed.iter().filter(|i| i.deleted_at.is_some()) {
+            if let Err(why) = self.history.mark_deleted(deleted) {
+                tracing::info!(snapshot = deleted.id, "a deleted copy's note: {why}");
+            }
+        }
         let mut newest: Vec<&SnapshotInfo> = listed
             .iter()
-            .filter(|i| history::folder(i).is_some() && self.history.of(i.id).is_none())
+            .filter(|i| {
+                i.deleted_at.is_none()
+                    && history::folder(i).is_some()
+                    && self.history.of(i.id).is_none()
+            })
             .collect();
         newest.sort_by_key(|i| std::cmp::Reverse(i.id));
         for info in newest {
@@ -312,7 +321,11 @@ impl Files {
             .into_iter()
             .filter(|i| history::folder(i).is_some())
             .map(|info| LocalSnapshot {
-                path: self.history.of(info.id).map(|p| p.display().to_string()),
+                path: self
+                    .history
+                    .of(info.id)
+                    .or_else(|| self.history.deleted_of(info.id))
+                    .map(|p| p.display().to_string()),
                 info,
             })
             .collect();
@@ -323,6 +336,20 @@ impl Files {
                 .as_ref()
                 .map(|_| self.undo_dir().display().to_string()),
         })
+    }
+
+    /// [`history::plan`], into this workspace.
+    fn plan(
+        &self,
+        from: &Path,
+        want: &[FileEntry],
+        now: &[FileEntry],
+        undo: Option<&Path>,
+    ) -> RestorePlan {
+        RestorePlan {
+            workspace: self.walker.root().display().to_string(),
+            ..history::plan(from, want, now, undo)
+        }
     }
 
     fn undo_dir(&self) -> PathBuf {
@@ -338,7 +365,7 @@ impl Files {
                 .undo
                 .as_ref()
                 .ok_or((404, "there's no restore to undo".to_owned()))?;
-            return Ok(history::plan(&self.undo_dir(), files, &now, None));
+            return Ok(self.plan(&self.undo_dir(), files, &now, None));
         }
         let chosen = [
             req.snapshot.is_some(),
@@ -361,6 +388,15 @@ impl Files {
                     || (req.submission.is_some() && req.submission == i.submission)
             })
             .ok_or((404, "there's no such copy to restore".to_owned()))?;
+        if let Some(at) = &info.deleted_at {
+            return Err((
+                410,
+                format!(
+                    "{}, so its files can't be restored",
+                    history::deleted_said(at)
+                ),
+            ));
+        }
         let info = info.clone();
         if self.history.of(info.id).is_none() {
             self.keep_copy(&info, Room::Any).map_err(|why| (507, why))?;
@@ -381,7 +417,7 @@ impl Files {
             )
             .map_err(|why| (409, why))?;
         self.undo = Some(now.clone());
-        Ok(history::plan(&from, &want, &now, Some(&undo)))
+        Ok(self.plan(&from, &want, &now, Some(&undo)))
     }
 }
 
@@ -1108,6 +1144,40 @@ pub(crate) mod tests {
         };
         assert_eq!(f.restore(&none).unwrap_err().0, 404);
         assert_eq!(f.restore(&RestoreRequest::default()).unwrap_err().0, 400);
+        assert_eq!(
+            plan.workspace,
+            t.0.join("ws").display().to_string(),
+            "what the paths are relative to"
+        );
+    }
+
+    #[test]
+    fn a_copy_an_admin_deleted_is_said_in_history_and_not_restored() {
+        let t = Temp::new("keeper-deleted");
+        let store = Fake::default();
+        let mut f = files(&t, &fake_api(store.clone()), Rules::default());
+        let shared = running();
+        t.write("ws/notes.txt", b"a password");
+        f.final_copy(&shared);
+        let path = f.restorable().unwrap().snapshots[0].path.clone().unwrap();
+        assert!(Path::new(&path).join("notes.txt").exists());
+
+        store.lock().unwrap().copies[0].snapshot.deleted_at = Some("2026-12-22T15:04:00Z".into());
+        let listed = f.restorable().unwrap();
+        let deleted = &listed.snapshots[0];
+        assert_eq!(deleted.path.as_deref(), Some(path.as_str()), "the note's");
+        assert!(!Path::new(&path).join("notes.txt").exists(), "gone");
+        assert!(Path::new(&path).join(history::DELETED).exists());
+        let req = RestoreRequest {
+            attempt: Some(1),
+            ..Default::default()
+        };
+        let (status, why) = f.restore(&req).unwrap_err();
+        assert_eq!(status, 410);
+        assert_eq!(
+            why,
+            "Deleted by an admin on 2026-12-22 15:04 UTC, so its files can't be restored"
+        );
     }
 
     #[test]
