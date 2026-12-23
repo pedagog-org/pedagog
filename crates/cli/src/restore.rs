@@ -2,7 +2,8 @@
 //! `--attempt N`, `--submission N` or `--undo`, restore one. The daemon
 //! keeps the workspace as it is in `~/history/undo` and says what to copy
 //! and remove; this process (the student's) does it, so the files stay
-//! theirs.
+//! theirs. A restore that would overwrite or remove the student's files asks
+//! first, unless `--yes`.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
@@ -18,12 +19,23 @@ fn usage(io: &mut Io, what: &str) -> i32 {
     io.fail(
         what,
         &[],
-        Some("pedagog restore [--attempt N | --submission N | --undo]"),
+        Some("pedagog restore [--attempt N | --submission N | --undo] [--yes]"),
     );
     64
 }
 
-fn request(args: &[String]) -> Result<Option<RestoreRequest>, String> {
+/// What to restore, and whether `--yes` was given.
+fn request(args: &[String]) -> Result<(Option<RestoreRequest>, bool), String> {
+    let yes = args.iter().any(|a| a == "--yes" || a == "-y");
+    let args: Vec<String> = args
+        .iter()
+        .filter(|a| *a != "--yes" && *a != "-y")
+        .cloned()
+        .collect();
+    what(&args).map(|r| (r, yes))
+}
+
+fn what(args: &[String]) -> Result<Option<RestoreRequest>, String> {
     let number = |flag: &str, n: Option<&String>| {
         let n = n.ok_or_else(|| format!("{flag} needs a number"))?;
         n.trim_start_matches('#')
@@ -55,7 +67,7 @@ fn request(args: &[String]) -> Result<Option<RestoreRequest>, String> {
 }
 
 pub fn main(ctx: &Ctx, io: &mut Io, args: &[String]) -> i32 {
-    let req = match request(args) {
+    let (req, yes) = match request(args) {
         Ok(r) => r,
         Err(what) => return usage(io, &what),
     };
@@ -70,16 +82,6 @@ pub fn main(ctx: &Ctx, io: &mut Io, args: &[String]) -> i32 {
             Err(r) => r.fail(io, &|_| None),
         };
     };
-    let body = serde_json::to_vec(&req).unwrap_or_default();
-    let plan = match read!(post(ctx, "/v1/restore", &body, SLOW), RestorePlan) {
-        Ok(p) => p,
-        Err(r) => {
-            return r.fail(io, &|status| {
-                matches!(status, 404 | 410)
-                    .then(|| "`pedagog restore` lists what you can restore".into())
-            });
-        }
-    };
     let what = if req.undo {
         "your files as they were before the last restore".to_owned()
     } else if let Some(n) = req.attempt {
@@ -89,6 +91,41 @@ pub fn main(ctx: &Ctx, io: &mut Io, args: &[String]) -> i32 {
             "submission {}'s workspace",
             req.submission.unwrap_or_default()
         )
+    };
+    if !yes {
+        let preview = RestoreRequest {
+            preview: true,
+            ..req.clone()
+        };
+        let plan = match plan_of(ctx, io, &preview) {
+            Ok(p) => p,
+            Err(status) => return status,
+        };
+        let lost = at_risk(&plan);
+        if !lost.is_empty() {
+            let said = risk_said(&what, &lost);
+            if !io.interactive {
+                return io.fail(
+                    "pedagog restore needs you to confirm",
+                    &[said],
+                    Some("run it in a terminal to be asked, or add --yes"),
+                );
+            }
+            io.say(said);
+            io.say(if req.undo {
+                "Only the last restore can be undone, so this can't be."
+            } else {
+                "They're kept in ~/history/undo first: `pedagog restore --undo` puts them back."
+            });
+            if !io.confirm(&format!("Restore {what}?")) {
+                io.say("Nothing was restored.");
+                return 1;
+            }
+        }
+    }
+    let plan = match plan_of(ctx, io, &req) {
+        Ok(p) => p,
+        Err(status) => return status,
     };
     let problems = apply(&plan);
     if !problems.is_empty() {
@@ -109,6 +146,54 @@ pub fn main(ctx: &Ctx, io: &mut Io, args: &[String]) -> i32 {
         ));
     }
     0
+}
+
+/// `POST /v1/restore`: the plan, or the exit status once the refusal is said.
+fn plan_of(ctx: &Ctx, io: &mut Io, req: &RestoreRequest) -> Result<RestorePlan, i32> {
+    let body = serde_json::to_vec(req).unwrap_or_default();
+    read!(post(ctx, "/v1/restore", &body, SLOW), RestorePlan).map_err(|r| {
+        r.fail(io, &|status| {
+            matches!(status, 404 | 410)
+                .then(|| "`pedagog restore` lists what you can restore".into())
+        })
+    })
+}
+
+/// The student's files the plan would overwrite or remove, by how: a file
+/// it writes that isn't in the workspace yet loses nothing.
+fn at_risk(plan: &RestorePlan) -> Vec<(&str, &'static str)> {
+    let root = Path::new(&plan.workspace);
+    let mut out: Vec<(&str, &'static str)> = plan
+        .write
+        .iter()
+        .filter(|p| inside(root, p).is_some_and(|at| at.symlink_metadata().is_ok()))
+        .map(|p| (p.as_str(), "overwrite"))
+        .chain(plan.remove.iter().map(|p| (p.as_str(), "remove")))
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+const NAMED: usize = 5;
+
+/// "Restoring … would overwrite 2 of your files and remove 1: a.py, …".
+fn risk_said(what: &str, lost: &[(&str, &str)]) -> String {
+    let hows: Vec<String> = ["overwrite", "remove"]
+        .into_iter()
+        .map(|how| (how, lost.iter().filter(|l| l.1 == how).count()))
+        .filter(|(_, k)| *k > 0)
+        .map(|(how, k)| format!("{how} {k}"))
+        .collect();
+    let names: Vec<&str> = lost.iter().take(NAMED).map(|l| l.0).collect();
+    let more = match lost.len().saturating_sub(NAMED) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    format!(
+        "Restoring {what} would {} of your files: {}{more}.",
+        hows.join(" and "),
+        names.join(", "),
+    )
 }
 
 fn name(s: &LocalSnapshot) -> (String, String) {
@@ -276,7 +361,7 @@ mod tests {
         })
         .to_string();
         let d = fake(Box::new(move |_, _, _| (200, plan.clone())));
-        let mut term = Term::new("");
+        let mut term = Term::new("y\n");
         let args = ["--attempt".to_owned(), "1".to_owned()];
         assert_eq!(main(&d.ctx, &mut term.io(), &args), 0, "{}", term.err());
         assert_eq!(t.read("ws/main.py").as_deref(), Some("v1"));
@@ -290,13 +375,109 @@ mod tests {
         );
         assert_eq!(
             term.out(),
-            "Restored attempt 1's final files: 2 files written, 1 file removed.\n\
+            "Restoring attempt 1's final files would overwrite 1 and remove 1 of your files: \
+             main.py, scratch/new.py.\n\
+             They're kept in ~/history/undo first: `pedagog restore --undo` puts them back.\n\
+             Restore attempt 1's final files? [y/N] \
+             Restored attempt 1's final files: 2 files written, 1 file removed.\n\
              Your files as they were are in /home/student/history/undo; \
              `pedagog restore --undo` puts them back.\n"
         );
+        let bodies: Vec<String> = d
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|a| a.2.clone())
+            .collect();
         assert_eq!(
-            d.asked.lock().unwrap()[0].2,
-            r#"{"snapshot":null,"attempt":1,"submission":null,"undo":false}"#
+            bodies,
+            [
+                r#"{"snapshot":null,"attempt":1,"submission":null,"undo":false,"preview":true}"#,
+                r#"{"snapshot":null,"attempt":1,"submission":null,"undo":false,"preview":false}"#
+            ],
+            "asked before anything is kept in undo"
+        );
+    }
+
+    fn plan_over(t: &Temp) -> String {
+        serde_json::json!({
+            "workspace": t.0.join("ws"),
+            "from": t.0.join("history/submit"),
+            "write": ["main.py", "new.py"],
+            "remove": [],
+            "undo": null,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn a_restore_that_would_lose_changes_asks_first() {
+        let t = Temp::new("restore-ask");
+        t.write("history/submit/main.py", "v1", 0o444);
+        t.write("history/submit/new.py", "new", 0o444);
+        t.write("ws/main.py", "v2", 0o644);
+        let plan = plan_over(&t);
+        let d = fake(Box::new(move |_, _, _| (200, plan.clone())));
+        let args = ["--submission".to_owned(), "14".to_owned()];
+
+        let mut term = Term::new("n\n");
+        assert_eq!(main(&d.ctx, &mut term.io(), &args), 1);
+        assert!(
+            term.out().ends_with("[y/N] Nothing was restored.\n"),
+            "{}",
+            term.out()
+        );
+        assert_eq!(t.read("ws/main.py").as_deref(), Some("v2"), "untouched");
+        assert_eq!(d.asked.lock().unwrap().len(), 1, "only the preview");
+
+        let mut term = Term::new("");
+        term.interactive = false;
+        assert_eq!(main(&d.ctx, &mut term.io(), &args), 1);
+        assert_eq!(
+            term.err(),
+            "error: pedagog restore needs you to confirm\n\
+             \x20 Restoring submission 14's workspace would overwrite 1 of your files: main.py.\n\
+             help: run it in a terminal to be asked, or add --yes\n"
+        );
+        assert_eq!(t.read("ws/main.py").as_deref(), Some("v2"));
+
+        let before = d.asked.lock().unwrap().len();
+        let mut term = Term::new("");
+        term.interactive = false;
+        let yes = [args.as_slice(), &["--yes".to_owned()]].concat();
+        assert_eq!(main(&d.ctx, &mut term.io(), &yes), 0, "{}", term.err());
+        assert_eq!(t.read("ws/main.py").as_deref(), Some("v1"));
+        let asked = d.asked.lock().unwrap();
+        assert_eq!(asked.len(), before + 1, "no preview with --yes");
+        assert!(asked[before].2.ends_with(r#""preview":false}"#));
+    }
+
+    #[test]
+    fn a_restore_that_only_adds_files_doesnt_ask() {
+        let t = Temp::new("restore-adds");
+        t.write("history/submit/main.py", "v1", 0o444);
+        t.write("history/submit/new.py", "new", 0o444);
+        let plan = plan_over(&t);
+        let d = fake(Box::new(move |_, _, _| (200, plan.clone())));
+        let mut term = Term::new("");
+        term.interactive = false;
+        let args = ["--submission".to_owned(), "14".to_owned()];
+        assert_eq!(main(&d.ctx, &mut term.io(), &args), 0, "{}", term.err());
+        assert_eq!(t.read("ws/new.py").as_deref(), Some("new"));
+        assert!(!term.out().contains("[y/N]"));
+    }
+
+    #[test]
+    fn a_long_list_of_lost_files_is_cut_short() {
+        let lost: Vec<(&str, &str)> = ["a", "b", "c", "d", "e", "f", "g"]
+            .into_iter()
+            .map(|p| (p, if p == "g" { "remove" } else { "overwrite" }))
+            .collect();
+        assert_eq!(
+            risk_said("your files as they were before the last restore", &lost),
+            "Restoring your files as they were before the last restore would overwrite 6 and \
+             remove 1 of your files: a, b, c, d, e and 2 more."
         );
     }
 
@@ -362,12 +543,17 @@ mod tests {
 
     #[test]
     fn restore_takes_one_thing_by_number() {
-        let ok = |args: &[&str]| request(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>());
+        let ok = |args: &[&str]| {
+            request(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>()).map(|r| r.0)
+        };
         assert!(ok(&["--undo"]).unwrap().unwrap().undo);
         assert_eq!(
             ok(&["--submission", "#14"]).unwrap().unwrap().submission,
             Some(14)
         );
+        let args = ["-y".to_owned(), "--attempt".to_owned(), "2".to_owned()];
+        let (req, yes) = request(&args).unwrap();
+        assert_eq!((req.unwrap().attempt, yes), (Some(2), true));
         assert!(ok(&["--attempt"]).unwrap_err().contains("needs a number"));
         assert!(
             ok(&["--attempt", "two"])

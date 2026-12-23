@@ -26,7 +26,7 @@ pedagog: your workspace session's command
   pedagog attempts                           your attempts and their submissions
   pedagog end [--yes]                        end your session (it doesn't submit)
   pedagog restore                            what you can restore
-  pedagog restore --attempt N | --submission N | --undo";
+  pedagog restore --attempt N | --submission N | --undo [--yes]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
