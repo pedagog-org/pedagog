@@ -3,6 +3,7 @@
 mod daemon;
 mod marks;
 mod shell;
+mod title;
 
 use std::process::ExitCode;
 

@@ -16,15 +16,18 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pedagog_core::api::{TerminalEvent, TerminalOpen, TerminalOpened, local};
 use rustix::termios::{self, OptionalActions, Termios, Winsize};
 
 use crate::daemon::{self, Note, Opening};
 use crate::marks::{Marks, Utf8};
+use crate::title::{Title, foreground};
 
 const BASH: &str = "/bin/bash";
+/// How often the tab's title follows the program in front, at most.
+const TITLE_EVERY: Duration = Duration::from_millis(100);
 /// After bash exits, output still coming this long (from something it
 /// left running) is the last kept.
 const DRAIN: Duration = Duration::from_millis(100);
@@ -86,6 +89,7 @@ pub fn main(args: &[String]) -> i32 {
                 &t,
                 command,
                 local::ADDR,
+                Title::mine(),
             );
             let _ = std::fs::remove_file(&rc);
             exit.unwrap_or_else(|e| {
@@ -182,13 +186,11 @@ fn parent_of(proc: &Path, pid: u32) -> Option<u32> {
     after.split_whitespace().nth(1)?.parse().ok()
 }
 
+/// The process is `pedagog`, by its name from the kernel (`comm`): a
+/// wrapper's command line reads as what runs in its terminal.
 fn is_shell(proc: &Path, pid: u32) -> bool {
-    let Ok(cmdline) = std::fs::read(proc.join(pid.to_string()).join("cmdline")) else {
-        return false;
-    };
-    let mut args = cmdline.split(|b| *b == 0);
-    let name = args.next().map(|a| Path::new(OsStr::from_bytes(a)));
-    name.and_then(Path::file_name) == Some(OsStr::new("pedagog")) && args.next() == Some(b"shell")
+    std::fs::read_to_string(proc.join(pid.to_string()).join("comm"))
+        .is_ok_and(|comm| comm.trim_end() == "pedagog")
 }
 
 /// A pseudo-terminal: its controlling side and the side bash gets.
@@ -233,7 +235,8 @@ fn now_ms() -> i64 {
 }
 
 /// Run `bash args` in a pseudo-terminal, `input` typed into it and its
-/// output to `output`, recorded as terminal `t`: bash's exit code.
+/// output to `output`, recorded as terminal `t`: bash's exit code. `title`
+/// follows the program in front in bash's terminal.
 #[allow(clippy::too_many_arguments)]
 fn record(
     bash: &str,
@@ -244,6 +247,7 @@ fn record(
     t: &TerminalOpened,
     command: Option<String>,
     addr: &str,
+    mut title: Option<Title>,
 ) -> io::Result<i32> {
     let (main, side) = pty()?;
     let size = if tty {
@@ -291,6 +295,19 @@ fn record(
         let main = main.try_clone()?;
         std::thread::spawn(move || follow_size(&main, size));
     }
+    let front = main.try_clone()?;
+    let mut looked = Instant::now();
+    let mut follow = |title: &mut Option<Title>| {
+        if let Some(t) = title
+            && looked.elapsed() >= TITLE_EVERY
+        {
+            looked = Instant::now();
+            if let Some(name) = foreground(&front) {
+                let _ = t.show(&name);
+            }
+        }
+    };
+    follow(&mut title);
     let (chunks, read) = mpsc::channel();
     let mut from_bash = File::from(main);
     std::thread::spawn(move || {
@@ -320,10 +337,12 @@ fn record(
             Ok(bytes) => {
                 let split = marks.feed(&bytes);
                 keep(output, &split.output, split.commands);
+                follow(&mut title);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let held = marks.idle();
                 keep(output, &held, Vec::new());
+                follow(&mut title);
                 if exited.is_some() {
                     break;
                 }
@@ -414,11 +433,13 @@ mod tests {
         .map(str::to_owned)
     }
 
-    fn fake_proc(dir: &Path, procs: &[(u32, u32, &str)]) {
-        for (pid, ppid, cmdline) in procs {
+    /// Processes: pid, parent, name (`comm`) and command line.
+    fn fake_proc(dir: &Path, procs: &[(u32, u32, &str, &str)]) {
+        for (pid, ppid, comm, cmdline) in procs {
             let d = dir.join(pid.to_string());
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(d.join("stat"), format!("{pid} (x y) S {ppid} 1 1")).unwrap();
+            std::fs::write(d.join("comm"), format!("{comm}\n")).unwrap();
             std::fs::write(d.join("cmdline"), cmdline.replace(' ', "\0")).unwrap();
         }
     }
@@ -429,17 +450,25 @@ mod tests {
         fake_proc(
             &dir,
             &[
-                (9, 1, "node pty-host"),
-                (10, 9, "/opt/pedagog/bin/pedagog shell"),
-                (11, 10, "bash -i"),
-                (12, 11, "/opt/pedagog/bin/pedagog shell"),
-                (20, 9, "/bin/sh /usr/local/bin/pedagog-terminal"),
-                (21, 20, "/opt/pedagog/bin/pedagog shell"),
+                (9, 1, "node", "node pty-host"),
+                // A wrapper, its command line renamed for its tab.
+                (10, 9, "pedagog", "pedagog"),
+                (11, 10, "bash", "/bin/bash -i"),
+                (12, 11, "pedagog", "/opt/pedagog/bin/pedagog shell"),
+                (20, 9, "sh", "/bin/sh /usr/local/lib/pedagog-terminal/bash"),
+                (21, 20, "pedagog", "/opt/pedagog/bin/pedagog shell"),
+                // Only a command line that says so.
+                (30, 9, "python3", "/opt/pedagog/bin/pedagog shell"),
+                (31, 30, "pedagog", "/opt/pedagog/bin/pedagog shell"),
             ],
         );
         assert!(nested(&dir, 12), "typed in a recorded terminal");
         assert!(!nested(&dir, 10), "the terminal's own");
         assert!(!nested(&dir, 21));
+        assert!(
+            !nested(&dir, 31),
+            "under a program that only claims to be one"
+        );
         assert!(!nested(&dir, 99), "gone");
         let d = fake(recording);
         assert_eq!(plan(&d.addr, &dir, 12, &[]), Plan::Bash);
@@ -480,6 +509,15 @@ mod tests {
         args: &[String],
         input: &'static str,
     ) -> (i32, String, Vec<serde_json::Value>) {
+        run_titled(bash, args, input, None)
+    }
+
+    fn run_titled(
+        bash: &str,
+        args: &[String],
+        input: &'static str,
+        title: Option<Title>,
+    ) -> (i32, String, Vec<serde_json::Value>) {
         let d = fake(recording);
         let t = TerminalOpened {
             id: 1,
@@ -497,6 +535,7 @@ mod tests {
             &t,
             command,
             &d.addr,
+            title,
         )
         .unwrap();
         let sent = d
@@ -642,6 +681,59 @@ PS1='\[\e]633;A\a\]$ \[\e]633;B\a\]'
             (&last["closed"], &last["exit"]),
             (&serde_json::json!(true), &serde_json::json!(3))
         );
+    }
+
+    /// argv[0] of this process, as node-pty reads it.
+    fn my_title() -> String {
+        let cmdline = std::fs::read("/proc/self/cmdline").unwrap();
+        let first = cmdline.split(|b| *b == 0).next().unwrap_or_default();
+        String::from_utf8_lossy(first).into_owned()
+    }
+
+    #[test]
+    fn the_wrapper_s_command_line_reads_as_the_program_in_front() {
+        let Some(bash) = bash() else {
+            eprintln!("skipped: no bash 4.4 or later here (it runs in CI)");
+            return;
+        };
+        let Some(title) = Title::mine() else {
+            eprintln!("skipped: no /proc here (it runs in CI)");
+            return;
+        };
+        let before = my_title();
+        let rc = args(&["--norc", "-i"]);
+        let shown = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = shown.clone();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let watching = done.clone();
+        let watcher = std::thread::spawn(move || {
+            while !watching.load(std::sync::atomic::Ordering::Relaxed) {
+                let now = my_title();
+                let mut seen = seen.lock().unwrap();
+                if seen.last() != Some(&now) {
+                    seen.push(now);
+                }
+                drop(seen);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let (exit, out, _) = run_titled(
+            &bash,
+            &rc,
+            "x=$(sleep 1)\nsleep 1\nexec -a e2e-renamed sleep 1\n",
+            Some(title),
+        );
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        watcher.join().unwrap();
+        assert_eq!(exit, 0, "{out}");
+        let shown = shown.lock().unwrap().clone();
+        assert!(shown.contains(&bash), "bash at the prompt: {shown:?}");
+        assert!(
+            shown.iter().any(|t| t == "sleep"),
+            "the program in front: {shown:?}"
+        );
+        assert!(shown.iter().any(|t| t == "e2e-renamed"), "{shown:?}");
+        assert_eq!(my_title(), before, "put back once the terminal closed");
     }
 
     #[test]
