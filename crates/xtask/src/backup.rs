@@ -149,6 +149,14 @@ fn done_name(logs: &str, who: &str) -> Option<String> {
         .map(|n| n.split_whitespace().next().unwrap_or(n).to_owned())
 }
 
+/// The backup a restore's plan found (`latest-*` resolved to its name).
+fn planned_name(logs: &str) -> Option<String> {
+    logs.lines()
+        .find_map(|l| l.strip_prefix("restore: backup "))
+        .and_then(|rest| rest.split(',').next())
+        .map(str::to_owned)
+}
+
 /// How many objects a restore's plan found newer than the backup.
 fn newer_count(logs: &str) -> Option<u64> {
     logs.lines()
@@ -223,7 +231,13 @@ pub(crate) struct Restore {
 }
 
 /// Run one restore Job; its logs.
-fn restore_job(context: &str, r: &Restore, mode: &str, newer: Newer) -> Result<String> {
+fn restore_job(
+    context: &str,
+    backup: &str,
+    r: &Restore,
+    mode: &str,
+    newer: Newer,
+) -> Result<String> {
     let settings = ok(&mut kubectl_in(
         context,
         &[
@@ -232,7 +246,7 @@ fn restore_job(context: &str, r: &Restore, mode: &str, newer: Newer) -> Result<S
             "create",
             "configmap",
             RESTORE_SETTINGS,
-            &format!("--from-literal=backup={}", r.backup),
+            &format!("--from-literal=backup={backup}"),
             &format!("--from-literal=mode={mode}"),
             &format!("--from-literal=what={}", r.what.0),
             &format!("--from-literal=newer={}", newer.as_str()),
@@ -243,7 +257,7 @@ fn restore_job(context: &str, r: &Restore, mode: &str, newer: Newer) -> Result<S
     ))?;
     apply(context, &settings)?;
     let job = job_name(&format!("restore-{mode}"), SystemTime::now());
-    println!("restoring {} ({mode}, {}; {job})", r.backup, r.what.0);
+    println!("restoring {backup} ({mode}, {}; {job})", r.what.0);
     let from = format!("--from=cronjob/{RESTORE_CRONJOB}");
     ok(&mut kubectl_in(
         context,
@@ -277,8 +291,11 @@ fn apply(context: &str, manifest: &str) -> Result<()> {
 /// things are now, restore, and start both again. Returns the check's newer
 /// count.
 pub(crate) fn restore(context: &str, r: &Restore) -> Result<u64> {
-    let checked = restore_job(context, r, "check", Newer::Keep)?;
+    let checked = restore_job(context, &r.backup, r, "check", Newer::Keep)?;
     let newer = newer_count(&checked).unwrap_or(0);
+    // Named, not latest-*: the backup taken before the restore could be the latest.
+    let name =
+        planned_name(&checked).ok_or("the restore check didn't say which backup it found")?;
     if r.check {
         return Ok(newer);
     }
@@ -296,7 +313,7 @@ pub(crate) fn restore(context: &str, r: &Restore) -> Result<u64> {
     let restored = (|| {
         let before = backup(context, Kind::BeforeRestore)?;
         println!("the state before this restore is backup {before}");
-        restore_job(context, r, "swap", what_newer)
+        restore_job(context, &name, r, "swap", what_newer)
     })();
     for ((namespace, deployment), had) in SERVICES.into_iter().zip(replicas) {
         start(context, namespace, deployment, had)?;
@@ -308,7 +325,7 @@ pub(crate) fn restore(context: &str, r: &Restore) -> Result<u64> {
 fn ask_newer(newer: u64) -> Result<Newer> {
     if !std::io::stdin().is_terminal() {
         return Err(format!(
-            "{newer} objects are newer than the backup: say --newer keep or --newer delete"
+            "{newer} objects are newer than the backup, and there's no terminal to ask which to do\nhelp: add `--newer keep` to leave them, or `--newer delete` to remove them"
         ));
     }
     print!("{newer} objects are newer than the backup (counted above). keep or delete? [keep] ");
@@ -330,7 +347,7 @@ fn ask_newer(newer: u64) -> Result<Newer> {
 pub(crate) fn production(context: &str) -> Result<()> {
     if context.starts_with("kind-") {
         return Err(format!(
-            "{context} is a kind cluster: use the kind- form of this command"
+            "{context} is a kind cluster, and this command is for production\nhelp: on kind, use `cargo xtask kind-backup` or `cargo xtask kind-restore`"
         ));
     }
     Ok(())
@@ -341,7 +358,9 @@ pub(crate) fn confirm(context: &str, yes: Option<&str>, doing: &str) -> Result<(
         return Ok(());
     }
     if yes.is_some() {
-        return Err(format!("--yes names another context than {context}"));
+        return Err(format!(
+            "--yes names another context than {context}, so nothing changed\nhelp: --yes takes the context's name: `--yes {context}`"
+        ));
     }
     let server = ok(&mut kubectl_in(
         context,
@@ -364,7 +383,9 @@ pub(crate) fn confirm(context: &str, yes: Option<&str>, doing: &str) -> Result<(
     if line.trim() == context {
         Ok(())
     } else {
-        Err("not confirmed: nothing changed".into())
+        Err(format!(
+            "that isn't {context}, so nothing changed\nhelp: type the context's name exactly, or pass `--yes {context}`"
+        ))
     }
 }
 
@@ -425,6 +446,11 @@ mod tests {
         let plan = "restore: objects in the backup: 5; missing or changed now: 2\nrestore: objects newer than the backup: 12 (keep)\n  12 pedagog/assignments/\n";
         assert_eq!(newer_count(plan), Some(12));
         assert_eq!(newer_count("restore: database: migration=33\n"), None);
+        assert_eq!(
+            planned_name("restore: backup manual/2026-12-23T010124Z, mode check, restoring all\n")
+                .as_deref(),
+            Some("manual/2026-12-23T010124Z")
+        );
     }
 
     #[test]
