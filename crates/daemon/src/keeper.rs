@@ -961,7 +961,11 @@ pub(crate) mod tests {
         use pedagog_core::api::{TerminalEvent, TerminalEvents, TerminalOpen};
         let mut r = r.lock().unwrap();
         let t = r
-            .open(&TerminalOpen { pid, command: None }, "2026-12-21T10:00:00Z")
+            .open(
+                &TerminalOpen { pid, command: None },
+                "2026-12-21T10:00:00Z",
+                None,
+            )
             .unwrap();
         let body = TerminalEvents {
             key: t.key,

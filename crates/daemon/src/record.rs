@@ -30,7 +30,8 @@ const STRAY_MS: i64 = 60_000;
 struct Open {
     key: String,
     terminal: u32,
-    pid: u32,
+    /// Its wrapper (pid, start), if it was `pedagog shell` when it opened.
+    wrapper: Option<(u32, u64)>,
 }
 
 #[derive(Debug)]
@@ -80,8 +81,15 @@ impl Default for Recorder {
 }
 
 impl Recorder {
-    /// `POST /v1/terminals`, at `at` (the server's time).
-    pub fn open(&mut self, req: &TerminalOpen, at: &str) -> Result<TerminalOpened, Refusal> {
+    /// `POST /v1/terminals`, at `at` (the server's time); `start` is the
+    /// wrapper's, if its pid is `pedagog shell` (else nothing is left out of
+    /// the programs outside a terminal for it).
+    pub fn open(
+        &mut self,
+        req: &TerminalOpen,
+        at: &str,
+        start: Option<u64>,
+    ) -> Result<TerminalOpened, Refusal> {
         if self.finished {
             return Err((409, "the attempt has ended".into()));
         }
@@ -103,7 +111,7 @@ impl Recorder {
             Open {
                 key: key.clone(),
                 terminal: id,
-                pid: req.pid,
+                wrapper: start.map(|s| (req.pid, s)),
             },
         );
         self.changes += 1;
@@ -159,9 +167,9 @@ impl Recorder {
         Ok(())
     }
 
-    /// The open terminals' wrappers, by pid.
-    pub fn terminal_pids(&self) -> Vec<u32> {
-        self.open.values().map(|o| o.pid).collect()
+    /// The open terminals' wrappers, by pid and start.
+    pub fn terminal_pids(&self) -> Vec<(u32, u64)> {
+        self.open.values().filter_map(|o| o.wrapper).collect()
     }
 
     /// A program run outside a terminal, started at `at`.
@@ -295,6 +303,7 @@ mod tests {
                     command: None,
                 },
                 "t0",
+                Some(100),
             )
             .unwrap();
         let task = r
@@ -304,6 +313,7 @@ mod tests {
                     command: Some("pytest -q".into()),
                 },
                 "t1",
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -331,9 +341,11 @@ mod tests {
             "a time far from the daemon's is the daemon's"
         );
         assert_eq!(rec.terminals[1].command.as_deref(), Some("pytest -q"));
-        let mut pids = r.terminal_pids();
-        pids.sort();
-        assert_eq!(pids, [10, 11]);
+        assert_eq!(
+            r.terminal_pids(),
+            [(10, 100)],
+            "only a wrapper that was pedagog shell as it opened"
+        );
     }
 
     #[test]
@@ -346,6 +358,7 @@ mod tests {
                     command: None,
                 },
                 "t0",
+                None,
             )
             .unwrap();
         let forged = TerminalEvents {
@@ -381,6 +394,7 @@ mod tests {
                     command: None,
                 },
                 "t5",
+                None,
             )
             .unwrap();
         send(&mut r, &t, vec![out(1000, "new pod\n")]);
@@ -429,7 +443,8 @@ mod tests {
                     pid: 12,
                     command: None
                 },
-                "t11"
+                "t11",
+                None,
             )
             .unwrap_err()
             .0,
