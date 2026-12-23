@@ -18,6 +18,7 @@ patches:
   - path: patches/disk-kind.yaml
   - path: patches/traefik-kind.yaml
   - path: patches/sessions-tls-kind.yaml
+  - path: patches/backup-kind.yaml
 
 images:
   - name: pedagog-jobs
@@ -82,3 +83,15 @@ secretGenerator:
     literals:
       - access-key-id=GK000000000000000000000002
       - secret-access-key=0000000000000000000000000000000000000000000000000000000000000003
+  # Backups (deploy/base/backup): the backups' key reads the app buckets and
+  # writes pedagog-backups; the restore key the other way round.
+  - name: garage-backups-key
+    namespace: pedagog-data
+    literals:
+      - access-key-id=GK000000000000000000000003
+      - secret-access-key=0000000000000000000000000000000000000000000000000000000000000004
+  - name: garage-restore-key
+    namespace: pedagog-data
+    literals:
+      - access-key-id=GK000000000000000000000004
+      - secret-access-key=0000000000000000000000000000000000000000000000000000000000000005
