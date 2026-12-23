@@ -13,7 +13,10 @@
 //! - `GET /api/session/snapshots/{id}` and `GET /api/session/checkpoint`
 //!   (what refills the attempt's volume: its latest checkpoint, else its
 //!   final copy): a [`RestoreManifest`];
-//! - `GET /api/session/snapshots/{id}/blobs/{sha256}`: a file's contents.
+//! - `GET /api/session/snapshots/{id}/blobs/{sha256}`: a file's contents;
+//! - `POST /api/session/submissions` ([`WorkspaceSubmit`]): a submit, its
+//!   `submission_dir`'s files sent to jobs as a `.tar.gz` to grade against
+//!   the attempt's build, and a `submit` copy of the whole workspace.
 //!
 //! What the student may read back follows `view_files`: their running
 //! attempt's copies always, earlier attempts' as the policy says
@@ -24,7 +27,8 @@
 //! A live session's token does all of it. Once the session has stopped,
 //! its attempt's latest session's token still sends the attempt's final
 //! copy (and its contents), until there is one: the daemon's as the attempt
-//! ends, or jobs' final-copy Job's.
+//! ends, or jobs' final-copy Job's; and, for a minute after the end, a
+//! submit made before it.
 
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
@@ -38,19 +42,22 @@ use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
 use pedagog_core::api::{
     DeleteFiles, FileEntry, FilesDeleted, Manifest, OverLimit, RestoreManifest, SnapshotInfo,
-    SnapshotKind, SnapshotReply, SnapshotUpload,
+    SnapshotKind, SnapshotReply, SnapshotUpload, Submitted, WorkspaceSubmit, WorkspaceSubmitReply,
+    WorkspaceSubmitted,
 };
-use pedagog_core::recipe::limits::ViewFiles;
-use pedagog_core::recipe::policy::Rules;
-use pedagog_core::snapshot::{Standing, biggest, files_shown, over_limit};
-use pedagog_store::db::sessions::{AttemptState, Context, StopReason};
+use pedagog_core::clock::{from_millis, millis};
+use pedagog_core::counting::out_of_submissions;
+use pedagog_core::recipe::limits::{Limit, ViewFiles};
+use pedagog_core::recipe::policy::{Rules, spoken};
+use pedagog_core::snapshot::{Standing, biggest, files_shown, over_limit, spoken_size};
+use pedagog_store::db::sessions::{AttemptRow, AttemptState, Context, StopReason};
 use pedagog_store::db::snapshots::{self as db, NewSnapshot, SnapshotRow, Taken};
 use pedagog_store::objects::{Objects, workspace_file_key, workspace_manifest_key};
 use sha2::{Digest, Sha256};
 
 use crate::auth::{CurrentUser, hash_token};
 use crate::error::{ApiError, internal, refused, unauthorized};
-use crate::sessions::{daemon_token, hosts, rfc3339, still_member};
+use crate::sessions::{daemon_token, hosts, now_ms, rfc3339, still_member};
 use crate::state::AppState;
 
 /// The most files one copy may list.
@@ -61,6 +68,8 @@ const LARGEST_FINAL_FILE: u64 = 4 << 30;
 const ONE_PUT: usize = 5 << 20;
 /// Manifests kept in memory, for the restores and history reading them.
 const MANIFESTS_KEPT: usize = 16;
+/// A submit made before the attempt's end is still taken this long after it.
+const SUBMIT_GRACE_MS: i64 = 60_000;
 
 /// Recently read manifests, by key, as the hashes they list.
 #[derive(Clone, Default)]
@@ -107,6 +116,18 @@ impl Holder {
             && !self.taken.stop_checkpoint
     }
 
+    /// Within [`SUBMIT_GRACE_MS`] of its attempt's end, a stopped session
+    /// still sends a submit made before the end.
+    fn in_submit_grace(&self, now_ms: i64) -> bool {
+        !self.live
+            && self.c.attempt.state == AttemptState::Ended
+            && self
+                .c
+                .attempt
+                .ended_ms
+                .is_some_and(|end| now_ms - end <= SUBMIT_GRACE_MS)
+    }
+
     pub(crate) fn live(self) -> Result<Self, ApiError> {
         if self.live {
             Ok(self)
@@ -128,7 +149,12 @@ pub(crate) fn objects(state: &AppState) -> Result<&Objects, ApiError> {
     })
 }
 
-pub(crate) async fn holder(state: &AppState, headers: &HeaderMap) -> Result<Holder, ApiError> {
+fn stopped() -> ApiError {
+    unauthorized("this session has stopped, or the token isn't one")
+}
+
+/// The token's session, live or not, while its student is in the course.
+async fn token_holder(state: &AppState, headers: &HeaderMap) -> Result<Holder, ApiError> {
     let hash = hash_token(&daemon_token(headers)?);
     let (c, taken) = db::by_any_token(&state.pool, &hash)
         .await
@@ -141,13 +167,15 @@ pub(crate) async fn holder(state: &AppState, headers: &HeaderMap) -> Result<Hold
         ));
     }
     let live = c.session.as_ref().is_some_and(|s| s.stopped_ms.is_none());
-    let h = Holder { c, live, taken };
+    Ok(Holder { c, live, taken })
+}
+
+pub(crate) async fn holder(state: &AppState, headers: &HeaderMap) -> Result<Holder, ApiError> {
+    let h = token_holder(state, headers).await?;
     if h.live || h.may_send_final() || h.may_send_stop_checkpoint() {
         Ok(h)
     } else {
-        Err(unauthorized(
-            "this session has stopped, or the token isn't one",
-        ))
+        Err(stopped())
     }
 }
 
@@ -229,20 +257,18 @@ pub async fn upload(
         SnapshotKind::Checkpoint if h.may_send_stop_checkpoint() => h.c,
         _ => h.live()?.c,
     };
+    if body.kind == SnapshotKind::Submit {
+        return Err(refused(
+            StatusCode::BAD_REQUEST,
+            "a submit's copy comes with its submission: POST /api/session/submissions",
+        ));
+    }
     let manifest = checked(body.manifest)?;
     let bytes = manifest.bytes();
-    if body.kind != SnapshotKind::Final {
-        let limit = rules(&c)?.snapshot_limit.get();
-        if bytes > limit {
-            let heavy = biggest(&manifest.files, 5);
-            let over = OverLimit {
-                error: over_limit(bytes, limit, &heavy),
-                bytes,
-                limit,
-                biggest: heavy,
-            };
-            return Ok((StatusCode::PAYLOAD_TOO_LARGE, Json(over)).into_response());
-        }
+    if body.kind != SnapshotKind::Final
+        && let Some(over) = over_snapshot_limit(&manifest, &c)?
+    {
+        return Ok(over);
     }
     let hashes: Vec<String> = manifest
         .files
@@ -262,12 +288,7 @@ pub async fn upload(
         };
         return Ok(Json(reply).into_response());
     }
-    let json = serde_json::to_vec(&manifest).map_err(|e| internal("writing a manifest", e))?;
-    let key = workspace_manifest_key(&hex(&Sha256::digest(&json)));
-    objects
-        .put(&key, json)
-        .await
-        .map_err(|e| internal("storing a manifest", e))?;
+    let key = store_manifest(objects, &manifest).await?;
     let new = NewSnapshot {
         attempt: c.attempt.id,
         kind: &body.kind.to_string(),
@@ -287,6 +308,37 @@ pub async fn upload(
     Ok((StatusCode::CREATED, Json(reply)).into_response())
 }
 
+/// A 413 naming the biggest folders when `manifest` is over the student's
+/// `snapshot_limit`.
+fn over_snapshot_limit(manifest: &Manifest, c: &Context) -> Result<Option<Response>, ApiError> {
+    let bytes = manifest.bytes();
+    let limit = rules(c)?.snapshot_limit.get();
+    if bytes <= limit {
+        return Ok(None);
+    }
+    let heavy = biggest(&manifest.files, 5);
+    let over = OverLimit {
+        error: over_limit(bytes, limit, &heavy),
+        bytes,
+        limit,
+        biggest: heavy,
+    };
+    Ok(Some(
+        (StatusCode::PAYLOAD_TOO_LARGE, Json(over)).into_response(),
+    ))
+}
+
+/// Store `manifest` by its hash: its key.
+async fn store_manifest(objects: &Objects, manifest: &Manifest) -> Result<String, ApiError> {
+    let json = serde_json::to_vec(manifest).map_err(|e| internal("writing a manifest", e))?;
+    let key = workspace_manifest_key(&hex(&Sha256::digest(&json)));
+    objects
+        .put(&key, json)
+        .await
+        .map_err(|e| internal("storing a manifest", e))?;
+    Ok(key)
+}
+
 /// `PUT /api/session/blobs/{sha256}`: one file's contents. They're checked
 /// against the hash, and limited to the student's `snapshot_limit` (a
 /// final copy's, to [`LARGEST_FINAL_FILE`]).
@@ -297,14 +349,19 @@ pub async fn put_blob(
     body: Body,
 ) -> Result<Response, ApiError> {
     let objects = objects(&state)?.clone();
-    let h = holder(&state, &headers).await?;
+    let h = token_holder(&state, &headers).await?;
+    let sends =
+        h.live || h.may_send_final() || h.may_send_stop_checkpoint() || h.in_submit_grace(now_ms());
+    if !sends {
+        return Err(stopped());
+    }
     if !is_hash(&sha256) {
         return Err(refused(StatusCode::BAD_REQUEST, "that isn't a SHA-256"));
     }
-    let largest = if h.live || h.may_send_stop_checkpoint() {
-        rules(&h.c)?.snapshot_limit.get()
-    } else {
+    let largest = if h.may_send_final() {
         LARGEST_FINAL_FILE
+    } else {
+        rules(&h.c)?.snapshot_limit.get()
     };
     let stored = db::missing(&state.pool, std::slice::from_ref(&sha256))
         .await
@@ -385,6 +442,211 @@ pub async fn put_blob(
     .await
     .map_err(|e| internal("recording contents", e))?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// When a submit counts (ms): now, from a running attempt's live session;
+/// or, within [`SUBMIT_GRACE_MS`] of the attempt's end, when it was made
+/// (`submitted_ms`), if that was before the end.
+fn submit_counts_at(
+    live: bool,
+    a: &AttemptRow,
+    submitted_ms: Option<i64>,
+    now_ms: i64,
+) -> Result<i64, ApiError> {
+    if a.state != AttemptState::Ended {
+        return if live { Ok(now_ms) } else { Err(stopped()) };
+    }
+    let ended = refused(StatusCode::CONFLICT, "this attempt has ended");
+    let Some(end) = a.ended_ms.filter(|end| now_ms - end <= SUBMIT_GRACE_MS) else {
+        return Err(ended);
+    };
+    match submitted_ms {
+        Some(at) if at <= end => Ok(at),
+        _ => Err(ended),
+    }
+}
+
+/// `submission`'s files, with their contents in the same order, as a
+/// `.tar.gz` (executable bits kept), what jobs' intake reads.
+fn tar_gz(submission: &[FileEntry], contents: Vec<Vec<u8>>) -> std::io::Result<Vec<u8>> {
+    let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut tar = tar::Builder::new(gz);
+    for (f, bytes) in submission.iter().zip(contents) {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(bytes.len() as u64);
+        header.set_mode(if f.executable { 0o755 } else { 0o644 });
+        tar.append_data(&mut header, &f.path, bytes.as_slice())?;
+    }
+    tar.into_inner()?.finish()
+}
+
+/// `POST /api/session/submissions`: a submit from the workspace. Once the
+/// api has every file's contents, `submission_dir`'s files go to jobs, which
+/// grades them against the attempt's build, and the workspace's snapshot is
+/// kept as the submission's `submit` copy.
+pub async fn submit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<WorkspaceSubmit>,
+) -> Result<Response, ApiError> {
+    let objects = objects(&state)?;
+    let h = token_holder(&state, &headers).await?;
+    let submitted_ms = match body.submitted_at.as_deref() {
+        Some(text) => Some(
+            time::OffsetDateTime::parse(
+                text.trim(),
+                &time::format_description::well_known::Rfc3339,
+            )
+            .map(millis)
+            .map_err(|_| {
+                refused(
+                    StatusCode::BAD_REQUEST,
+                    format!("submitted_at: {text:?} isn't an RFC 3339 time"),
+                )
+            })?,
+        ),
+        None => None,
+    };
+    let counted_ms = submit_counts_at(h.live, &h.c.attempt, submitted_ms, now_ms())?;
+    let c = h.c;
+    let snapshot = checked(body.snapshot)?;
+    let submission = checked(body.submission)?;
+    if submission.files.is_empty() {
+        return Err(refused(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "nothing to submit: the submission folder has no files",
+        ));
+    }
+    if let Some(over) = over_snapshot_limit(&snapshot, &c)? {
+        return Ok(over);
+    }
+    let most = u64::try_from(state.config.max_upload_bytes).unwrap_or(u64::MAX);
+    if submission.bytes() > most {
+        return Err(refused(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "the submission is {}, more than the {} one takes",
+                spoken_size(submission.bytes()),
+                spoken_size(most)
+            ),
+        ));
+    }
+    let per_attempt = rules(&c)?.submissions_per_attempt;
+    let used = pedagog_store::db::submissions::submissions_of_attempt(&state.pool, c.attempt.id)
+        .await
+        .map_err(|e| internal("counting the attempt's submissions", e))?;
+    if let Some(why) = out_of_submissions(per_attempt, used) {
+        return Err(refused(StatusCode::CONFLICT, why));
+    }
+    let hashes: Vec<String> = snapshot
+        .files
+        .iter()
+        .chain(&submission.files)
+        .map(|f| f.sha256.clone())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let mut missing = db::missing(&state.pool, &hashes)
+        .await
+        .map_err(|e| internal("checking the stored contents", e))?;
+    if !missing.is_empty() {
+        missing.sort();
+        let reply = WorkspaceSubmitReply {
+            missing,
+            submitted: None,
+        };
+        return Ok(Json(reply).into_response());
+    }
+
+    let mut contents = Vec::with_capacity(submission.files.len());
+    for f in &submission.files {
+        let bytes = objects
+            .get(&workspace_file_key(&f.sha256))
+            .await
+            .map_err(|e| internal("reading the submission's files", e))?;
+        contents.push(bytes);
+    }
+    let files = submission.files.clone();
+    let archive = tokio::task::spawn_blocking(move || tar_gz(&files, contents))
+        .await
+        .map_err(|e| internal("packing the submission", e))?
+        .map_err(|e| internal("packing the submission", e))?;
+    let counted_at = rfc3339(counted_ms).unwrap_or_default();
+    let url = format!(
+        "{}/internal/attempts/{}/submissions?at={}",
+        state.config.jobs_url,
+        c.attempt.id,
+        crate::submissions::encode(&counted_at)
+    );
+    let reply = state
+        .jobs
+        .post(url)
+        .header(axum::http::header::CONTENT_TYPE, "application/gzip")
+        .body(archive)
+        .send()
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "jobs is unreachable");
+            refused(
+                StatusCode::BAD_GATEWAY,
+                "the grading service is unreachable",
+            )
+        })?;
+    let status = StatusCode::from_u16(reply.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let text = reply
+        .text()
+        .await
+        .map_err(|e| internal("reading the grading service's reply", e))?;
+    if !status.is_success() {
+        let json = [(axum::http::header::CONTENT_TYPE, "application/json")];
+        return Ok((status, json, text).into_response());
+    }
+    let submitted: Submitted = serde_json::from_str(&text)
+        .map_err(|e| internal("reading the grading service's reply", e))?;
+
+    let key = store_manifest(objects, &snapshot).await?;
+    let new = NewSnapshot {
+        attempt: c.attempt.id,
+        kind: &SnapshotKind::Submit.to_string(),
+        manifest: &key,
+        files: i32::try_from(snapshot.files.len()).unwrap_or(i32::MAX),
+        bytes: i64::try_from(snapshot.bytes()).unwrap_or(i64::MAX),
+        submission: Some(submitted.submission_id),
+    };
+    let row = db::record(&state.pool, &new)
+        .await
+        .map_err(|e| internal("recording the submit's copy", e))?
+        .ok_or_else(|| internal("recording the submit's copy", "refused"))?;
+    let used = pedagog_store::db::submissions::submissions_of_attempt(&state.pool, c.attempt.id)
+        .await
+        .map_err(|e| internal("counting the attempt's submissions", e))?;
+    let a = pedagog_store::db::assignments::assignment_by_id(&state.pool, c.attempt.assignment_id)
+        .await
+        .map_err(|e| internal("reading the assignment", e))?
+        .ok_or_else(|| internal("reading the assignment", "missing"))?;
+    let dates = crate::policy::policy_of(&state, &a)
+        .await?
+        .dates_for(Some(c.attempt.user_id));
+    tracing::info!(
+        course = %c.course_id, assignment = %c.slug, attempt = c.attempt.id,
+        submission = submitted.submission_id, "workspace submit accepted"
+    );
+    let done = WorkspaceSubmitted {
+        submitted,
+        counted_at,
+        late: dates.late_by(from_millis(counted_ms)).map(spoken),
+        snapshot: info(&row, &c)?,
+        submissions_left: match per_attempt {
+            Limit::Max(n) => Some(n.saturating_sub(u32::try_from(used).unwrap_or(u32::MAX))),
+            Limit::Unlimited => None,
+        },
+    };
+    let reply = WorkspaceSubmitReply {
+        missing: Vec::new(),
+        submitted: Some(done),
+    };
+    Ok((StatusCode::CREATED, Json(reply)).into_response())
 }
 
 /// `GET /api/session/snapshots`: the student's copies at this assignment.
@@ -614,7 +876,7 @@ pub(crate) mod tests {
     use pedagog_store::db::sessions as store;
     use sqlx::PgPool;
 
-    use crate::testing::{get, json, login, post, serve_sessions};
+    use crate::testing::{JobsSeen, get, json, login, post, serve_sessions_jobs};
 
     const LAB: &str = "/courses/cop3502-f26/assignments/lab";
 
@@ -684,6 +946,15 @@ pub(crate) mod tests {
         pool: &PgPool,
         policy: Option<serde_json::Value>,
     ) -> (String, i64, Outbox) {
+        let (url, id, outbox, _) = alices_session_seen(pool, policy).await;
+        (url, id, outbox)
+    }
+
+    /// [`alices_session_signed_in`], and what the stand-in jobs was asked.
+    async fn alices_session_seen(
+        pool: &PgPool,
+        policy: Option<serde_json::Value>,
+    ) -> (String, i64, Outbox, JobsSeen) {
         crate::sessions::tests::lab(pool, 120, 60).await.unwrap();
         if let Some(p) = policy {
             sqlx::query(
@@ -694,7 +965,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         }
-        let (url, _, outbox) = serve_sessions(pool.clone(), true).await;
+        let (url, outbox, seen) = serve_sessions_jobs(pool.clone()).await;
         let alice = login(&url, &outbox, "alice@ufl.edu").await;
         let s = json(
             post(
@@ -710,7 +981,7 @@ pub(crate) mod tests {
         store::set_token(pool, id, &hash_token("daemon-token"))
             .await
             .unwrap();
-        (url, id, outbox)
+        (url, id, outbox, seen)
     }
 
     type Outbox = std::sync::Arc<std::sync::Mutex<Vec<crate::mail::Mail>>>;
@@ -891,9 +1162,9 @@ pub(crate) mod tests {
         let (url, id, outbox) = alices_session_signed_in(&pool, None).await;
         let t = "daemon-token";
         let files = [entry("notes.txt", b"my password")];
-        snapshot(&url, t, "submit", &files).await;
+        snapshot(&url, t, "checkpoint", &files).await;
         put(&url, t, b"my password").await;
-        assert_eq!(snapshot(&url, t, "submit", &files).await.0, 201);
+        assert_eq!(snapshot(&url, t, "checkpoint", &files).await.0, 201);
         let attempt = store::session(&pool, id).await?.unwrap().attempt.id;
         set_role(&pool, "admin@ufl.edu", pedagog_store::GlobalRole::Admin).await?;
         let admin = login(&url, &outbox, "admin@ufl.edu").await;
@@ -992,7 +1263,7 @@ pub(crate) mod tests {
             entry("main.py", b"print(2)\n"),
             entry("src/a.py", b"a = 1\n"),
         ];
-        let (_, reply) = snapshot(&url, t, "submit", &changed).await;
+        let (_, reply) = snapshot(&url, t, "checkpoint", &changed).await;
         assert_eq!(reply["missing"], serde_json::json!([sha(b"print(2)\n")]));
 
         // Restoring: the list, the manifest and the contents.
@@ -1100,10 +1371,6 @@ pub(crate) mod tests {
             "{over}"
         );
         assert_eq!(
-            snapshot(&url, "daemon-token", "submit", &files).await.0,
-            413
-        );
-        assert_eq!(
             put(&url, "daemon-token", &[b'y'; 1001]).await,
             413,
             "one file over it too"
@@ -1183,5 +1450,213 @@ pub(crate) mod tests {
             "one: the token is done"
         );
         Ok(())
+    }
+    /// What jobs records for attempt `attempt`'s submission (the stand-in
+    /// jobs answers as submission 1, so the row must exist).
+    async fn jobs_recorded(pool: &PgPool, attempt: i64) -> i64 {
+        use pedagog_store::db::submissions::{NewSubmission, record_workspace_submission};
+        let a = store::attempt(pool, attempt)
+            .await
+            .unwrap()
+            .unwrap()
+            .attempt;
+        record_workspace_submission(
+            pool,
+            &NewSubmission {
+                assignment_id: a.assignment_id,
+                user_id: a.user_id,
+                submitted_by: None,
+                staff: false,
+                counted_at: None,
+                build_id: a.build_id.unwrap(),
+                source: pedagog_store::SubmissionSource::Workspace,
+                tree_hash: "t",
+                object_key: "k",
+                size_bytes: 1,
+                receipt: "{}",
+                activate: false,
+                attempt: false,
+            },
+            attempt,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .submission_id
+    }
+
+    async fn submit(
+        url: &str,
+        snapshot: &[serde_json::Value],
+        submission: &[serde_json::Value],
+        submitted_at: Option<String>,
+    ) -> (u16, serde_json::Value) {
+        let r = post(
+            &format!("{url}/session/submissions"),
+            serde_json::json!({
+                "snapshot": {"files": snapshot},
+                "submission": {"files": submission},
+                "submitted_at": submitted_at,
+            }),
+            Some("daemon-token"),
+        )
+        .await;
+        let status = r.status().as_u16();
+        (status, r.json().await.unwrap_or_default())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn a_submit_sends_its_files_to_jobs_and_keeps_the_workspace(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        let policy = serde_json::json!({"workspace": {"submissions_per_attempt": 2}});
+        let (url, id, _, seen) = alices_session_seen(&pool, Some(policy)).await;
+        let attempt = store::session(&pool, id).await?.unwrap().attempt.id;
+        let t = "daemon-token";
+        let workspace = [entry("notes.txt", b"n"), entry("src/main.py", b"print(1)")];
+        let mut run = entry("run.sh", b"#!/bin/sh");
+        run["executable"] = true.into();
+        let files = [entry("main.py", b"print(1)"), run];
+
+        let (status, reply) = submit(&url, &workspace, &files, None).await;
+        assert_eq!(status, 200, "{reply}");
+        let mut want = vec![sha(b"n"), sha(b"print(1)"), sha(b"#!/bin/sh")];
+        want.sort();
+        assert_eq!(reply["missing"], serde_json::json!(want), "each once");
+        for c in [&b"n"[..], b"print(1)", b"#!/bin/sh"] {
+            assert_eq!(put(&url, t, c).await, 204);
+        }
+        let sub = jobs_recorded(&pool, attempt).await;
+        assert_eq!(sub, 1, "what the stand-in jobs answers");
+
+        let (status, reply) = submit(&url, &workspace, &files, None).await;
+        assert_eq!(status, 201, "{reply}");
+        let done = &reply["submitted"];
+        assert_eq!(done["submission_id"], 1);
+        assert_eq!(done["files"], serde_json::json!(["main.py", "run.sh"]));
+        assert_eq!(done["snapshot"]["kind"], "submit");
+        assert_eq!(done["snapshot"]["submission"], 1);
+        assert_eq!(done["snapshot"]["files"], 2, "the whole workspace");
+        assert_eq!(done["submissions_left"], 1);
+        assert!(done["counted_at"].as_str().is_some_and(|t| !t.is_empty()));
+        let (asked, _) = seen.lock().unwrap().last().cloned().unwrap();
+        assert!(
+            asked.starts_with(&format!("/internal/attempts/{attempt}/submissions?at=")),
+            "{asked}"
+        );
+        assert!(
+            asked.ends_with(" main.py=print(1),run.sh*=#!/bin/sh"),
+            "submission_dir's files, executable bits kept: {asked}"
+        );
+        let copy: String =
+            sqlx::query_scalar("SELECT kind FROM workspace_snapshots WHERE submission_id = 1")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(copy, "submit");
+
+        jobs_recorded(&pool, attempt).await;
+        let (status, reply) = submit(&url, &workspace, &files, None).await;
+        assert_eq!(status, 409);
+        assert_eq!(
+            reply["error"],
+            "you've submitted 2 times this attempt, which is all it takes"
+        );
+        let (status, _) = submit(&url, &workspace, &[], None).await;
+        assert_eq!(status, 422, "nothing to submit");
+        assert_eq!(
+            snapshot(&url, t, "submit", &workspace).await.0,
+            400,
+            "a submit's copy comes only with its submission"
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn a_submit_over_the_snapshot_limit_submits_nothing(pool: PgPool) -> sqlx::Result<()> {
+        let policy = serde_json::json!({"workspace": {"snapshot_limit": "1KB"}});
+        let (url, _, _, seen) = alices_session_seen(&pool, Some(policy)).await;
+        let workspace = [entry("data/big.csv", &[b'x'; 2000])];
+        let files = [entry("main.py", b"print(1)")];
+        let before = seen.lock().unwrap().len();
+        let (status, over) = submit(&url, &workspace, &files, None).await;
+        assert_eq!(status, 413, "{over}");
+        assert_eq!(over["limit"], 1000);
+        assert_eq!(seen.lock().unwrap().len(), before, "jobs never asked");
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn a_submit_made_before_the_end_is_taken_for_a_minute(pool: PgPool) -> sqlx::Result<()> {
+        let (url, id, _, _) = alices_session_seen(&pool, None).await;
+        let attempt = store::session(&pool, id).await?.unwrap().attempt.id;
+        let change = store::Change {
+            actor: None,
+            details: "{}",
+        };
+        store::end(&pool, attempt, store::EndedHow::Time, None, change).await?;
+        let end = store::attempt(&pool, attempt)
+            .await?
+            .unwrap()
+            .attempt
+            .ended_ms
+            .unwrap();
+        let files = [entry("main.py", b"just in time")];
+        let (status, _) = submit(&url, &files, &files, None).await;
+        assert_eq!(status, 409, "when it was made is unknown");
+        let after = rfc3339(end + 1000);
+        assert_eq!(submit(&url, &files, &files, after).await.0, 409);
+        let before = rfc3339(end - 5000);
+        let (status, reply) = submit(&url, &files, &files, before.clone()).await;
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(
+            put(&url, "daemon-token", b"just in time").await,
+            204,
+            "its contents too"
+        );
+        jobs_recorded(&pool, attempt).await;
+        let (status, reply) = submit(&url, &files, &files, before.clone()).await;
+        assert_eq!(status, 201, "{reply}");
+        assert_eq!(
+            reply["submitted"]["counted_at"].as_str(),
+            before.as_deref(),
+            "counted when it was made"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_submit_counts_now_or_when_made_just_before_the_end() {
+        let a = |state, ended_ms| AttemptRow {
+            id: 1,
+            assignment_id: 1,
+            user_id: 1,
+            number: 1,
+            build_id: Some(1),
+            state,
+            ready_ms: Some(0),
+            added_minutes: 0,
+            end_override_ms: None,
+            paused_remaining_ms: None,
+            pending_ms: None,
+            ended_ms,
+            ended_how: None,
+            message: None,
+        };
+        let running = a(AttemptState::Running, None);
+        assert_eq!(
+            submit_counts_at(true, &running, Some(5), 100).ok(),
+            Some(100)
+        );
+        assert!(
+            submit_counts_at(false, &running, None, 100).is_err(),
+            "stopped"
+        );
+        let ended = a(AttemptState::Ended, Some(100_000));
+        let at = |submitted, now| submit_counts_at(false, &ended, submitted, now).ok();
+        assert_eq!(at(Some(99_000), 130_000), Some(99_000));
+        assert_eq!(at(Some(100_000), 160_000), Some(100_000), "60 s in");
+        assert_eq!(at(Some(99_000), 160_001), None, "over a minute later");
+        assert_eq!(at(Some(100_001), 101_000), None, "made after the end");
+        assert_eq!(at(None, 101_000), None);
     }
 }

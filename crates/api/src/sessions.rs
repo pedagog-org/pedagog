@@ -62,7 +62,7 @@ pub(crate) fn hosts(state: &AppState) -> Result<&SessionHosts, ApiError> {
         .ok_or_else(|| refused(StatusCode::NOT_FOUND, "workspace sessions are off"))
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     millis(OffsetDateTime::now_utc())
 }
 

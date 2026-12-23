@@ -47,7 +47,7 @@ pub(crate) fn lateness(dates: &Dates, s: &Submission) -> Option<String> {
 }
 
 /// URL query values: everything but unreserved characters escaped.
-fn encode(s: &str) -> String {
+pub(crate) fn encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {

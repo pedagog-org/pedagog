@@ -134,6 +134,57 @@ async fn stub_jobs() -> (String, JobsSeen) {
             ),
         )
         .route(
+            "/internal/attempts/{attempt}/submissions",
+            // Records the archive's entries ("path", "path*" for executables)
+            // and answers as submission 1.
+            axum::routing::post({
+                let recorded = seen.clone();
+                move |Path(attempt): Path<i64>, RawQuery(q): RawQuery, body: axum::body::Bytes| {
+                    let recorded = recorded.clone();
+                    async move {
+                        use std::io::Read;
+                        let mut archive =
+                            tar::Archive::new(flate2::read::GzDecoder::new(body.as_ref()));
+                        let mut files = Vec::new();
+                        let mut entries = Vec::new();
+                        for e in archive.entries().unwrap() {
+                            let mut e = e.unwrap();
+                            let path = e.path().unwrap().display().to_string();
+                            let x = if e.header().mode().unwrap() & 0o111 != 0 {
+                                "*"
+                            } else {
+                                ""
+                            };
+                            let mut text = String::new();
+                            e.read_to_string(&mut text).unwrap();
+                            entries.push(format!("{path}{x}={text}"));
+                            files.push(path);
+                        }
+                        let path = format!("/internal/attempts/{attempt}/submissions");
+                        let full = q.map(|q| format!("{path}?{q}")).unwrap_or(path);
+                        recorded
+                            .lock()
+                            .unwrap()
+                            .push((format!("{full} {}", entries.join(",")), body.len()));
+                        (
+                            axum::http::StatusCode::CREATED,
+                            axum::Json(pedagog_core::api::Submitted {
+                                submission_id: 1,
+                                run_id: 1,
+                                build_id: 1,
+                                tree_hash: "t".into(),
+                                queue_position: Some(1),
+                                receipt: pedagog_core::api::Receipt {
+                                    files,
+                                    ..Default::default()
+                                },
+                            }),
+                        )
+                    }
+                }
+            }),
+        )
+        .route(
             "/internal/submissions/{id}/archive",
             axum::routing::get(|RawQuery(q): RawQuery| async move {
                 format!("zip {}", q.unwrap_or_default()).into_bytes()
@@ -258,6 +309,16 @@ async fn serve_configured(
     tweak: impl FnOnce(&mut Config),
 ) -> (String, Arc<Mutex<Vec<Mail>>>, JobsSeen) {
     let (url, outbox, seen, _) = serve_internal(pool, tweak).await;
+    (url, outbox, seen)
+}
+
+/// [`serve_sessions`] with sessions on, and what the stand-in jobs was asked.
+pub async fn serve_sessions_jobs(pool: PgPool) -> (String, Arc<Mutex<Vec<Mail>>>, JobsSeen) {
+    let sessions = Some(crate::config::SessionHosts {
+        domain: "ws.localhost".into(),
+        port: Some(18443),
+    });
+    let (url, outbox, seen, _) = serve_internal(pool, |c| c.sessions = sessions).await;
     (url, outbox, seen)
 }
 

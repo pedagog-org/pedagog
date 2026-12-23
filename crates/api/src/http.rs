@@ -253,6 +253,10 @@ fn api(state: AppState) -> Router {
                 .post(files::upload)
                 .layer(DefaultBodyLimit::max(MANIFEST_BODY)),
         )
+        .route(
+            "/session/submissions",
+            post(files::submit).layer(DefaultBodyLimit::max(MANIFEST_BODY)),
+        )
         .route("/session/snapshots/{id}", get(files::show))
         .route(
             "/session/snapshots/{id}/blobs/{sha256}",
