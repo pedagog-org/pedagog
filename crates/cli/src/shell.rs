@@ -38,10 +38,9 @@ const SIZE: Winsize = Winsize {
 pub const BANNER: &str = "This terminal is recorded: its commands and output are kept with your \
                           attempt, and you can read them in ~/history.";
 
-/// The student's `~/.bashrc`, then each command line marked for the record.
+/// After the start-up file, each command line marked for the record.
 /// Read-only, so sourcing `~/.bashrc` again can't turn it off by accident.
-const RC: &str = r#"[ -f ~/.bashrc ] && . ~/.bashrc
-HISTCONTROL=
+const MARKS: &str = r#"HISTCONTROL=
 HISTIGNORE=
 set -o history
 __pedagog_mark() {
@@ -69,11 +68,12 @@ pub fn main(args: &[String]) -> i32 {
             let bash_args = match &command {
                 Some(_) => args.to_vec(),
                 None => {
-                    if let Err(e) = std::fs::write(&rc, RC) {
+                    let (text, bash_args) = interactive(&rc, args);
+                    if let Err(e) = std::fs::write(&rc, text) {
                         eprintln!("pedagog shell: {}: {e}", rc.display());
                     }
                     println!("{BANNER}");
-                    interactive(&rc, args)
+                    bash_args
                 }
             };
             let tty = termios::isatty(io::stdin());
@@ -130,10 +130,33 @@ fn command_of(args: &[String]) -> Option<String> {
     args.get(at + 1).cloned()
 }
 
-fn interactive(rc: &Path, args: &[String]) -> Vec<String> {
+/// An interactive shell's rcfile `rc` (its text) and bash's arguments. The
+/// rcfile reads the start-up file bash was given instead of `~/.bashrc`, as
+/// bash would: VS Code's shell integration comes that way (`--init-file`),
+/// and reads `~/.bashrc` itself.
+fn interactive(rc: &Path, args: &[String]) -> (String, Vec<String>) {
+    let mut init = None;
+    let mut rest = Vec::new();
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
+        match (a.as_str(), args.clone().next()) {
+            ("--init-file" | "--rcfile", Some(file)) => {
+                init = Some(file.clone());
+                args.next();
+            }
+            _ => rest.push(a.clone()),
+        }
+    }
+    let first = match init {
+        Some(file) => {
+            let file = format!("'{}'", file.replace('\'', r"'\''"));
+            format!("[ -r {file} ] && . {file}")
+        }
+        None => "[ -f ~/.bashrc ] && . ~/.bashrc".to_owned(),
+    };
     let mut all = vec!["--rcfile".into(), rc.display().to_string(), "-i".into()];
-    all.extend_from_slice(args);
-    all
+    all.extend(rest);
+    (format!("{first}\n{MARKS}"), all)
 }
 
 /// Under a `pedagog shell` already (its terminal records this one's output).
@@ -494,17 +517,109 @@ mod tests {
             .collect()
     }
 
+    /// An interactive shell given `args`, as `main` runs one.
+    fn shell(
+        bash: &str,
+        args: &[String],
+        input: &'static str,
+    ) -> (i32, String, Vec<serde_json::Value>) {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let rc = std::env::temp_dir().join(format!("pedagog-shell-rc-{}-{n}", std::process::id()));
+        let (text, bash_args) = interactive(&rc, args);
+        std::fs::write(&rc, text).unwrap();
+        let ran = run(bash, &bash_args, input);
+        std::fs::remove_file(&rc).unwrap();
+        ran
+    }
+
+    #[test]
+    fn bash_s_own_start_up_file_is_read_instead_of_bashrc() {
+        let rc = Path::new("/tmp/rc");
+        let (text, bash_args) = interactive(rc, &args(&["--init-file", "/x/it's.sh", "-l"]));
+        assert!(
+            text.starts_with("[ -r '/x/it'\\''s.sh' ] && . '/x/it'\\''s.sh'\n"),
+            "{text}"
+        );
+        assert_eq!(bash_args, args(&["--rcfile", "/tmp/rc", "-i", "-l"]));
+        let (text, bash_args) = interactive(rc, &[]);
+        assert!(
+            text.starts_with("[ -f ~/.bashrc ] && . ~/.bashrc\n"),
+            "{text}"
+        );
+        assert!(text.contains("PS0='$(__pedagog_mark)'"));
+        assert_eq!(bash_args, args(&["--rcfile", "/tmp/rc", "-i"]));
+    }
+
+    /// VS Code's shell integration for bash, by the same means (its
+    /// `--init-file` sources `~/.bashrc`, a DEBUG trap and PROMPT_COMMAND
+    /// send its marks), as the workspace's code-server has it when there is
+    /// one. https://code.visualstudio.com/docs/terminal/shell-integration
+    const VSCODE: &str = r#"if [[ -n "${VSCODE_SHELL_INTEGRATION:-}" ]]; then builtin return; fi
+VSCODE_SHELL_INTEGRATION=1
+if [ "${VSCODE_INJECTION:-}" == "1" ]; then [ -r ~/.bashrc ] && . ~/.bashrc; builtin unset VSCODE_INJECTION; fi
+__vsc_in_command_execution=1
+__vsc_preexec_only() {
+  if [ "$__vsc_in_command_execution" = 0 ]; then
+    __vsc_in_command_execution=1
+    builtin printf '\e]633;E;%s\a\e]633;C\a' "$(builtin history 1 | sed 's/ *[0-9]* *//')"
+  fi
+}
+trap '__vsc_preexec_only "$_"' DEBUG
+__vsc_prompt_cmd() { builtin printf '\e]633;D;%s\a' "$?"; __vsc_in_command_execution=0; }
+PROMPT_COMMAND=__vsc_prompt_cmd
+PS1='\[\e]633;A\a\]$ \[\e]633;B\a\]'
+"#;
+
+    const VSCODE_IN_CODE_SERVER: &str = "/usr/lib/code-server/lib/vscode/out/vs/workbench/contrib/\
+                                         terminal/common/scripts/shellIntegration-bash.sh";
+
+    #[test]
+    fn vs_code_s_shell_integration_works_in_a_recorded_terminal() {
+        let Some(bash) = bash() else {
+            eprintln!("skipped: no bash 4.4 or later here (it runs in CI)");
+            return;
+        };
+        let ours = std::env::temp_dir().join(format!("pedagog-vscode-{}.sh", std::process::id()));
+        std::fs::write(&ours, VSCODE).unwrap();
+        let mut scripts = vec![ours.display().to_string()];
+        if Path::new(VSCODE_IN_CODE_SERVER).exists() {
+            scripts.push(VSCODE_IN_CODE_SERVER.to_owned());
+        }
+        for script in scripts {
+            let (exit, out, sent) = shell(
+                &bash,
+                &args(&["--init-file", &script]),
+                "echo e2e-two\nexit\n",
+            );
+            assert_eq!(exit, 0, "{script}: {out:?}");
+            for mark in [
+                "\x1b]633;A",
+                "\x1b]633;C",
+                "\x1b]633;D",
+                "\x1b]633;E;echo e2e-two",
+            ] {
+                assert!(out.contains(mark), "{script}: {mark:?} not in {out:?}");
+            }
+            assert!(!out.contains("\x1b]6973"), "{script}: {out:?}");
+            assert_eq!(
+                events(&sent, "command", "line"),
+                ["echo e2e-two", "exit"],
+                "{script}"
+            );
+        }
+        std::fs::remove_file(&ours).unwrap();
+    }
+
     #[test]
     fn a_shell_s_commands_and_output_are_recorded_and_the_marks_taken_out() {
         let Some(bash) = bash() else {
             eprintln!("skipped: no bash 4.4 or later here (it runs in CI)");
             return;
         };
-        let rc = std::env::temp_dir().join(format!("pedagog-shell-rc-{}", std::process::id()));
-        std::fs::write(&rc, RC).unwrap();
         let input = " echo e2e-one\necho e2e-one\nfor i in 1 2; do\necho n$i; done\nexit 3\n";
-        let (exit, out, sent) = run(&bash, &interactive(&rc, &[]), input);
-        std::fs::remove_file(&rc).unwrap();
+        let (exit, out, sent) = shell(&bash, &[], input);
         assert_eq!(exit, 3, "{out}");
         assert!(!out.contains("\x1b]6973"), "{out:?}");
         let commands = events(&sent, "command", "line");
@@ -552,10 +667,7 @@ mod tests {
             eprintln!("skipped: no bash 4.4 or later here (it runs in CI)");
             return;
         };
-        let rc = std::env::temp_dir().join(format!("pedagog-shell-eof-{}", std::process::id()));
-        std::fs::write(&rc, RC).unwrap();
-        let (exit, out, _) = run(&bash, &interactive(&rc, &[]), "echo piped\n");
-        std::fs::remove_file(&rc).unwrap();
+        let (exit, out, _) = shell(&bash, &[], "echo piped\n");
         assert_eq!(exit, 0);
         assert!(out.contains("piped"), "{out:?}");
     }
