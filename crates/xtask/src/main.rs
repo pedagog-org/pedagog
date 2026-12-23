@@ -1849,6 +1849,36 @@ metadata:
         assert_eq!(checked, ["postgres", "registry"]);
     }
 
+    // jobs may create Jobs in pedagog-data, so only this keeps the backups' keys from it.
+    #[test]
+    fn jobs_is_refused_the_backups_keys() {
+        let docs = deploy_docs();
+        let find = |kind: &str| {
+            docs.iter()
+                .find(|(k, n, _)| k == kind && n == "pedagog-jobs-no-backup-keys")
+                .map(|(_, _, doc)| doc.as_str())
+                .unwrap_or_else(|| panic!("no {kind} pedagog-jobs-no-backup-keys"))
+        };
+        let policy = find("ValidatingAdmissionPolicy");
+        for needed in [
+            "garage-backups-key",
+            "garage-restore-key",
+            "'system:serviceaccount:pedagog-builds:pedagog-jobs'",
+            "kubernetes.io/metadata.name: pedagog-data",
+            "failurePolicy: Fail",
+            r#"resources: ["jobs", "cronjobs"]"#,
+            r#"resources: ["pods"]"#,
+        ] {
+            assert!(policy.contains(needed), "the policy lacks {needed}");
+        }
+        let binding = find("ValidatingAdmissionPolicyBinding");
+        assert!(binding.contains("policyName: pedagog-jobs-no-backup-keys"));
+        assert!(binding.contains("validationActions: [Deny]"));
+        let kustomization =
+            std::fs::read_to_string(root().join("deploy/base/backup/kustomization.yaml")).unwrap();
+        assert!(kustomization.contains("  - keys-policy.yaml\n"));
+    }
+
     #[test]
     fn images_are_named_after_their_file() {
         assert_eq!(
