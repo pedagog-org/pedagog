@@ -15,14 +15,25 @@ const BATCH_BYTES: usize = 256 * 1024;
 
 /// `POST path` with a JSON body: the status and the reply's body.
 fn post(addr: &str, path: &str, body: &[u8]) -> Result<(u16, Vec<u8>), String> {
+    request(addr, "POST", path, body, TIMEOUT)
+}
+
+/// `method path` with a JSON body (none if empty), waiting up to `wait`
+/// for each part of the answer: the status and the reply's body.
+pub fn request(
+    addr: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    wait: Duration,
+) -> Result<(u16, Vec<u8>), String> {
     let to: SocketAddr = addr.parse().map_err(|e| format!("{addr}: {e}"))?;
     let mut s = TcpStream::connect_timeout(&to, TIMEOUT).map_err(|e| e.to_string())?;
-    s.set_read_timeout(Some(TIMEOUT))
-        .map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(wait)).map_err(|e| e.to_string())?;
     s.set_write_timeout(Some(TIMEOUT))
         .map_err(|e| e.to_string())?;
     let head = format!(
-        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\n\
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\n\
          Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
