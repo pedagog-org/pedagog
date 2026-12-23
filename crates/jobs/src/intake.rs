@@ -202,8 +202,8 @@ fn check(
         ArchiveError::Invalid(m) => refused(StatusCode::BAD_REQUEST, m),
     })?;
     let unprocessable = |m: String| refused(StatusCode::UNPROCESSABLE_ENTITY, m);
-    let assignment: AssignmentYaml = serde_yaml::from_str(&inspected.assignment_yaml)
-        .map_err(|e| unprocessable(format!("{}: {e}", archive::ASSIGNMENT_FILE)))?;
+    let assignment = AssignmentYaml::parse(&inspected.assignment_yaml)
+        .map_err(|e| unprocessable(e.render(archive::ASSIGNMENT_FILE)))?;
     if let Some(renamed) = assignment.renamed().filter(|_| new) {
         return Err(unprocessable(format!(
             "{}: {renamed}",
@@ -746,6 +746,18 @@ mod tests {
             check_upload(&example(&[], Some(yml)), &LIMITS, &recipes(), REGISTRY).unwrap_err();
         assert_eq!(err.status, StatusCode::UNPROCESSABLE_ENTITY);
         assert!(err.error.contains("hidden/ not found"), "{}", err.error);
+    }
+
+    #[test]
+    fn a_file_that_doesnt_parse_is_refused_with_where_and_how_to_fix_it() {
+        let yml = "id: x\nname: X\nenvironment:\n  os: ubuntu-22\n  platform:\n    kind: workspace\n  toolchains:\n    - { version: python:3.12 }\n";
+        let err =
+            check_upload(&example(&[], Some(yml)), &LIMITS, &recipes(), REGISTRY).unwrap_err();
+        assert_eq!(err.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            err.error,
+            "environment.toolchains[0]: `version:` is no longer a key\n --> assignment.yml:8:7\n  |\n8 |     - { version: python:3.12 }\n  |       ^\nhelp: write `id: python:3.12`"
+        );
     }
 
     #[test]
