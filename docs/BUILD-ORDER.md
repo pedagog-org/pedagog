@@ -15,9 +15,10 @@ Every assignment image is built in this order. Each phase is one or more `RUN` l
 | 3 | **TOOLCHAIN** | Each toolchain in the order listed, each followed by its addons; what a toolchain requires comes before it | Toolchain recipes `steps` |
 | 4 | **ASSIGNMENT** | The assignment's own build steps | Assignment `environment.steps` |
 | 5 | **OS CLEANUP** | Package caches and other build leftovers removed | OS recipe `hooks.build.cleanup` |
-| 6 | **ASSIGNMENT FILES** | `starter/` → `/pedagog/starter` (root, read-only); on `upload`, also `tests/` and `solution/` → `/pedagog/tests`, `/pedagog/solution` (`grader:grader`, `0700`) | The archive's directories (`files:` in `assignment.yml` names them) |
+| 6 | **FRAMEWORK OPTIONS** | `testing.framework`'s `options`, as YAML → `/pedagog/framework.yaml` (root, `0644`); `{}` without `options`; skipped without `testing:` | `assignment.yml` |
+| 7 | **ASSIGNMENT FILES** | `starter/` → `/pedagog/starter` (root, read-only); on `upload`, also `tests/` and `solution/` → `/pedagog/tests`, `/pedagog/solution` (`grader:grader`, `0700`) | The archive's directories (`files:` in `assignment.yml` names them) |
 | — | **RUNTIME** | `EXPOSE` ports, `USER student`, exec-form `ENTRYPOINT` (none on `upload`: it has no session) | Platform recipe `entrypoint` / `ports` |
-| 7 | **GRADING FILES** | `workspace` only: `tests/` and `solution/` → `/pedagog/tests`, `/pedagog/solution` (`grader:grader`, `0700`), in the `grading` stage | The archive's directories |
+| 8 | **GRADING FILES** | `workspace` only: `tests/` and `solution/` → `/pedagog/tests`, `/pedagog/solution` (`grader:grader`, `0700`), in the `grading` stage | The archive's directories |
 
 Phases with no steps are skipped. Test runs override the entrypoint with the helper's
 launcher (`/pedagog/bin/run-tests`), against `/pedagog/solution` for validation or the
@@ -30,7 +31,7 @@ A workspace's Containerfile has two stages, and its build pushes both:
 ```dockerfile
 ARG SESSION=session
 FROM pedagog/ubuntu:22 AS session
-# phases 2–6 (starter files only), then RUNTIME
+# phases 2–7 (starter files only), then RUNTIME
 FROM ${SESSION} AS grading
 USER root
 # GRADING FILES: the tests and solution

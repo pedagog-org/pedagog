@@ -111,6 +111,9 @@ pub enum BuildPhase {
     Assignment,
     #[strum(serialize = "OS CLEANUP")]
     OsCleanup,
+    /// The test framework's options (`{}` without any), with testing.
+    #[strum(serialize = "FRAMEWORK OPTIONS")]
+    FrameworkOptions,
     #[strum(serialize = "ASSIGNMENT FILES")]
     AssignmentFiles,
     /// Tests and solution, after the session image (workspaces only).
@@ -184,6 +187,8 @@ impl AssignmentFiles {
 pub const STARTER_DIR: &str = "/pedagog/starter";
 pub const TESTS_DIR: &str = "/pedagog/tests";
 pub const SOLUTION_DIR: &str = "/pedagog/solution";
+/// The test framework's `options`, in the grading and session images.
+pub const FRAMEWORK_OPTIONS: &str = "/pedagog/framework.yaml";
 /// Owns the baked tests and solution; see the OS init contract.
 pub const GRADER_USER: &str = "grader";
 /// A workspace Containerfile's first stage: the session image.

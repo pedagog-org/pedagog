@@ -114,6 +114,8 @@ submission:
 
 testing:
   framework: pytest:3      # pytest:<major>: installs the pedagog-pytest helper of that major
+  # or, with the framework's own options (written unread to /pedagog/framework.yaml):
+  # framework: { id: c-cpp:1, options: { language: c++20 } }
   isolation: process       # process (default) | in-process
   # Planned, not accepted yet (Testing refuses unknown keys):
   # artifacts:             # files collected after the run, e.g. a valgrind log
@@ -979,6 +981,13 @@ Students submit with `hammer submit <assignment> <files>` through the api (`POST
 toolchain), which installs with the first toolchain that offers it and writes `results.yaml`
 itself. pedagog-pytest is the only helper, so `pytest:<major>` is the only framework that
 resolves; `testing:` takes only `framework` and `isolation`.
+
+`framework` also takes a long form, `{ id: c-cpp:1, options: {…} }` (the version inside
+the id; no other keys). Options work the same for every framework: the platform doesn't
+read them, it writes them as YAML to `/pedagog/framework.yaml` in the session image (so
+the grading image has them too), and the framework checks them, refusing options it
+doesn't know. Without `options` the file is `{}`, so authors always find it; a framework
+reads a missing file (an image built before it existed) as `{}`.
 
 | Framework | Language | How |
 | --- | --- | --- |
