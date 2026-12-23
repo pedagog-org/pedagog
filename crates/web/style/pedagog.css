@@ -370,6 +370,29 @@ code.inline { font-family: var(--font-mono); font-size: .9em; background: var(--
 .keep-lines li { white-space: pre-wrap; overflow-wrap: anywhere; }
 .alert .err-box { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; color: var(--text); }
 .code .dim { color: var(--text-3); }
+/* Terminal colours in tool output (components/ansi.rs): the 16 named colours
+   (8–15 bright) drawn with the theme's tokens, so they read in light and dark. */
+.a-fg0, .a-fg15 { color: var(--text); }
+.a-fg1, .a-fg9 { color: var(--fail); }
+.a-fg2, .a-fg10 { color: var(--pass); }
+.a-fg3, .a-fg11 { color: var(--warn); }
+.a-fg4, .a-fg12 { color: var(--accent-text); }
+.a-fg5, .a-fg13 { color: var(--grader); }
+.a-fg6, .a-fg14 { color: var(--info); }
+.a-fg7 { color: var(--text-2); }
+.a-fg8 { color: var(--text-3); }
+.a-bg0, .a-bg8 { background: var(--surface-3); }
+.a-bg1, .a-bg9 { background: var(--fail-soft); }
+.a-bg2, .a-bg10 { background: var(--pass-soft); }
+.a-bg3, .a-bg11 { background: var(--warn-soft); }
+.a-bg4, .a-bg12 { background: var(--accent-soft); }
+.a-bg5, .a-bg13 { background: var(--grader-soft); }
+.a-bg6, .a-bg14 { background: var(--info-soft); }
+.a-bg7, .a-bg15 { background: var(--neutral-soft); }
+.a-b { font-weight: 600; }
+.a-d { opacity: .7; }
+.a-i { font-style: italic; }
+.a-u { text-decoration: underline; }
 
 /* ---------- visibility ---------- */
 .vcell { display: flex; flex-direction: column; gap: 3px; }
