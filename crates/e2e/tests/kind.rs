@@ -1300,7 +1300,7 @@ fn session_refills_from_checkpoint(e: &Env) -> Result<String> {
 
 /// A submit from the workspace, through its daemon (`POST /v1/submit`, what
 /// `pedagog submit` calls): `submission_dir` without its rebuildable
-/// folders becomes a submission graded like an upload, against the
+/// folders (the daemon leaves them out; jobs drops any that come) becomes a submission graded like an upload, against the
 /// attempt's build, with a `submit` copy of the whole workspace beside it.
 fn session_submits_and_grades(e: &Env) -> Result<String> {
     const WS: &str = "/home/student/workspace";
@@ -1360,7 +1360,6 @@ fn session_submits_and_grades(e: &Env) -> Result<String> {
                 f.as_str()
                     .is_some_and(|f| f.contains("__pycache__") || f.contains(".venv"))
             })
-            && done["rebuildable"].as_u64() >= Some(2)
             && done["snapshot"]["kind"] == "submit",
         || format!("the receipt: {text}"),
     )?;
@@ -1393,10 +1392,10 @@ fn session_submits_and_grades(e: &Env) -> Result<String> {
         format!("submission {submission}'s copy: {copy:?}")
     })?;
     Ok(format!(
-        "session {id} submitted {} file(s) through its daemon ({} rebuildable dropped); \
-         submission {submission} graded full marks against the attempt's build, with a submit copy",
-        files.len(),
-        done["rebuildable"]
+        "session {id} submitted {} file(s) through its daemon (__pycache__ and .venv left \
+         out); submission {submission} graded full marks against the attempt's build, with a \
+         submit copy",
+        files.len()
     ))
 }
 
