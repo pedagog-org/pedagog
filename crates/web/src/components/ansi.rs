@@ -311,7 +311,6 @@ pub fn drop_lines(spans: &[Span], n: usize) -> Vec<Span> {
 }
 
 /// The spans' text, without styles.
-#[cfg(test)]
 pub fn plain(spans: &[Span]) -> String {
     spans.iter().map(|s| s.text.as_str()).collect()
 }
