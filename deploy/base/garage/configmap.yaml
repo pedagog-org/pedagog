@@ -18,10 +18,12 @@ data:
 
     [admin]
     api_bind_addr = "[::]:3903"
-  # Idempotent bootstrap over the admin API: single-node layout, and two buckets,
-  # each with its own imported key that may read and write it and nothing else:
-  # the platform's (garage-s3-key: archives, ingredients, results) and the
-  # workspace copies' (garage-workspaces-key, which only the api holds).
+  # Idempotent bootstrap over the admin API: single-node layout, and three
+  # buckets, each with its own imported key that may read and write it: the
+  # platform's (garage-s3-key: archives, ingredients, results), the workspace
+  # copies' (garage-workspaces-key, which only the api holds) and the backups'
+  # (garage-backups-key, which also reads the other two). garage-restore-key
+  # reads the backups and writes the other two (docs/ARCHITECTURE.md, Backups).
   bootstrap.sh: |
     #!/bin/sh
     set -eu
@@ -34,19 +36,27 @@ data:
       curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GARAGE_ADMIN_TOKEN" \
         "$GARAGE_ADMIN_URL/v2/$1"
     }
-    # grant KEY_ID SECRET NAME BUCKET: the key, the bucket, and read/write on it.
-    grant() {
+    # key KEY_ID SECRET NAME: import the key; it may not create buckets.
+    key() {
       if [ "$(status "GetKeyInfo?id=$1")" != 200 ]; then
         api ImportKey -d "{\"accessKeyId\":\"$1\",\"secretAccessKey\":\"$2\",\"name\":\"$3\"}" >/dev/null
         echo "imported key $1"
       fi
       api "UpdateKey?id=$1" -d '{"deny":{"createBucket":true}}' >/dev/null
-      if [ "$(status "GetBucketInfo?globalAlias=$4")" != 200 ]; then
-        api CreateBucket -d "{\"globalAlias\":\"$4\"}" >/dev/null
-        echo "created bucket $4"
+    }
+    # allow KEY_ID BUCKET READ WRITE (true/false): the bucket, and that access to it.
+    allow() {
+      if [ "$(status "GetBucketInfo?globalAlias=$2")" != 200 ]; then
+        api CreateBucket -d "{\"globalAlias\":\"$2\"}" >/dev/null
+        echo "created bucket $2"
       fi
-      bucket=$(api "GetBucketInfo?globalAlias=$4" | sed -n 's/^  "id": "\([0-9a-f]\{64\}\)".*/\1/p' | head -1)
-      api AllowBucketKey -d "{\"bucketId\":\"$bucket\",\"accessKeyId\":\"$1\",\"permissions\":{\"read\":true,\"write\":true,\"owner\":false}}" >/dev/null
+      bucket=$(api "GetBucketInfo?globalAlias=$2" | sed -n 's/^  "id": "\([0-9a-f]\{64\}\)".*/\1/p' | head -1)
+      api AllowBucketKey -d "{\"bucketId\":\"$bucket\",\"accessKeyId\":\"$1\",\"permissions\":{\"read\":$3,\"write\":$4,\"owner\":false}}" >/dev/null
+    }
+    # grant KEY_ID SECRET NAME BUCKET: the key, the bucket, and read/write on it.
+    grant() {
+      key "$1" "$2" "$3"
+      allow "$1" "$4" true true
     }
 
     until api GetClusterHealth >/dev/null 2>&1; do echo "waiting for garage"; sleep 2; done
@@ -60,4 +70,11 @@ data:
 
     grant "$S3_ACCESS_KEY_ID" "$S3_SECRET_ACCESS_KEY" pedagog "$S3_BUCKET"
     grant "$WORKSPACES_ACCESS_KEY_ID" "$WORKSPACES_SECRET_ACCESS_KEY" pedagog-workspaces "$WORKSPACES_BUCKET"
+    grant "$BACKUPS_ACCESS_KEY_ID" "$BACKUPS_SECRET_ACCESS_KEY" pedagog-backups "$BACKUPS_BUCKET"
+    allow "$BACKUPS_ACCESS_KEY_ID" "$S3_BUCKET" true false
+    allow "$BACKUPS_ACCESS_KEY_ID" "$WORKSPACES_BUCKET" true false
+    key "$RESTORE_ACCESS_KEY_ID" "$RESTORE_SECRET_ACCESS_KEY" pedagog-restore
+    allow "$RESTORE_ACCESS_KEY_ID" "$BACKUPS_BUCKET" true false
+    allow "$RESTORE_ACCESS_KEY_ID" "$S3_BUCKET" true true
+    allow "$RESTORE_ACCESS_KEY_ID" "$WORKSPACES_BUCKET" true true
     echo "garage bootstrap complete"
