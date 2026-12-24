@@ -44,6 +44,17 @@ pub fn internal(what: &str, e: impl std::fmt::Display) -> ApiError {
 /// it's likely from another version of pedagog.
 const UPDATE: &str = "help: the app that sent it is likely from another version of pedagog; reload the page, or update hammer or the workspace image";
 
+/// A JSON body a handler read itself that isn't what it expects.
+pub fn unreadable_body(e: &serde_json::Error) -> ApiError {
+    refused(
+        StatusCode::BAD_REQUEST,
+        format!(
+            "this request's body isn't what the api expects: {}\n{UPDATE}",
+            pedagog_core::recipe::problem::json_said(e)
+        ),
+    )
+}
+
 /// axum's own refusals (a body, query or path its extractors couldn't read)
 /// come as plain text in serde's words; they leave as `{"error": …}` in ours.
 pub async fn friendly_rejections(response: Response) -> Response {
@@ -138,7 +149,7 @@ mod tests {
     use axum::extract::{Path, Query};
     use axum::routing::post;
 
-    #[derive(serde::Deserialize)]
+    #[derive(Debug, serde::Deserialize)]
     #[allow(dead_code)]
     struct Body {
         name: String,
@@ -245,6 +256,20 @@ mod tests {
         let plain = c.post(format!("{base}/plain")).send().await.unwrap();
         assert_eq!(plain.status().as_u16(), 400);
         assert_eq!(plain.text().await.unwrap(), "our own words");
+    }
+
+    #[test]
+    fn a_body_a_handler_reads_itself_says_whats_wrong() {
+        let e = serde_json::from_str::<Body>(r#"{"name": "a"}"#).unwrap_err();
+        assert_eq!(
+            unreadable_body(&e),
+            refused(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "this request's body isn't what the api expects: `count` is missing\n{UPDATE}"
+                )
+            )
+        );
     }
 
     #[test]
