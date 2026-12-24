@@ -1482,6 +1482,9 @@ fn integrated(id: i64, line: &str) -> Result<String> {
     require(!said.contains("\x1b]6973;"), || {
         format!("the record's marks reached the terminal: {said:?}")
     })?;
+    require(!said.contains("bash: "), || {
+        format!("a message in a terminal with VS Code's shell integration: {said:?}")
+    })?;
     Ok(said)
 }
 
@@ -1611,6 +1614,7 @@ fn terminals_are_recorded(e: &Env) -> Result<String> {
         id,
         &[],
         "echo e2e-first-one\nsleep 3\nsh -c 'sleep 2' e2e-inside\n\
+         bash\n echo e2e-nested\nexit\n\
          head -c 3000000 /dev/zero | tr '\\0' x | fold -w 100\necho e2e-first-two\nexit\n",
     )?;
     // The debugger runs its program in a terminal of its own.
@@ -1626,6 +1630,10 @@ fn terminals_are_recorded(e: &Env) -> Result<String> {
         "exec python3 -c 'import time; time.sleep(3)' e2e-outside",
     )?;
     let (one, debug, task) = (closed(one)?, closed(debug)?, closed(task)?);
+    require(
+        !one.contains("bash: ") && !debug.contains("bash: ") && !task.contains("bash: "),
+        || format!("a message in a terminal: {one:?}"),
+    )?;
     require(
         one.contains("e2e-first-two")
             && debug.contains("e2e-debug-ran")
@@ -1651,6 +1659,14 @@ fn terminals_are_recorded(e: &Env) -> Result<String> {
     require(titles.lines().any(|t| t == "sleep"), || {
         format!("the wrappers' command lines, for their tabs: {titles:?}")
     })?;
+    // Outside a recorded terminal, a shell gets no hook from /etc/bash.bashrc.
+    let outside_hook = in_workspace(
+        id,
+        "bash -ic 'declare -F __pedagog_mark || echo no-hook' 2>/dev/null",
+    )?;
+    require(outside_hook.trim() == "no-hook", || {
+        format!("a shell outside a recorded terminal: {outside_hook:?}")
+    })?;
     // Something to checkpoint, which the record goes with.
     in_workspace(id, "date > /home/student/workspace/e2e-terminals.txt")?;
 
@@ -1667,6 +1683,7 @@ fn terminals_are_recorded(e: &Env) -> Result<String> {
         commands.contains("$ echo e2e-first-one")
             && commands.contains("$ echo e2e-task-ran")
             && commands.contains("$ echo e2e-integrated")
+            && commands.contains("$ echo e2e-nested")
             && commands.contains("e2e-debug-"),
         || format!("the commands: {commands}"),
     )?;

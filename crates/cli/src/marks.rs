@@ -2,7 +2,10 @@
 //! PS0 hook marks (a private escape code, taken out before anyone sees it),
 //! and the rest as text, never cut inside a character.
 
-/// `ESC ] 6973 ;` then the line's history number, `;`, the line, and `BEL`.
+use std::collections::HashMap;
+
+/// `ESC ] 6973 ;` then the shell's pid, `;`, the line's history number, `;`,
+/// the line, and `BEL`: a shell started in the terminal marks its own.
 pub const MARK: &[u8] = b"\x1b]6973;";
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
@@ -25,9 +28,9 @@ pub struct Marks {
     pending: Vec<u8>,
     /// A mark's body so far.
     inside: Option<Vec<u8>>,
-    /// The last line's history number: bash marks the last line again when
-    /// it doesn't save one (an empty line, history off).
-    last: Option<u64>,
+    /// Each shell's last line's history number: bash marks the last line
+    /// again when it doesn't save one (an empty line, history off).
+    last: HashMap<u32, u64>,
 }
 
 impl Marks {
@@ -76,12 +79,12 @@ impl Marks {
 
     fn command(&mut self, body: &[u8]) -> Option<String> {
         let text = String::from_utf8_lossy(body).replace("\r\n", "\n");
-        let (number, line) = text.split_once(';')?;
+        let (shell, rest) = text.split_once(';')?;
+        let (number, line) = rest.split_once(';')?;
         let number = number.parse::<u64>().ok()?;
-        if self.last == Some(number) {
+        if self.last.insert(shell.parse().ok()?, number) == Some(number) {
             return None;
         }
-        self.last = Some(number);
         Some(line.trim_end_matches('\n').to_owned())
     }
 }
@@ -127,8 +130,12 @@ mod tests {
     use super::*;
 
     fn mark(n: u64, line: &str) -> Vec<u8> {
+        mark_from(40, n, line)
+    }
+
+    fn mark_from(shell: u32, n: u64, line: &str) -> Vec<u8> {
         let mut m = MARK.to_vec();
-        m.extend_from_slice(format!("{n};{line}").as_bytes());
+        m.extend_from_slice(format!("{shell};{n};{line}").as_bytes());
         m.push(BEL);
         m
     }
@@ -186,6 +193,21 @@ mod tests {
             m.feed(&bytes).commands,
             ["make", "for f in *\ndo echo $f\ndone", "make"]
         );
+    }
+
+    #[test]
+    fn a_shell_started_in_the_terminal_numbers_its_own_lines() {
+        let mut m = Marks::default();
+        let bytes = [
+            mark_from(40, 12, "bash"),
+            mark_from(41, 12, "ls"),
+            mark_from(41, 12, "ls"),
+            mark_from(41, 13, "exit"),
+            mark_from(40, 12, "bash"),
+            mark_from(40, 13, "date"),
+        ]
+        .concat();
+        assert_eq!(m.feed(&bytes).commands, ["bash", "ls", "exit", "date"]);
     }
 
     #[test]
