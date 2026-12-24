@@ -61,7 +61,7 @@ __pedagog_lock() {
   set -o history
   readonly PS0 HISTCONTROL HISTIGNORE __pedagog_locked=1
   readonly -f __pedagog_mark __pedagog_lock
-  unset 'PROMPT_COMMAND[9]'
+  [[ ${PROMPT_COMMAND@a} == *a* ]] && unset 'PROMPT_COMMAND[9]'
 }
 PS0='$(__pedagog_mark)'
 "#;
@@ -692,6 +692,10 @@ PS1='\[\e]633;A\a\]$ \[\e]633;B\a\]'
                 assert!(out.contains(mark), "{script}: {mark:?} not in {out:?}");
             }
             assert!(!out.contains("\x1b]6973"), "{script}: {out:?}");
+            assert!(
+                !out.contains("bash: "),
+                "{script}: a message at start: {out:?}"
+            );
             assert_eq!(
                 events(&sent, "command", "line"),
                 ["echo e2e-two", "exit"],
@@ -747,10 +751,11 @@ PS1='\[\e]633;A\a\]$ \[\e]633;B\a\]'
                 "{way}: {out:?}"
             );
             assert_eq!(
-                out.matches("readonly variable").count(),
+                out.matches("bash: ").count(),
                 1,
-                "only the student's own HISTCONTROL=x: {out:?}"
+                "no message but the student's own HISTCONTROL=x: {out:?}"
             );
+            assert!(out.contains("HISTCONTROL: readonly variable"), "{out:?}");
             assert!(!out.contains("\x1b]6973"), "{out:?}");
         }
         std::fs::remove_file(&inner).unwrap();

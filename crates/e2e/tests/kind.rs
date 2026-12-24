@@ -1482,6 +1482,9 @@ fn integrated(id: i64, line: &str) -> Result<String> {
     require(!said.contains("\x1b]6973;"), || {
         format!("the record's marks reached the terminal: {said:?}")
     })?;
+    require(!said.contains("bash: "), || {
+        format!("a message in a terminal with VS Code's shell integration: {said:?}")
+    })?;
     Ok(said)
 }
 
@@ -1627,6 +1630,10 @@ fn terminals_are_recorded(e: &Env) -> Result<String> {
         "exec python3 -c 'import time; time.sleep(3)' e2e-outside",
     )?;
     let (one, debug, task) = (closed(one)?, closed(debug)?, closed(task)?);
+    require(
+        !one.contains("bash: ") && !debug.contains("bash: ") && !task.contains("bash: "),
+        || format!("a message in a terminal: {one:?}"),
+    )?;
     require(
         one.contains("e2e-first-two")
             && debug.contains("e2e-debug-ran")
