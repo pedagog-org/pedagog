@@ -272,6 +272,9 @@ fn api(state: AppState) -> Router {
         .route("/session/blobs/{sha256}", put(files::put_blob))
         .fallback(|| async { refused(StatusCode::NOT_FOUND, "no such api endpoint") })
         .layer(axum::middleware::from_fn(crate::auth::require_web_header))
+        .layer(axum::middleware::map_response(
+            crate::error::friendly_rejections,
+        ))
         .with_state(state)
 }
 

@@ -32,7 +32,10 @@ impl TryFrom<String> for Id {
         if ID_RE.is_match(&s) {
             Ok(Id(s))
         } else {
-            Err(format!("invalid id {s:?}: must match {ID_PATTERN}"))
+            Err(crate::recipe::problem::problem(
+                &format!("{s:?} isn't a valid id"),
+                "use lowercase letters, digits and `-`, starting with a letter and ending with a letter or digit, at most 40 characters (e.g. `lab-3`)",
+            ))
         }
     }
 }
@@ -66,8 +69,9 @@ impl TryFrom<String> for PkgName {
         if PKG_RE.is_match(&s) {
             Ok(PkgName(s))
         } else {
-            Err(format!(
-                "invalid package name {s:?}: must match {PKG_PATTERN}"
+            Err(crate::recipe::problem::problem(
+                &format!("{s:?} isn't a valid package name"),
+                "use lowercase letters, digits and `+`, `.`, `-`, starting with a letter or digit (e.g. `libssl-dev`)",
             ))
         }
     }
@@ -100,6 +104,18 @@ mod tests {
         assert!(Id::try_from("gcc-".to_owned()).is_err());
         assert!(Id::try_from("a".repeat(41)).is_err());
         assert!(Id::try_from("a".repeat(40)).is_ok());
+    }
+
+    #[test]
+    fn a_bad_id_or_package_says_what_one_looks_like() {
+        assert_eq!(
+            Id::try_from("Lab 3".to_owned()).unwrap_err(),
+            "\"Lab 3\" isn't a valid id\nhelp: use lowercase letters, digits and `-`, starting with a letter and ending with a letter or digit, at most 40 characters (e.g. `lab-3`)"
+        );
+        assert_eq!(
+            PkgName::try_from("LibSSL".to_owned()).unwrap_err(),
+            "\"LibSSL\" isn't a valid package name\nhelp: use lowercase letters, digits and `+`, `.`, `-`, starting with a letter or digit (e.g. `libssl-dev`)"
+        );
     }
 
     #[test]

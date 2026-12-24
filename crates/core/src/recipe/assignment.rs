@@ -144,8 +144,9 @@ impl TryFrom<String> for ArchivePath {
         if ok {
             Ok(ArchivePath(trimmed.to_owned()))
         } else {
-            Err(format!(
-                "invalid archive path {s:?}: must be a relative directory inside the archive (letters, digits, '_', '.', '-', '/'; no '..')"
+            Err(problem(
+                &format!("{s:?} isn't a folder inside the archive"),
+                "write a relative path of letters, digits, `_`, `.`, `-` and `/`, without `..` (e.g. `starter`)",
             ))
         }
     }

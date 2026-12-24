@@ -7,6 +7,7 @@ use leptos_router::hooks::use_navigate;
 
 use super::brand::{Mark, Motion};
 use super::menu::dropdown;
+use crate::components::Said;
 use crate::session::{initials, use_session};
 use crate::theme::{Choice, use_theme};
 
@@ -164,7 +165,7 @@ fn YourName(close: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
                     </label>
                     <span class="hint">"Shown instead of your given name. Leave it empty to use your given name."</span>
                     {move || refused.get().map(|m| view! {
-                        <div class="alert alert-fail small" role="alert"><div class="body"><span>{m}</span></div></div>
+                        <div class="alert alert-fail small" role="alert"><div class="body"><Said text=m/></div></div>
                     })}
                 </div>
                 <div class="dialog-f">

@@ -203,7 +203,7 @@ fn collect_dir_targets(
                     let def = match serde_yaml::from_str::<OsDef>(&src) {
                         Ok(d) => d,
                         Err(e) => {
-                            warnings.push(format!("{}: {e}", path.display()));
+                            warnings.push(unparsed(&src, &e, path));
                             continue;
                         }
                     };
@@ -220,7 +220,7 @@ fn collect_dir_targets(
                     let recipe = match serde_yaml::from_str::<PlatformRecipe>(&src) {
                         Ok(r) => r,
                         Err(e) => {
-                            warnings.push(format!("{}: {e}", path.display()));
+                            warnings.push(unparsed(&src, &e, path));
                             continue;
                         }
                     };
@@ -237,7 +237,7 @@ fn collect_dir_targets(
                     let tc = match serde_yaml::from_str::<ToolchainRecipe>(&src) {
                         Ok(t) => t,
                         Err(e) => {
-                            warnings.push(format!("{}: {e}", path.display()));
+                            warnings.push(unparsed(&src, &e, path));
                             continue;
                         }
                     };
@@ -292,9 +292,24 @@ fn no_filter(args: &VendArgs) -> bool {
         && args.toolchain.is_none()
 }
 
+/// A recipe file that didn't parse, laid out like rustc's.
+fn unparsed(src: &str, e: &serde_yaml::Error, path: &Path) -> String {
+    pedagog_core::recipe::problem::ParseError::from_yaml(src, e).render(&path.display().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recipe_that_doesnt_parse_is_a_warning_with_where_and_a_fix() {
+        let src = "id: ubuntu-22\ningredients: 5\n";
+        let e = serde_yaml::from_str::<OsDef>(src).unwrap_err();
+        let said = unparsed(src, &e, Path::new("os/ubuntu-22.yaml"));
+        assert!(said.starts_with("ingredients: expected "), "{said}");
+        assert!(said.contains("\n --> os/ubuntu-22.yaml:2:14\n"), "{said}");
+        assert!(said.contains("\nhelp: "), "{said}");
+    }
 
     fn scratch_file(name: &str, content: &[u8]) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("hammer-vend-{}-{name}", std::process::id()));

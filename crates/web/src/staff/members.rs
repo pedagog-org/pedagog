@@ -12,7 +12,7 @@ use super::members_popups::{MembersPopup, Which};
 use super::table::fuzzy;
 use crate::cache::{Kind, invalidate, use_cached};
 use crate::components::icons::Icon;
-use crate::components::{Failed, Loading};
+use crate::components::{Failed, Loading, Said};
 use crate::session::use_session;
 use crate::shell::Shell;
 
@@ -477,7 +477,7 @@ fn MemberPeek(m: Member, ctx: PeekCtx) -> impl IntoView {
             })}
             {move || said.get().map(|s| view! { <p class="small" role="status">{s}</p> })}
             {move || refused.get().map(|m| view! {
-                <div class="alert alert-fail small" role="alert"><div class="body"><span>{m}</span></div></div>
+                <div class="alert alert-fail small" role="alert"><div class="body"><Said text=m/></div></div>
             })}
             {match (dropped, ctx.manages, mine) {
                 (true, true, _) => Some(view! {

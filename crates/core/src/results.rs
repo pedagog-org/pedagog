@@ -422,6 +422,16 @@ fn show(clamp: Clamp) -> String {
 }
 
 impl Results {
+    /// Reads a run's `results.yaml`; when it doesn't parse, why, laid out
+    /// like rustc's (where in the file, and a fix when serde's words have one).
+    pub fn parse(bytes: &[u8]) -> Result<Results, String> {
+        let src = String::from_utf8_lossy(bytes);
+        serde_yaml::from_str(&src).map_err(|e| {
+            let why = crate::recipe::problem::ParseError::from_yaml(&src, &e);
+            format!("results.yaml didn't parse: {}", why.render("results.yaml"))
+        })
+    }
+
     /// Each test's visibility, in order: the test's own, set in its code.
     pub fn visibilities(&self) -> Vec<TestVisibility> {
         self.tests.iter().map(|t| t.visibility).collect()
@@ -804,6 +814,18 @@ artifacts:
 
     fn example() -> Results {
         serde_yaml::from_str(EXAMPLE).unwrap()
+    }
+
+    #[test]
+    fn a_results_file_that_doesnt_parse_says_where_and_why() {
+        assert_eq!(
+            Results::parse(b"tests: 5\n").unwrap_err(),
+            "results.yaml didn't parse: tests: expected a list, found the number 5\n --> results.yaml:1:8\n  |\n1 | tests: 5\n  |        ^\nhelp: write a list: `[a, b]`, or one `- item` per line"
+        );
+        assert_eq!(
+            Results::parse(b"{not yaml").unwrap_err(),
+            "results.yaml didn't parse: this `[` or `{` isn't closed\n --> results.yaml:2:1\n  |\n2 | \n  | ^\nhelp: close it with `]` or `}`, or quote the value if the bracket is part of it"
+        );
     }
 
     #[test]

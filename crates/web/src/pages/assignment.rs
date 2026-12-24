@@ -18,7 +18,7 @@ use crate::components::dropzone::{Dropzone, Takes};
 use crate::components::icons::Icon;
 use crate::components::results::{Results, RunNotes, with_deadline};
 use crate::components::steps::{Progress, progress};
-use crate::components::{Badge, Failed, Loading, When, moments};
+use crate::components::{Badge, Failed, Loading, Said, When, moments};
 use crate::describe::{history_badge, size, window_badge};
 use crate::events::Live;
 use crate::shell::Shell;
@@ -768,7 +768,7 @@ fn Chosen(
                 }
                 (!problems.is_empty()).then(|| view! {
                     <div class="alert alert-fail" role="alert"><span class="ic" aria-hidden="true">"✕"</span><div class="body">
-                        {problems.into_iter().map(|p| view! { <span>{p}</span> }).collect_view()}
+                        {problems.into_iter().map(|p| view! { <Said text=p/> }).collect_view()}
                     </div></div>
                 })
             }}
