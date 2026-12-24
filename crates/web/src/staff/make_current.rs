@@ -2,6 +2,7 @@
 //! Whatever is building is cancelled; a build whose image was cleaned up is
 //! built again first.
 
+use crate::components::Said;
 use leptos::prelude::*;
 use pedagog_core::api::{BuildSummary, MadeCurrent};
 
@@ -166,7 +167,7 @@ pub fn MakeCurrent(
                             }).collect_view()}
                             <RegradeChoice regrade=regrade tell=tell hint=format!("Every student’s submission that counts ({students}), or under highest each of their graded ones, is graded again with it.")/>
                             {move || refused.get().map(|m| view! {
-                                <div class="alert alert-fail" role="alert"><span class="ic" aria-hidden="true">"✕"</span><div class="body"><span>{m}</span></div></div>
+                                <div class="alert alert-fail" role="alert"><span class="ic" aria-hidden="true">"✕"</span><div class="body"><Said text=m/></div></div>
                             })}
                         }
                         .into_any(),

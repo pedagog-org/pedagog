@@ -10,6 +10,7 @@ use pedagog_core::api::{
 
 use super::make_current::{Tell, TellChoice};
 use super::student::display;
+use crate::components::Said;
 use crate::components::icons::Icon;
 use crate::describe::size;
 use crate::upload::{Picked, check};
@@ -123,7 +124,7 @@ pub fn StudentPopups(
                     {move || said.get().map(|m| view! { <p role="status">{m}</p> })}
                     <div class="stack g-4" class:is-hidden=move || said.with(Option::is_some)>{body}</div>
                     {move || refused.get().map(|m| view! {
-                        <div class="alert alert-fail" role="alert"><span class="ic" aria-hidden="true">"✕"</span><div class="body"><span>{m}</span></div></div>
+                        <div class="alert alert-fail" role="alert"><span class="ic" aria-hidden="true">"✕"</span><div class="body"><Said text=m/></div></div>
                     })}
                 </div>
                 <div class="dialog-f">

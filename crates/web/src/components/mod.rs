@@ -64,8 +64,19 @@ pub fn Failed(problem: Problem) -> impl IntoView {
     view! {
         <div class="alert alert-fail" role="alert">
             <span class="ic" aria-hidden="true">"✕"</span>
-            <div class="body"><span>{problem.message}</span></div>
+            <div class="body"><Said text=problem.message/></div>
         </div>
+    }
+}
+
+/// A message as text, or, when it has several lines (a rustc-style refusal
+/// with `-->` and `help:`, a traceback), in a code box that keeps them.
+#[component]
+pub fn Said(text: String) -> impl IntoView {
+    if text.contains('\n') {
+        view! { <pre class="code small err-box">{text}</pre> }.into_any()
+    } else {
+        view! { <span>{text}</span> }.into_any()
     }
 }
 
@@ -78,5 +89,92 @@ pub fn Loading(#[prop(default = 3)] rows: usize) -> impl IntoView {
                 .map(|i| view! { <div class="sk sk-build" style=format!("width: {}%", 40 + (i * 17) % 45)></div> })
                 .collect_view()}
         </div>
+    }
+}
+
+#[cfg(test)]
+#[cfg(target_arch = "wasm32")]
+mod browser {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_test::*;
+
+    use super::*;
+    use crate::testing::{all, mount, text, until};
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    const REFUSAL: &str = "environment.toolchains[0]: `version:` is no longer a key\n --> assignment.yml:8:7\n  |\n8 |     - { version: python:3.12 }\n  |       ^\nhelp: write `id: python:3.12`";
+
+    /// Drawn with pedagog.css in a frame of its own: its lines kept, in the
+    /// code font so the `^` stays under what it points at.
+    #[wasm_bindgen_test]
+    async fn a_refusal_of_several_lines_keeps_them() {
+        let page = mount(|| {
+            view! { <Failed problem=Problem { status: 422, message: REFUSAL.into() }/> }
+        });
+        assert_eq!(all(&page, ".alert-fail .body pre.code").len(), 1);
+        assert_eq!(text(&page, ".alert-fail .body pre"), REFUSAL);
+
+        let document = web_sys::window()
+            .and_then(|w| w.document())
+            .expect("a document");
+        let frame = document.create_element("iframe").expect("an iframe");
+        frame
+            .set_attribute(
+                "srcdoc",
+                &format!(
+                    "<style>{}</style>{}",
+                    include_str!("../../style/pedagog.css"),
+                    page.inner_html()
+                ),
+            )
+            .expect("the page");
+        document
+            .body()
+            .expect("a body")
+            .append_child(&frame)
+            .expect("appended");
+        let inner = || -> web_sys::Document {
+            js_sys::Reflect::get(&frame, &"contentDocument".into())
+                .expect("its document")
+                .unchecked_into()
+        };
+        until("the frame's page", || {
+            inner().ready_state() == "complete"
+                && inner().query_selector("pre").ok().flatten().is_some()
+        })
+        .await;
+        let inner = inner();
+        let pre = inner
+            .query_selector("pre")
+            .ok()
+            .flatten()
+            .expect("rendered");
+        let style = inner
+            .default_view()
+            .and_then(|w| w.get_computed_style(&pre).ok().flatten())
+            .expect("a style");
+        assert_eq!(
+            style.get_property_value("white-space").ok().as_deref(),
+            Some("pre-wrap")
+        );
+        assert!(
+            style
+                .get_property_value("font-family")
+                .unwrap_or_default()
+                .contains("Plex Mono")
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn a_one_line_refusal_stays_text() {
+        let page = mount(|| {
+            view! { <Failed problem=Problem { status: 403, message: "only instructors can do that".into() }/> }
+        });
+        assert!(all(&page, "pre").is_empty());
+        assert_eq!(
+            text(&page, ".alert-fail .body span"),
+            "only instructors can do that"
+        );
     }
 }
