@@ -53,7 +53,19 @@ impl TryFrom<String> for PlatformKind {
         match s.as_str() {
             "workspace" => Ok(PlatformKind::Workspace),
             "upload" => Ok(PlatformKind::Upload),
-            other => Err(format!("unknown platform kind {other:?}")),
+            other => {
+                let kinds = ["workspace", "upload"];
+                let help = match crate::recipe::problem::closest(other, &kinds) {
+                    Some(near) => {
+                        format!("did you mean `{near}`? (the kinds are `workspace` and `upload`)")
+                    }
+                    None => "write `workspace` or `upload`".to_owned(),
+                };
+                Err(crate::recipe::problem::problem(
+                    &format!("unknown platform kind {other:?}"),
+                    &help,
+                ))
+            }
         }
     }
 }

@@ -36,6 +36,14 @@ impl Endpoint {
     }
 }
 
+/// A reply hammer can't read: what was wrong with it, and the likely cause.
+pub(crate) fn unreadable(name: &str, e: &serde_json::Error) -> String {
+    format!(
+        "{name}'s reply isn't what this hammer expects ({})\nhelp: hammer and {name} are likely from different versions of pedagog; use the hammer built from the commit the server runs",
+        pedagog_core::recipe::problem::json_said(e)
+    )
+}
+
 /// VCS metadata never belongs in an assignment.
 const SKIPPED_DIRS: [&str; 3] = [".git", ".hg", ".svn"];
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
@@ -128,8 +136,8 @@ pub fn wait(
             ));
         }
         let body = reply.text().map_err(|e| e.to_string())?;
-        let status: Status = serde_json::from_str(&body)
-            .map_err(|e| format!("unexpected reply from {}: {e}: {body}", to.name()))?;
+        let status: Status =
+            serde_json::from_str(&body).map_err(|e| crate::upload::unreadable(to.name(), &e))?;
         let stage = format!("{}/{}", status.build_status, status.validation_status);
         if stage != last {
             progress(&status);
@@ -284,13 +292,21 @@ pub fn send(
             to.name()
         ));
     }
-    serde_json::from_str(&body)
-        .map_err(|e| format!("unexpected reply from {}: {e}: {body}", to.name()))
+    serde_json::from_str(&body).map_err(|e| crate::upload::unreadable(to.name(), &e))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_hammer_cant_read_says_why_without_serdes_words() {
+        let e = serde_json::from_str::<Uploaded>("{}").unwrap_err();
+        assert_eq!(
+            unreadable("the api", &e),
+            "the api's reply isn't what this hammer expects (`course` is missing)\nhelp: hammer and the api are likely from different versions of pedagog; use the hammer built from the commit the server runs"
+        );
+    }
 
     use std::io::Read;
     use std::path::PathBuf;
