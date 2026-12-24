@@ -28,7 +28,7 @@ pub fn TopBar(course: Option<Signal<String>>) -> impl IntoView {
             <div class="topbar">
                 <A href="/" attr:class="brand" attr:style="align-items: flex-start">
                     <Mark size=26 motion=Motion::BuildIn/>
-                    <span class="hide-sm" style="font-size: 19.2px; line-height: 1; margin-top: 1px; font-weight: 700; letter-spacing: -0.025em">"pedagog"</span>
+                    <span aria-hidden="true" style="font-size: 19.2px; line-height: 1; margin-top: 1px; font-weight: 700; letter-spacing: -0.025em">"pedagog"</span>
                     <span class="sr-only">"Pedagog home"</span>
                 </A>
                 {course.map(|c| view! { <Switcher course=c/> })}

@@ -488,6 +488,7 @@ button.menu-item { width: 100%; border: 0; background: none; text-align: left; f
 /* ---------- responsive ---------- */
 @media (max-width: 760px) {
   .topbar { padding: 0 12px; gap: 8px; }
+  .topbar .brand { margin-right: var(--s-2); }
   .nav-col { flex: 1 1 100%; padding: 6px 8px; background: var(--surface); border-bottom: 1px solid var(--border); }
   .sidenav { flex-direction: row; overflow-x: auto; }
   .nav-label, .nav-course, .nav-soon { display: none; }
