@@ -47,7 +47,7 @@ pub(crate) fn lateness(dates: &Dates, s: &Submission) -> Option<String> {
 }
 
 /// URL query values: everything but unreserved characters escaped.
-fn encode(s: &str) -> String {
+pub(crate) fn encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
@@ -548,12 +548,27 @@ pub(crate) fn archive_name(slug: &str, owner: Option<&str>, counted_at: &str) ->
 }
 
 /// A submission's files as graded (yours, or any in the course for staff).
+/// A student's workspace submission follows `view_files`: theirs while its
+/// attempt runs, and after as the policy says.
 pub async fn download(
     State(state): State<AppState>,
     current: CurrentUser,
     Path((course, id)): Path<(String, i64)>,
 ) -> Result<Response, ApiError> {
     let (access, s, a) = visible(&state, &current, &course, id).await?;
+    if let (false, Some(attempt), Some(user)) = (is_staff(&access), s.attempt_id, s.user_id) {
+        let ended = pedagog_store::db::sessions::attempt(&state.pool, attempt)
+            .await
+            .map_err(|e| internal("reading the attempt", e))?
+            .is_none_or(|c| c.attempt.state == pedagog_store::db::sessions::AttemptState::Ended);
+        let seeing = crate::files::Seeing::of(&state, a.id, user).await?;
+        if !seeing.shows(true, ended) {
+            return Err(refused(
+                StatusCode::FORBIDDEN,
+                "this assignment doesn't show you those files now",
+            ));
+        }
+    }
     // Staff get the results file beside the files; students never do.
     let results = if is_staff(&access) {
         "?results=true"

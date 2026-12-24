@@ -81,6 +81,26 @@ pub async fn record_submission(
     pool: &PgPool,
     s: &NewSubmission<'_>,
 ) -> sqlx::Result<Result<Accepted, Refused>> {
+    record(pool, s, None).await
+}
+
+/// Record a submission from a workspace attempt (`s.source` is the
+/// workspace), and queue its first grading run. It's one of the attempt's
+/// submissions, not an attempt of its own: it's refused once the attempt
+/// has had its `submissions_per_attempt`.
+pub async fn record_workspace_submission(
+    pool: &PgPool,
+    s: &NewSubmission<'_>,
+    attempt: i64,
+) -> sqlx::Result<Result<Accepted, Refused>> {
+    record(pool, s, Some(attempt)).await
+}
+
+async fn record(
+    pool: &PgPool,
+    s: &NewSubmission<'_>,
+    attempt: Option<i64>,
+) -> sqlx::Result<Result<Accepted, Refused>> {
     let mut tx = pool.begin().await?;
     if s.submitted_by.is_none() && !s.staff {
         crate::db::lock(
@@ -88,7 +108,11 @@ pub async fn record_submission(
             &format!("attempts:{}:{}", s.assignment_id, s.user_id),
         )
         .await?;
-        if let Some(why) = attempts_used_up(&mut tx, s.assignment_id, s.user_id).await? {
+        let used_up = match attempt {
+            None => attempts_used_up(&mut tx, s.assignment_id, s.user_id).await?,
+            Some(a) => submissions_used_up(&mut tx, s.assignment_id, s.user_id, a).await?,
+        };
+        if let Some(why) = used_up {
             return Ok(Err(Refused(why)));
         }
     }
@@ -96,9 +120,10 @@ pub async fn record_submission(
     let row = sqlx::query!(
         r#"INSERT INTO submissions
              (assignment_id, user_id, submitted_by, staff, counted_at,
-              build_id, source, tree_hash, object_key, size_bytes, receipt, counts_as_attempt)
+              build_id, source, tree_hash, object_key, size_bytes, receipt, counts_as_attempt,
+              attempt_id)
            VALUES ($1, $2, $3, $4, COALESCE($5::text::timestamptz, now()),
-                   $6, $7, $8, $9, $10, $11::text::jsonb, $12)
+                   $6, $7, $8, $9, $10, $11::text::jsonb, $12, $13)
            RETURNING id, to_char(counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "counted_at!""#,
         s.assignment_id,
         s.user_id,
@@ -111,7 +136,8 @@ pub async fn record_submission(
         s.object_key,
         s.size_bytes,
         s.receipt,
-        s.attempt
+        s.attempt && attempt.is_none(),
+        attempt
     )
     .fetch_one(&mut *tx)
     .await?;
@@ -183,6 +209,36 @@ async fn attempts_used_up(
     let rules = rules(conn, assignment_id, Some(user)).await?;
     let used = used_attempts(conn, assignment_id, user).await?;
     Ok(out_of_attempts(rules.of(Some(user)).attempts, used))
+}
+
+/// Why `user`'s workspace attempt takes no more submissions, if it has had
+/// its `submissions_per_attempt`.
+async fn submissions_used_up(
+    conn: &mut PgConnection,
+    assignment_id: i64,
+    user: i64,
+    attempt: i64,
+) -> sqlx::Result<Option<String>> {
+    let rules = rules(conn, assignment_id, Some(user)).await?;
+    let used = submissions_in(&mut *conn, attempt).await?;
+    Ok(pedagog_core::counting::out_of_submissions(
+        rules.of(Some(user)).submissions_per_attempt,
+        used,
+    ))
+}
+
+async fn submissions_in<'e>(db: impl sqlx::PgExecutor<'e>, attempt: i64) -> sqlx::Result<i64> {
+    sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM submissions WHERE attempt_id = $1"#,
+        attempt
+    )
+    .fetch_one(db)
+    .await
+}
+
+/// How many submissions a workspace attempt has had.
+pub async fn submissions_of_attempt(pool: &PgPool, attempt: i64) -> sqlx::Result<i64> {
+    submissions_in(pool, attempt).await
 }
 
 async fn used_attempts(
@@ -662,7 +718,7 @@ macro_rules! select_submissions {
                       to_char(s.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "created_at!",
                       s.build_id AS "build_id!", s.source AS "source!", s.tree_hash AS "tree_hash!",
                       s.object_key AS "object_key!", s.size_bytes AS "size_bytes!",
-                      s.receipt::text AS "receipt!"
+                      s.receipt::text AS "receipt!", s.attempt_id
                  FROM submissions s
                  LEFT JOIN users u ON u.id = s.user_id
                  LEFT JOIN users b ON b.id = s.submitted_by "# + $tail
@@ -1197,6 +1253,7 @@ struct SubmissionRow {
     object_key: String,
     size_bytes: i64,
     receipt: String,
+    attempt_id: Option<i64>,
 }
 
 impl TryFrom<SubmissionRow> for Submission {
@@ -1219,6 +1276,7 @@ impl TryFrom<SubmissionRow> for Submission {
             object_key: row.object_key,
             size_bytes: row.size_bytes,
             receipt: row.receipt,
+            attempt_id: row.attempt_id,
         })
     }
 }
@@ -2141,6 +2199,62 @@ pub(crate) mod tests {
         assert_eq!(
             record_submission(&pool, &own).await?,
             Err(Refused("you've used all 4 of your attempts".into()))
+        );
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn a_workspace_attempt_takes_its_submissions_and_no_more(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        use crate::db::sessions::tests::{starting, student, workspace};
+        let (a, build) =
+            workspace(&pool, r#"{"workspace": {"submissions_per_attempt": 2}}"#).await?;
+        let alice = student(&pool, "alice").await?;
+        crate::db::sessions::start(&pool, &starting(a, alice, build, "aaaa"))
+            .await?
+            .expect("started");
+        let attempt = sqlx::query_scalar!("SELECT id FROM attempts WHERE user_id = $1", alice)
+            .fetch_one(&pool)
+            .await?;
+        let own = NewSubmission {
+            assignment_id: a,
+            user_id: alice,
+            submitted_by: None,
+            staff: false,
+            counted_at: None,
+            build_id: build,
+            source: SubmissionSource::Workspace,
+            tree_hash: "t",
+            object_key: "k",
+            size_bytes: 1,
+            receipt: "{}",
+            activate: false,
+            attempt: true,
+        };
+        for _ in 0..2 {
+            assert!(
+                record_workspace_submission(&pool, &own, attempt)
+                    .await?
+                    .is_ok()
+            );
+        }
+        assert_eq!(
+            record_workspace_submission(&pool, &own, attempt).await?,
+            Err(Refused(
+                "you've submitted 2 times this attempt, which is all it takes".into()
+            ))
+        );
+        assert_eq!(submissions_of_attempt(&pool, attempt).await?, 2);
+        assert_eq!(
+            attempts_used(&pool, a, alice).await?,
+            0,
+            "a workspace submission isn't an attempt of its own"
+        );
+        let kept = submissions_for_user(&pool, a, alice).await?;
+        assert!(
+            kept.iter()
+                .all(|s| s.attempt_id == Some(attempt) && s.source == SubmissionSource::Workspace)
         );
         Ok(())
     }

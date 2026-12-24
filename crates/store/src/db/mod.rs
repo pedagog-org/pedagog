@@ -345,6 +345,10 @@ mod tests {
     #[sqlx::test]
     async fn migrating_down_waits_for_api_and_jobs_to_stop(pool: PgPool) -> Result<(), DownError> {
         let latest = latest_migration();
+        // The one before it (numbers may skip one taken by another branch).
+        let [.., before, _] = versions()[..] else {
+            panic!("fewer than two migrations");
+        };
         let psql = connected_as(&pool, "psql").await;
         assert_eq!(
             migrate_down(&pool, latest, false).await?,
@@ -354,7 +358,7 @@ mod tests {
 
         let jobs = connected_as(&pool, JOBS).await;
         let api = connected_as(&pool, API).await;
-        let refused = migrate_down(&pool, latest - 1, false).await;
+        let refused = migrate_down(&pool, before, false).await;
         assert!(
             matches!(&refused, Err(DownError::InUse(s)) if s == &[API, JOBS]),
             "{refused:?}"
@@ -369,11 +373,7 @@ mod tests {
             "nothing reverted"
         );
 
-        assert_eq!(
-            migrate_down(&pool, latest - 1, true).await?,
-            [latest],
-            "forced"
-        );
+        assert_eq!(migrate_down(&pool, before, true).await?, [latest], "forced");
         drop((psql, jobs, api));
         Ok(())
     }

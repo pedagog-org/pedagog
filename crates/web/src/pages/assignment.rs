@@ -1471,6 +1471,7 @@ mod browser {
                         files: vec!["linked_list.py".into(), "node.py".into()],
                         ignored: vec!["scratch_test.py".into()],
                         junk: 2,
+                        rebuildable: 0,
                         unpacked: None,
                         stripped: Some("hw3".into()),
                         size_bytes: 8_300,

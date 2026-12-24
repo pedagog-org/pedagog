@@ -6,10 +6,16 @@
 use std::collections::BTreeMap;
 
 use crate::api::FileEntry;
+use crate::recipe::limits::ViewFiles;
 use crate::recipe::submission::{Patterns, is_junk};
 
 /// Folders anything can rebuild: never copied, at any depth.
 pub const REBUILDABLE: [&str; 5] = [".git", "node_modules", ".venv", "__pycache__", "target"];
+
+/// Whether `path` (relative, `/`-separated) is in a rebuildable folder.
+pub fn rebuildable(path: &str) -> bool {
+    path.split('/').any(|seg| REBUILDABLE.contains(&seg))
+}
 
 /// The rules for one workspace: the assignment's `snapshot.exclude` on top
 /// of [`REBUILDABLE`] and clutter.
@@ -42,10 +48,35 @@ impl Rules {
 
     /// Whether the file at `path` (relative, `/`-separated) is copied.
     pub fn keeps(&self, path: &str) -> bool {
-        !path.split('/').any(|seg| REBUILDABLE.contains(&seg))
-            && !is_junk(path)
-            && !self.exclude.matches(path)
+        !rebuildable(path) && !is_junk(path) && !self.exclude.matches(path)
     }
+}
+
+/// Where one of a student's workspace attempts stands, for whether they see
+/// its files (its submissions' files, snapshots and final files).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Standing {
+    /// It's the attempt running now, the one the student is working in.
+    pub running: bool,
+    /// It has ended.
+    pub ended: bool,
+    /// The student's close has passed.
+    pub closed: bool,
+    /// The assignment's results are released.
+    pub released: bool,
+}
+
+/// Whether a student sees an attempt's files under `view_files`. The attempt
+/// running now is always theirs to see; staff see everything (not asked).
+pub fn files_shown(view: ViewFiles, s: Standing) -> bool {
+    s.running
+        || match view {
+            ViewFiles::Visible => true,
+            ViewFiles::AfterAttempt => s.ended,
+            ViewFiles::AfterEnd => s.closed || s.released,
+            ViewFiles::AfterPublish => s.released,
+            ViewFiles::Hidden => false,
+        }
 }
 
 /// A folder (or a file at the top) and how much it holds.
@@ -161,6 +192,52 @@ mod tests {
         ] {
             assert!(!r.keeps(left), "{left}");
         }
+    }
+
+    #[test]
+    fn rebuildable_is_any_folder_at_any_depth() {
+        assert!(rebuildable("web/node_modules/x.js"));
+        assert!(rebuildable(".git/HEAD"));
+        assert!(!rebuildable("src/targets.py"));
+        assert!(!rebuildable("notes/target.txt.bak"));
+    }
+
+    #[test]
+    fn view_files_says_when_an_attempt_shows() {
+        let earlier = Standing::default();
+        let ended = Standing {
+            ended: true,
+            ..earlier
+        };
+        let closed = Standing {
+            closed: true,
+            ..ended
+        };
+        let released = Standing {
+            released: true,
+            ..earlier
+        };
+        let running = Standing {
+            running: true,
+            ..earlier
+        };
+        let shown =
+            |v: ViewFiles| [earlier, ended, closed, released, running].map(|s| files_shown(v, s));
+        assert_eq!(shown(ViewFiles::Visible), [true; 5]);
+        assert_eq!(
+            shown(ViewFiles::AfterAttempt),
+            [false, true, true, false, true]
+        );
+        assert_eq!(shown(ViewFiles::AfterEnd), [false, false, true, true, true]);
+        assert_eq!(
+            shown(ViewFiles::AfterPublish),
+            [false, false, false, true, true]
+        );
+        assert_eq!(
+            shown(ViewFiles::Hidden),
+            [false, false, false, false, true],
+            "the running attempt is always its student's"
+        );
     }
 
     #[test]

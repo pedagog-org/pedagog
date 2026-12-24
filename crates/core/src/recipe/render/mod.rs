@@ -248,6 +248,9 @@ pub enum ImageSpec {
 pub struct SessionSettings {
     pub spec: SessionSpec,
     pub snapshot: SnapshotRules,
+    /// The platform's `submission_dir` (relative to the workspace), when
+    /// it's a folder in it; `None` submits the whole workspace.
+    pub submission_dir: Option<String>,
 }
 
 /// A file a build needs where `vend` looks: `<type>/<id>/<file>` under
@@ -320,6 +323,17 @@ impl ImageSpec {
 
     /// The runtime params a session's start-up script reads (none for a
     /// base image).
+    /// What a session submits from: its `submission_dir` (`None` for the
+    /// whole workspace, and for images without a session).
+    pub fn submission_dir(&self) -> Option<&str> {
+        match self {
+            ImageSpec::Full {
+                session: Some(s), ..
+            } => s.submission_dir.as_deref(),
+            _ => None,
+        }
+    }
+
     pub fn runtime_params(&self) -> &[crate::recipe::runtime::RuntimeParam] {
         match self {
             ImageSpec::Full { runtime, .. } => &runtime.params,

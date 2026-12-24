@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT w.id, w.attempt_id, a.number AS attempt_number, w.kind, w.manifest,\n                      w.files, w.bytes, w.submission_id,\n                      (extract(epoch FROM w.created_at) * 1000)::int8 AS \"created_ms!\"\n                 FROM workspace_snapshots w JOIN attempts a ON a.id = w.attempt_id\n                WHERE w.deleted_at IS NULL AND w.id = $1",
+  "query": "SELECT w.id, w.attempt_id, a.number AS attempt_number, w.kind, w.manifest,\n                      w.files, w.bytes, w.submission_id,\n                      (extract(epoch FROM w.created_at) * 1000)::int8 AS \"created_ms!\",\n                      a.state = 'ended' AS \"attempt_ended!\"\n                 FROM workspace_snapshots w JOIN attempts a ON a.id = w.attempt_id\n                WHERE w.deleted_at IS NULL AND a.assignment_id = $1 AND a.user_id = $2 ORDER BY w.id",
   "describe": {
     "columns": [
       {
@@ -96,10 +96,17 @@
         "name": "created_ms!",
         "type_info": "Int8",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "attempt_ended!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
       "Left": [
+        "Int8",
         "Int8"
       ]
     },
@@ -112,8 +119,9 @@
       false,
       false,
       true,
+      null,
       null
     ]
   },
-  "hash": "cdd7b25a6382e4b998ee8733d672b8f3ca82c040a803055f3532c95020015c38"
+  "hash": "03f03a267141f242bff3c4ed7d39196213d7f56b3f1a1b776caa035c7b288d04"
 }

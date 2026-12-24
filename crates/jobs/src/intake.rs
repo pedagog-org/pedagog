@@ -164,6 +164,8 @@ pub struct Checked {
     pub has_solution: bool,
     /// The platform's runtime params, with the file's values.
     pub runtime_params: Vec<RuntimeParam>,
+    /// A workspace's `submission_dir` (`None`: the whole workspace).
+    pub submission_dir: Option<String>,
     pub warnings: Vec<String>,
 }
 
@@ -236,6 +238,7 @@ fn check(
     .to_string();
     let ingredients = spec.needed_ingredients(FromSource::PrebuiltBase);
     let runtime_params = spec.runtime_params().to_vec();
+    let submission_dir = spec.submission_dir().map(str::to_owned);
 
     let mut warnings = Vec::new();
     let hosts: Vec<String> = assignment
@@ -272,6 +275,7 @@ fn check(
         ingredients,
         has_solution: files.solution.is_some(),
         runtime_params,
+        submission_dir,
         warnings,
     })
 }
@@ -537,6 +541,7 @@ impl Plan {
                     serde_json::to_string(&exclude)
                 })
                 .transpose()?,
+            submission_dir: checked.submission_dir,
             uploaded_by: None,
             rebuild_of: None,
             warnings: checked.warnings,
@@ -822,6 +827,23 @@ mod tests {
             "the rebuildable folders only"
         );
         assert_eq!(plan("upload", "").snapshot_exclude, None, "no sessions");
+        assert_eq!(plan("workspace", "").submission_dir, None, "all of it");
+    }
+
+    #[test]
+    fn a_workspace_build_records_its_submission_dir() {
+        let a = Assignment {
+            id: 1,
+            course_id: "c".into(),
+            slug: "x".into(),
+            name: "X".into(),
+            current_build_id: None,
+        };
+        let yml = "id: x\nname: X\nenvironment:\n  os: ubuntu-22\n  platform:\n    kind: workspace\n    params: { submission_dir: src/ }\n";
+        let checked =
+            check_upload(&example(&[], Some(yml)), &LIMITS, &recipes(), REGISTRY).unwrap();
+        let plan = Plan::from_checked(checked, &a, 1, "k".into()).unwrap();
+        assert_eq!(plan.submission_dir.as_deref(), Some("src"));
     }
 
     #[test]

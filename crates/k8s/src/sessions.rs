@@ -129,6 +129,8 @@ pub struct SessionPod {
     pub api: String,
     /// The build's `snapshot.exclude`, as a JSON list.
     pub snapshot_exclude: String,
+    /// The build's `submission_dir` (`None`: the whole workspace).
+    pub submission_dir: Option<String>,
 }
 
 /// A session pod as the controller sees it.
@@ -310,6 +312,10 @@ pub(crate) fn session_pod(s: &SessionPod) -> Pod {
             (
                 "PEDAGOG_SNAPSHOT_EXCLUDE".into(),
                 s.snapshot_exclude.clone(),
+            ),
+            (
+                "PEDAGOG_SUBMISSION_DIR".into(),
+                s.submission_dir.clone().unwrap_or_else(|| ".".into()),
             ),
         ]
         .into_iter()
@@ -826,6 +832,15 @@ impl Sessions {
         Ok(())
     }
 
+    /// Delete an attempt's volume (once its final copy is stored). A pod
+    /// still using it keeps it until that pod goes.
+    pub async fn delete_volume(&self, name: &str) -> kube::Result<()> {
+        match self.volumes().delete(name, &DeleteParams::default()).await {
+            Err(kube::Error::Api(s)) if s.code == 404 => Ok(()),
+            other => other.map(drop),
+        }
+    }
+
     /// Delete a session's pod (its Service and route go with it).
     pub async fn delete(&self, pod: &str) -> kube::Result<()> {
         let dp = DeleteParams {
@@ -857,6 +872,7 @@ mod tests {
             daemon_image: "reg:5000/pedagog/daemon:dev".into(),
             api: "http://10.96.0.9:8080".into(),
             snapshot_exclude: r#"["data/"]"#.into(),
+            submission_dir: Some("src".into()),
         }
     }
 
@@ -1029,6 +1045,7 @@ mod tests {
             "the daemon reads the workspace and writes the history"
         );
         assert!(told.contains(&("PEDAGOG_SNAPSHOT_EXCLUDE".into(), r#"["data/"]"#.into())));
+        assert!(told.contains(&("PEDAGOG_SUBMISSION_DIR".into(), "src".into())));
         assert_eq!(
             mounts_of(workspace),
             [

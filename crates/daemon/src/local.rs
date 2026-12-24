@@ -7,10 +7,10 @@
 //! api with the student's permissions. The token itself is never served.
 //!
 //! Routes: `GET /health`, `GET /v1/state`, `GET /v1/clock`,
-//! `GET`/`POST /v1/restore` (copies), and `POST /v1/terminals` and
-//! `POST /v1/terminals/{id}` (`pedagog shell`, while terminals are
-//! recorded). Step 9 adds `POST /v1/submit` and `POST /v1/end` (the
-//! command), under the same `/v1`.
+//! `GET`/`POST /v1/restore` (copies), `POST /v1/submit`, and
+//! `POST /v1/terminals` and `POST /v1/terminals/{id}` (`pedagog shell`,
+//! while terminals are recorded). Step 9 adds `POST /v1/end` (the command),
+//! under the same `/v1`.
 //!
 //! Anything in the pod could open a terminal record of its own here, but
 //! not add to another's (each has its own key), nor change what's recorded.
@@ -30,7 +30,7 @@ use pedagog_core::api::{
 };
 
 use crate::Shared;
-use crate::keeper::{Refusal, SharedFiles};
+use crate::keeper::{NotSubmitted, Refusal, SharedFiles};
 use crate::mirror::now_ms;
 use crate::record::SharedRecorder;
 
@@ -53,6 +53,7 @@ pub fn router(
         .route("/v1/restore", get(restorable).post(restore))
         .route("/v1/terminals", post(open_terminal))
         .route("/v1/terminals/{id}", post(terminal_events))
+        .route("/v1/submit", post(submit))
         .fallback(|| async { said(404, "no such daemon endpoint") })
         .with_state(Local {
             shared,
@@ -163,9 +164,38 @@ async fn restore(State(l): State<Local>, Json(req): Json<RestoreRequest>) -> Res
     with_files(l, move |f| f.restore(&req)).await
 }
 
+/// `POST /v1/submit`: a submit's receipt (201); over the size limit, a 413
+/// with [`pedagog_core::api::OverLimit`]; else the refusal's status and
+/// `error`.
+async fn submit(State(l): State<Local>) -> Response {
+    let Some(files) = l.files else {
+        return said(503, "this daemon keeps no copies");
+    };
+    let shared = l.shared.clone();
+    let done = tokio::task::spawn_blocking(move || match files.lock() {
+        Ok(mut files) => files.submit(&shared),
+        Err(_) => Err(NotSubmitted::Said(500, "the copies failed".into())),
+    })
+    .await;
+    match done {
+        Ok(Ok(receipt)) => (StatusCode::CREATED, Json(receipt)).into_response(),
+        Ok(Err(NotSubmitted::Over(over))) => {
+            (StatusCode::PAYLOAD_TOO_LARGE, Json(over)).into_response()
+        }
+        Ok(Err(NotSubmitted::Said(status, why))) => said(status, &why),
+        Err(_) => said(500, "the copies failed"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use pedagog_core::snapshot::Rules;
+
     use super::*;
+    use crate::keeper::tests::{Fake, fake_api, files, running, serve_blocking};
+    use crate::walk::tests::Temp;
 
     async fn serve(recorder: Option<SharedRecorder>) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -237,5 +267,54 @@ mod tests {
         assert_eq!(opened.status(), 404, "pedagog shell runs bash unrecorded");
         let state = state_of(&url).await;
         assert_eq!(state["record"], serde_json::Value::Null, "nothing to tell");
+    }
+
+    fn body(r: reqwest::blocking::Response) -> serde_json::Value {
+        serde_json::from_str(&r.text().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn submit_answers_with_the_receipt_or_the_apis_refusal() {
+        let t = Temp::new("local-submit");
+        let store = Fake::default();
+        let shared = running();
+        let kept = Arc::new(Mutex::new(files(
+            &t,
+            &fake_api(store.clone()),
+            Rules::default(),
+        )));
+        let local = serve_blocking(router(shared.clone(), Some(kept), None));
+        let post = || {
+            reqwest::blocking::Client::new()
+                .post(format!("{local}/v1/submit"))
+                .send()
+                .unwrap()
+        };
+
+        t.write("ws/main.py", b"print(1)");
+        let r = post();
+        assert_eq!(r.status(), 201);
+        let done = body(r);
+        assert_eq!(done["submission_id"], 1);
+        assert_eq!(done["files"][0], "main.py");
+
+        store.lock().unwrap().limit = Some(1);
+        let r = post();
+        assert_eq!(r.status(), 413);
+        let over = body(r);
+        assert_eq!(over["limit"], 1);
+
+        store.lock().unwrap().limit = None;
+        std::fs::remove_file(t.0.join("ws/main.py")).unwrap();
+        let r = post();
+        assert_eq!(r.status(), 422);
+        assert_eq!(body(r)["error"], "nothing to submit");
+
+        let none = serve_blocking(router(shared, None, None));
+        let r = reqwest::blocking::Client::new()
+            .post(format!("{none}/v1/submit"))
+            .send()
+            .unwrap();
+        assert_eq!(r.status(), 503);
     }
 }

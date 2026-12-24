@@ -368,6 +368,7 @@ fn session_pod(next: &Admitted, config: &SessionsConfig, api: &str) -> Result<Se
         daemon_image: config.daemon_image.clone(),
         api: api.to_owned(),
         snapshot_exclude: next.snapshot_exclude.clone().unwrap_or_else(|| "[]".into()),
+        submission_dir: next.submission_dir.clone(),
     })
 }
 
@@ -540,6 +541,7 @@ mod tests {
             ),
             volume: None,
             snapshot_exclude: Some(r#"["data/"]"#.into()),
+            submission_dir: Some("src".into()),
         };
         let config = SessionsConfig {
             namespace: "pedagog-sessions".into(),
@@ -565,6 +567,11 @@ mod tests {
         assert_eq!(
             pod.snapshot_exclude, r#"["data/"]"#,
             "for its daemon's copies"
+        );
+        assert_eq!(
+            pod.submission_dir.as_deref(),
+            Some("src"),
+            "for its daemon's submits"
         );
         assert_eq!(
             (

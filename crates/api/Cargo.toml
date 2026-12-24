@@ -17,6 +17,7 @@ anyhow = { workspace = true }
 axum = { workspace = true }
 blake3 = { workspace = true }
 csv = { workspace = true }
+flate2 = { workspace = true }
 getrandom = { workspace = true }
 lettre = { workspace = true }
 reqwest = { workspace = true }
@@ -26,6 +27,7 @@ sha2 = { workspace = true }
 serde_json = { workspace = true }
 futures = { workspace = true }
 sqlx = { workspace = true }
+tar = { workspace = true }
 time = { workspace = true }
 tokio = { workspace = true }
 tower-http = { workspace = true }

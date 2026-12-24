@@ -551,6 +551,19 @@ pub async fn message_from(pool: &PgPool, attempt: i64) -> sqlx::Result<Option<(S
     Ok(row.map(|r| (r.by, r.at)))
 }
 
+/// An attempt by id, with its latest session.
+pub async fn attempt(pool: &PgPool, id: i64) -> sqlx::Result<Option<Context>> {
+    select_contexts!(
+        "s.id = (SELECT max(id) FROM workspace_sessions WHERE attempt_id = a.id)",
+        "WHERE a.id = $1",
+        id
+    )
+    .fetch_optional(pool)
+    .await?
+    .map(ContextRow::context)
+    .transpose()
+}
+
 /// Attempts whose clock may be running (neither ended nor stopped for
 /// later), with their live session if any: what the controller checks.
 pub async fn open<'e>(db: impl sqlx::PgExecutor<'e>) -> sqlx::Result<Vec<Context>> {
@@ -599,6 +612,8 @@ pub struct Admitted {
     pub volume: Option<String>,
     /// That build's `snapshot.exclude` (JSON).
     pub snapshot_exclude: Option<String>,
+    /// That build's `submission_dir` (`None`: the whole workspace).
+    pub submission_dir: Option<String>,
 }
 
 /// Take the oldest waiting start off the queue (in the caller's
@@ -630,7 +645,8 @@ pub async fn claim_next(conn: &mut PgConnection) -> sqlx::Result<Option<Admitted
     };
     let build = sqlx::query!(
         r#"SELECT b.session_image_ref, b.runtime_params::text AS "runtime_params?", a.volume,
-                  b.snapshot_exclude::text AS "snapshot_exclude?"
+                  b.snapshot_exclude::text AS "snapshot_exclude?",
+                  b.submission_dir AS "submission_dir?"
              FROM attempts a LEFT JOIN assignment_builds b ON b.id = a.build_id
             WHERE a.id = $1"#,
         attempt
@@ -643,6 +659,7 @@ pub async fn claim_next(conn: &mut PgConnection) -> sqlx::Result<Option<Admitted
         runtime_params: build.runtime_params,
         volume: build.volume,
         snapshot_exclude: build.snapshot_exclude,
+        submission_dir: build.submission_dir,
     }))
 }
 

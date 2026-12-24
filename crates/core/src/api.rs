@@ -300,6 +300,10 @@ pub struct MyCourses {
     pub courses: Vec<HomeCourse>,
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 /// What intake did with a submission (stored, and returned to the submitter).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Receipt {
@@ -309,6 +313,10 @@ pub struct Receipt {
     pub ignored: Vec<String>,
     /// OS clutter dropped (`__MACOSX/`, `.DS_Store`, ...).
     pub junk: usize,
+    /// Files in rebuildable folders (`.git`, `node_modules`, `.venv`,
+    /// `__pycache__`, `target`) a workspace submit dropped.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rebuildable: usize,
     /// The archive that was unpacked, if any.
     pub unpacked: Option<String>,
     /// The wrapping folder that was dropped, if any.
@@ -1420,6 +1428,64 @@ pub struct SnapshotReply {
     pub snapshot: Option<SnapshotInfo>,
 }
 
+/// `POST /api/session/submissions` (the daemon): a submit from the
+/// workspace. Like a [`SnapshotUpload`], the api answers with the contents it
+/// lacks (sent with `PUT /api/session/blobs/{sha256}`, then this again); once
+/// it has them all, the submission goes to grading against the attempt's
+/// build, and the snapshot is stored with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceSubmit {
+    /// The whole workspace by the snapshot rules: the submit's snapshot,
+    /// for restoring (not graded). Over `snapshot_limit` it's a 413
+    /// ([`OverLimit`]) and nothing is submitted.
+    pub snapshot: Manifest,
+    /// `submission_dir`'s files, paths relative to it, without rebuildable
+    /// folders and clutter: what the assignment's `submission` rules take
+    /// from (no `strip`, no unpacking archives).
+    pub submission: Manifest,
+    /// When the student submitted, by the server's clock as the daemon
+    /// mirrors it (RFC 3339): a submit made before the attempt's end is
+    /// still taken for a minute after it.
+    #[serde(default)]
+    pub submitted_at: Option<String>,
+}
+
+/// The api's answer to a [`WorkspaceSubmit`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceSubmitReply {
+    /// Contents to send first, by hash; empty once it's taken.
+    pub missing: Vec<String>,
+    pub submitted: Option<WorkspaceSubmitted>,
+}
+
+/// A workspace submit, taken: its receipt, grading run and snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceSubmitted {
+    #[serde(flatten)]
+    pub submitted: Submitted,
+    /// RFC 3339.
+    pub counted_at: String,
+    /// "late by …".
+    pub late: Option<String>,
+    pub snapshot: SnapshotInfo,
+    /// Submissions this attempt still takes, when they're limited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submissions_left: Option<u32>,
+}
+
+/// `DELETE /api/courses/{course}/attempts/{id}/files` (admins): why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteFiles {
+    pub reason: String,
+}
+
+/// What an admin's delete removed: the attempt's copies (snapshots, final
+/// files, checkpoint). Its submissions stay.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilesDeleted {
+    pub copies: u32,
+}
+
 /// A copy over the size limit (413): what it came to and where the bulk is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverLimit {
@@ -1541,8 +1607,10 @@ pub struct StreamNotice {
 ///   recorded;
 /// - `POST /v1/terminals/{id}` ([`TerminalEvents`]): its commands and
 ///   output, and that it closed;
-/// - later: `POST /v1/submit` and `/v1/end` (the command, step 9), passed
-///   on to the api with the session's token.
+/// - `POST /v1/submit`: [`WorkspaceSubmitted`] (a refusal's status and
+///   `error` are the api's or jobs'; over the size limit, [`OverLimit`]);
+/// - later: `POST /v1/end` (the command, step 9), passed on to the api
+///   with the session's token.
 pub mod local {
     /// Where the daemon listens, in the pod's network namespace.
     pub const ADDR: &str = "127.0.0.1:7417";

@@ -1,12 +1,12 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT snapshot_exclude::text AS \"e?\" FROM assignment_builds WHERE id = $1",
+  "query": "SELECT count(*) AS \"n!\" FROM submissions WHERE attempt_id = $1",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "e?",
-        "type_info": "Text",
+        "name": "n!",
+        "type_info": "Int8",
         "origin": "Expression"
       }
     ],
@@ -19,5 +19,5 @@
       null
     ]
   },
-  "hash": "7b5351efc07329d433fcd478d3b40171445d2386166db5cefb2c41907b2e0c80"
+  "hash": "e0785d818c839057e464255cdae386de709ee96dbe385393cb2256b787da924c"
 }

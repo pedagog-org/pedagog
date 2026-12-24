@@ -1,0 +1,45 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.id AS attempt, a.volume AS \"volume!\",\n                  (SELECT max(s.id) FROM workspace_sessions s WHERE s.attempt_id = a.id)\n                    AS session\n             FROM attempts a\n            WHERE a.state = 'ended' AND a.final_manifest IS NOT NULL AND a.volume IS NOT NULL\n              AND NOT EXISTS (SELECT 1 FROM workspace_sessions s\n                               WHERE s.attempt_id = a.id AND s.stopped_at IS NULL)\n            ORDER BY a.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "attempt",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "volume!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "volume"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "session",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "0f89bd9b843f1b91ee25af1f43db24032410e7397d91b66014db6da9e60b0fc8"
+}

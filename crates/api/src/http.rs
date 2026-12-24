@@ -241,6 +241,10 @@ fn api(state: AppState) -> Router {
             "/courses/{course}/sessions/{id}/restart",
             post(sessions::restart),
         )
+        .route(
+            "/courses/{course}/attempts/{id}/files",
+            delete(files::delete),
+        )
         .route("/session/heartbeat", post(sessions::heartbeat))
         .route("/session/stream", get(sessions::stream))
         .route(
@@ -248,6 +252,10 @@ fn api(state: AppState) -> Router {
             get(files::list)
                 .post(files::upload)
                 .layer(DefaultBodyLimit::max(MANIFEST_BODY)),
+        )
+        .route(
+            "/session/submissions",
+            post(files::submit).layer(DefaultBodyLimit::max(MANIFEST_BODY)),
         )
         .route("/session/snapshots/{id}", get(files::show))
         .route(

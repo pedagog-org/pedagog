@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT s.id AS \"id!\", s.assignment_id AS \"assignment_id!\", s.user_id, s.student_id,\n                      u.email AS \"user_email?\", b.email AS \"submitted_by?\", s.staff AS \"staff!\",\n                      to_char(s.counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS \"counted_at!\",\n                      to_char(s.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"created_at!\",\n                      s.build_id AS \"build_id!\", s.source AS \"source!\", s.tree_hash AS \"tree_hash!\",\n                      s.object_key AS \"object_key!\", s.size_bytes AS \"size_bytes!\",\n                      s.receipt::text AS \"receipt!\"\n                 FROM submissions s\n                 LEFT JOIN users u ON u.id = s.user_id\n                 LEFT JOIN users b ON b.id = s.submitted_by WHERE s.id = ANY($1)",
+  "query": "SELECT s.id AS \"id!\", s.assignment_id AS \"assignment_id!\", s.user_id, s.student_id,\n                      u.email AS \"user_email?\", b.email AS \"submitted_by?\", s.staff AS \"staff!\",\n                      to_char(s.counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS \"counted_at!\",\n                      to_char(s.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"created_at!\",\n                      s.build_id AS \"build_id!\", s.source AS \"source!\", s.tree_hash AS \"tree_hash!\",\n                      s.object_key AS \"object_key!\", s.size_bytes AS \"size_bytes!\",\n                      s.receipt::text AS \"receipt!\", s.attempt_id\n                 FROM submissions s\n                 LEFT JOIN users u ON u.id = s.user_id\n                 LEFT JOIN users b ON b.id = s.submitted_by WHERE s.id = ANY($1)",
   "describe": {
     "columns": [
       {
@@ -152,6 +152,17 @@
         "name": "receipt!",
         "type_info": "Text",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
+        "name": "attempt_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "submissions",
+            "name": "attempt_id"
+          }
+        }
       }
     ],
     "parameters": {
@@ -174,8 +185,9 @@
       true,
       true,
       true,
-      null
+      null,
+      true
     ]
   },
-  "hash": "8b93d57c8d9933798a589fc9b670949a9bbf68500fd53bd4133218a4942eb042"
+  "hash": "4ecda1be536243cf715ea5ba7fb0b0184d3a2cf8de488c579f45cd9bc5c3ad90"
 }
