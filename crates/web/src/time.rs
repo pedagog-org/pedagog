@@ -71,7 +71,11 @@ pub struct Moment {
 
 /// An RFC 3339 time in the viewer's zone, if it parses.
 pub fn moment(rfc3339: &str) -> Option<Moment> {
-    let ms = millis(rfc3339)?;
+    moment_at(millis(rfc3339)?)
+}
+
+/// A time (ms since the epoch) in the viewer's zone.
+pub fn moment_at(ms: f64) -> Option<Moment> {
     let day = formatted(
         ms,
         &[("weekday", "short"), ("month", "short"), ("day", "numeric")],

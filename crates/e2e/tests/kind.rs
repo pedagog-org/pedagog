@@ -5,7 +5,7 @@
 //! release; activation; the highest of three uploads counting, and the
 //! attempts limit; sessions' routes through ForwardAuth and their closed
 //! namespace; a workspace session from start to its end, and its terminal
-//! record.
+//! record; an exam started from the browser.
 //!
 //! `cargo xtask e2e [FILTER…]` runs it (it needs `kind-up`, both images loaded
 //! and `kind-deploy`); without `PEDAGOG_E2E` set it skips itself, so
@@ -33,7 +33,7 @@ const UPLOAD_EXAMPLE: &str = "recipes/examples/linked-list-python-upload";
 const UPLOAD_ID: &str = "linked-list-python-upload";
 const NESTED_EXAMPLE: &str = "recipes/examples/subspaces-python";
 const NESTED_ID: &str = "subspaces-python";
-const STUDENTS: [&str; 14] = [
+const STUDENTS: [&str; 15] = [
     "good",
     "buggy",
     "zipped",
@@ -48,6 +48,7 @@ const STUDENTS: [&str; 14] = [
     "terminals",
     "killed",
     "unrecorded",
+    "exam",
 ];
 
 struct Env {
@@ -1879,6 +1880,130 @@ fn terminal_records_off_records_nothing(e: &Env) -> Result<String> {
     ))
 }
 
+/// An exam started from the browser: Start opens a new Pedagog tab, which
+/// starts the attempt, waits for the workspace and replaces itself with VS
+/// Code through the one-time link; the first tab says it's open in its own
+/// tab, and shows the end once the student ends it.
+fn session_from_browser(e: &Env) -> Result<String> {
+    let me = student("exam");
+    let (set, text) = e.prof.says(&[
+        "policy",
+        "set",
+        EXAMPLE_ID,
+        "-c",
+        &e.course,
+        "--for",
+        &me.email,
+        "--due",
+        &at(2),
+        "--time-limit",
+        "30m",
+    ])?;
+    require(set, || format!("their own policy: {text}"))?;
+    let course = e.course.clone();
+    in_browser_with("session-from-browser", true, |c| async move {
+        use fantoccini::Locator;
+        log_in(&c, &me).await?;
+        c.goto(&format!(
+            "{}/courses/{course}/assignments/{EXAMPLE_ID}",
+            base()
+        ))
+        .await
+        .map_err(cmd)?;
+        page_has(&c, Duration::from_secs(30), &["About this exam"]).await?;
+        // The exam's files stay inside the workspace.
+        let page = c.source().await.map_err(cmd)?;
+        for word in ["linked_list.py", "Must include", "What’s submitted"] {
+            require(!page.contains(word), || {
+                format!("{word:?} shows outside the workspace")
+            })?;
+        }
+        let first = c.window().await.map_err(cmd)?;
+        c.wait()
+            .at_most(Duration::from_secs(30))
+            .for_element(Locator::XPath(
+                "//button[starts-with(normalize-space(.), 'Start attempt 1')]",
+            ))
+            .await
+            .map_err(|x| format!("waiting for Start: {x}"))?
+            .click()
+            .await
+            .map_err(cmd)?;
+        let tab = until(Duration::from_secs(10), "Start's new tab", || {
+            let (c, first) = (&c, &first);
+            async move {
+                let windows = c.windows().await.map_err(cmd)?;
+                windows
+                    .into_iter()
+                    .find(|w| w != first)
+                    .ok_or_else(|| "one tab".to_owned())
+            }
+        })
+        .await?;
+        c.switch_to_window(tab.clone()).await.map_err(cmd)?;
+        let landed = until(
+            Duration::from_secs(300),
+            "the new tab to become VS Code",
+            || {
+                let c = &c;
+                async move {
+                    let url = c.current_url().await.map_err(cmd)?;
+                    let host = url.host_str().unwrap_or_default();
+                    require(
+                        host.ends_with(".ws.localhost") && url.port() == Some(WS_PORT),
+                        || format!("the tab is at {url}"),
+                    )?;
+                    Ok(host.to_owned())
+                }
+            },
+        )
+        .await?;
+
+        c.switch_to_window(first).await.map_err(cmd)?;
+        page_has(
+            &c,
+            Duration::from_secs(30),
+            &["Your workspace is open in its own tab", "Open VS Code"],
+        )
+        .await?;
+        let who = me.clone();
+        let base_api = format!("/courses/{course}/assignments/{EXAMPLE_ID}/sessions");
+        let mine = blocking(move || {
+            api(
+                &who,
+                reqwest::Method::GET,
+                &format!("{base_api}/mine"),
+                None,
+            )
+            .map(|(_, m)| m)
+        })
+        .await?;
+        let id = mine["session"]["id"].as_i64().unwrap_or_default();
+        require(
+            mine["session"]["state"] == "running" && mine["session"]["session"] == "ready",
+            || format!("after the tab opened: {mine}"),
+        )?;
+        let (who, end) = (me.clone(), format!("/courses/{course}/sessions/{id}/end"));
+        let (status, ended) = blocking(move || {
+            api(
+                &who,
+                reqwest::Method::POST,
+                &end,
+                Some(serde_json::json!({})),
+            )
+        })
+        .await?;
+        require(status == 200, || format!("end: {status} {ended}"))?;
+        page_has(&c, Duration::from_secs(60), &["ended at", "You ended it"]).await?;
+        let _ = c.switch_to_window(tab).await;
+        let _ = c.close_window().await;
+        Ok(format!(
+            "Start opened a tab that became VS Code at {landed}; the first tab said it was \
+             open in its own tab, then showed the end"
+        ))
+    })
+}
+
 fn session_namespace_closed(_: &Env) -> Result<String> {
     let jobs = "system:serviceaccount:pedagog-builds:pedagog-jobs";
     for (verb, resource, namespace, want) in [
@@ -2814,6 +2939,19 @@ fn in_browser<F>(name: &str, check: impl FnOnce(fantoccini::Client) -> F) -> Res
 where
     F: std::future::Future<Output = Result<String>>,
 {
+    in_browser_with(name, false, check)
+}
+
+/// [`in_browser`], with `any_cert` letting the browser accept the session
+/// hosts' certificates (signed by the cluster's own CA).
+fn in_browser_with<F>(
+    name: &str,
+    any_cert: bool,
+    check: impl FnOnce(fantoccini::Client) -> F,
+) -> Result<String>
+where
+    F: std::future::Future<Output = Result<String>>,
+{
     // One browser at a time, so the browser checks don't load the runner together.
     static BROWSER_IN_USE: Mutex<()> = Mutex::new(());
     let _turn = BROWSER_IN_USE.lock().unwrap_or_else(|p| p.into_inner());
@@ -2824,7 +2962,7 @@ where
         .map_err(|x| x.to_string())?;
     let connect = || -> Result<(Chromedriver, fantoccini::Client)> {
         let mut driver = Chromedriver::start(&log)?;
-        let c = runtime.block_on(browser(&mut driver))?;
+        let c = runtime.block_on(browser(&mut driver, any_cert))?;
         Ok((driver, c))
     };
     let (driver, c) = match connect() {
@@ -2976,8 +3114,11 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 
 /// A session on a ready `driver`, retried for up to 30 seconds: starting
 /// Chrome is slow on a runner busy with builds.
-async fn browser(driver: &mut Chromedriver) -> Result<fantoccini::Client> {
+async fn browser(driver: &mut Chromedriver, any_cert: bool) -> Result<fantoccini::Client> {
     let mut caps = serde_json::Map::new();
+    if any_cert {
+        caps.insert("acceptInsecureCerts".into(), true.into());
+    }
     caps.insert(
         "goog:chromeOptions".into(),
         serde_json::json!({"args": ["--headless=new", "--disable-gpu", "--window-size=1280,900"]}),
@@ -4204,6 +4345,12 @@ const CHECKS: &[Spec] = &[
     spec(
         "terminal_records_off_records_nothing",
         terminal_records_off_records_nothing,
+        &["example_validates"],
+        SESSIONS,
+    ),
+    spec(
+        "session_from_browser",
+        session_from_browser,
         &["example_validates"],
         SESSIONS,
     ),

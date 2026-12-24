@@ -288,11 +288,19 @@ pub async fn show(
     let a = find(&state, &access.course.id, &slug).await?;
     if access.role == Some(CourseRole::Student) {
         let (assignment, p) = crate::student::assignment(&state, &a, current.user.id).await?;
+        // A workspace's file rules are the exam's content: they stay inside it.
+        let rules = if p.workspace {
+            None
+        } else {
+            crate::student::rules(&state, &a).await?
+        };
         return Ok(Json(pedagog_core::api::StudentAssignmentPage {
             assignment,
-            rules: crate::student::rules(&state, &a).await?,
+            rules,
             highest: p.highest_for(Some(current.user.id)),
             scores_note: p.scores_note(Some(current.user.id)),
+            workspace: p.workspace,
+            sessions: state.config.sessions.is_some(),
         })
         .into_response());
     }

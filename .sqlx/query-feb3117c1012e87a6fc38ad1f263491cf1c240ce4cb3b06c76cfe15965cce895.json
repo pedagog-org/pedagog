@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(NULLIF(u.name, ''), u.email) AS \"by!\",\n                  (extract(epoch FROM h.at) * 1000)::int8 AS \"at!\"\n             FROM attempts a\n             JOIN submission_history h\n               ON h.assignment_id = a.assignment_id AND h.user_id = a.user_id\n             JOIN users u ON u.id = h.actor_id\n            WHERE a.id = $1 AND h.kind IN ('stopped', 'ended') AND h.at >= a.created_at\n              AND h.details ->> 'message' IS NOT NULL\n            ORDER BY h.at DESC, h.id DESC\n            LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "by!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "at!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "feb3117c1012e87a6fc38ad1f263491cf1c240ce4cb3b06c76cfe15965cce895"
+}

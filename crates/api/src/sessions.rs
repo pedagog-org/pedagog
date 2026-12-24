@@ -28,6 +28,7 @@ use pedagog_core::api::{
     StartingView, StreamClock, StreamNotice, StreamState, TimeChange, TimeChanged, stream,
 };
 use pedagog_core::clock::{SHORTEST_NOTICE, from_millis, millis};
+use pedagog_core::recipe::limits::Limit;
 use pedagog_core::recipe::policy::Acceptance;
 use pedagog_store::PlatformKind;
 use pedagog_store::db::sessions::{
@@ -124,6 +125,13 @@ async fn view(
     } else {
         None
     };
+    let message_from = match c.attempt.message {
+        Some(_) => db::message_from(&state.pool, c.attempt.id)
+            .await
+            .map_err(|e| internal("reading the message", e))?,
+        None => None,
+    };
+    let a = &c.attempt;
     Ok(SessionView {
         id: s.id,
         attempt: c.attempt.number,
@@ -134,7 +142,16 @@ async fn view(
         host: hosts.host(&c.slug, &s.host),
         stop_reason: s.stop_reason.map(|r| r.to_string()),
         ended_how: c.attempt.ended_how.map(|h| h.to_string()),
-        message: c.attempt.message.clone(),
+        message: a.message.clone(),
+        message_by: message_from.as_ref().map(|(by, _)| by.clone()),
+        message_at: message_from.and_then(|(_, at)| rfc3339(at)),
+        queued_at: rfc3339(s.created_ms),
+        stopped_at: s.stopped_ms.and_then(rfc3339),
+        ended_at: a.ended_ms.and_then(rfc3339),
+        saved_ms: a
+            .paused_remaining_ms
+            .filter(|_| a.state == AttemptState::Paused),
+        granted_ms: a.pending_ms.filter(|_| a.state == AttemptState::Resumable),
     })
 }
 
@@ -257,13 +274,23 @@ pub async fn mine(
     let open = latest
         .as_ref()
         .is_some_and(|c| c.attempt.state != AttemptState::Ended);
-    let starting = if open {
-        None
-    } else {
-        let p = crate::policy::policy_of(&state, &a).await?;
-        Some(starting(&p, current.user.id))
-    };
-    Ok(Json(MySession { session, starting }).into_response())
+    let p = crate::policy::policy_of(&state, &a).await?;
+    let me = current.user.id;
+    let starting = (!open).then(|| starting(&p, me));
+    let used = db::attempts_used(&state.pool, a.id, me)
+        .await
+        .map_err(|e| internal("reading your attempts", e))?;
+    Ok(Json(MySession {
+        session,
+        starting,
+        limit_minutes: p.clock_for(Some(me)).limit.map(|d| d.whole_minutes()),
+        attempts_used: u32::try_from(used).unwrap_or(u32::MAX),
+        attempts_limit: match p.rules_for(Some(me)).attempts {
+            Limit::Unlimited => None,
+            Limit::Max(n) => Some(n),
+        },
+    })
+    .into_response())
 }
 
 async fn context(state: &AppState, id: i64) -> Result<Context, ApiError> {
@@ -1161,6 +1188,12 @@ pub(crate) mod tests {
             ask(&internal, "lab-aaaa.ws.localhost", "/", None).await.0,
             401
         );
+        let page = json(get(&format!("{url}{LAB}"), &alice).await).await;
+        assert_eq!(
+            (&page["workspace"], &page["sessions"]),
+            (&serde_json::json!(true), &serde_json::json!(false)),
+            "the page says why there's no Start"
+        );
         Ok(())
     }
 
@@ -1221,6 +1254,20 @@ pub(crate) mod tests {
         let left = ends - OffsetDateTime::now_utc();
         assert!((59..=60).contains(&left.whole_minutes()), "{left}");
         assert_eq!(mine.starting, None, "an attempt is open");
+        assert_eq!(
+            (mine.limit_minutes, mine.attempts_used, mine.attempts_limit),
+            (Some(60), 1, Some(2)),
+            "the time limit and attempts, for About this exam"
+        );
+        assert!(me.queued_at.is_some() && me.stopped_at.is_none());
+
+        // The student's page says it's a workspace, without its file rules.
+        let page: pedagog_core::api::StudentAssignmentPage =
+            serde_json::from_value(json(get(&format!("{url}{LAB}"), &alice).await).await).unwrap();
+        assert_eq!(
+            (page.workspace, page.sessions, page.rules),
+            (true, true, None)
+        );
 
         // Bob can't open Alice's workspace.
         let theirs = post(
@@ -1560,6 +1607,20 @@ pub(crate) mod tests {
             (Some("paused"), Some("stopped"))
         );
         assert_eq!(stopped["message"], "fire drill");
+        let mine = json(get(&format!("{url}{LAB}/sessions/mine"), &alice).await).await;
+        let paused = &mine["session"];
+        assert_eq!(
+            (paused["message_by"].as_str(), paused["state"].as_str()),
+            (Some("Tara"), Some("paused")),
+            "the student sees who sent it: {paused}"
+        );
+        assert!(paused["message_at"].is_string() && paused["stopped_at"].is_string());
+        let saved = paused["saved_ms"].as_i64().unwrap();
+        assert!(
+            (44 * 60_000..=45 * 60_000).contains(&saved),
+            "what was left is kept: {saved}"
+        );
+        assert!(paused["granted_ms"].is_null() && paused["ended_at"].is_null());
         let refused = post(
             &format!("{url}{LAB}/sessions"),
             serde_json::json!({}),
@@ -1569,6 +1630,11 @@ pub(crate) mod tests {
         assert_eq!(refused.status(), 409, "waits for staff");
         let resumed = json(post(&at(id, "continue"), serde_json::json!({}), Some(&ta)).await).await;
         assert_eq!(resumed["state"], "resumable");
+        assert_eq!(
+            resumed["granted_ms"], saved,
+            "Continue gives back what was kept"
+        );
+        assert!(resumed["saved_ms"].is_null());
         let next = json(
             post(
                 &format!("{url}{LAB}/sessions"),
@@ -1612,6 +1678,8 @@ pub(crate) mod tests {
             (ended["ended_how"].as_str(), ended["message"].as_str()),
             (Some("staff"), Some("see me"))
         );
+        assert_eq!(ended["message_by"], "Tara");
+        assert!(ended["ended_at"].is_string(), "{ended}");
 
         let alice_id = accounts::upsert_user(&pool, "alice@ufl.edu", "").await?.id;
         let history = pedagog_store::db::history::for_student(&pool, a, alice_id).await?;

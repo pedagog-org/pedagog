@@ -689,3 +689,22 @@ pre.out { max-height: 360px; overflow: auto; }
 .own-list .own-row:first-child { margin-top: 12px; }
 .fit-list { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .fit-list li { flex-wrap: wrap; }
+
+/* A workspace assignment, for a student: the start card, getting ready, messages */
+.sa { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; container-type: inline-size; }
+.sa-main { flex: 999 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+.sa-side { flex: 1 1 300px; min-width: 0; max-width: 380px; display: flex; flex-direction: column; gap: 16px; }
+/* Below 520 + 24 + 300 the side wraps under the main column: let it fill the width */
+@container (width < 844px) { .sa-side { max-width: none; } }
+.startcard .big { font: 600 28px/1.1 var(--font-mono); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.startcard .big.countdown { font-size: 44px; }
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; font-size: 13.5px; margin: 0; }
+.facts dt { color: var(--text-3); } .facts dd { margin: 0; }
+.checklist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 13.5px; }
+.checklist li { display: flex; gap: 10px; align-items: center; }
+.checklist .done { color: var(--pass); } .checklist .now { color: var(--info); } .checklist .todo { color: var(--text-3); }
+.msg { border-left: 3px solid var(--staff); background: var(--staff-soft); padding: 12px 14px; border-radius: 0 var(--r-md) var(--r-md) 0; font-size: 13.5px; display: flex; flex-direction: column; gap: 4px; }
+.msg .who { font-size: 12px; color: var(--staff); font-weight: 500; }
+.att { display: grid; grid-template-columns: auto 1fr auto; gap: 6px 14px; font-size: 13.5px; align-items: center; }
+.tips { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 7px; color: var(--text-2); }
+.spinner-lg { width: 16px; height: 16px; color: var(--info); }

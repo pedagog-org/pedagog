@@ -529,6 +529,28 @@ pub async fn latest(pool: &PgPool, assignment_id: i64, user: i64) -> sqlx::Resul
     .transpose()
 }
 
+/// Who sent the attempt's message (their name, else their email) and when
+/// (ms): the latest History entry for it that carries one (Stop for later,
+/// or End).
+pub async fn message_from(pool: &PgPool, attempt: i64) -> sqlx::Result<Option<(String, i64)>> {
+    let row = sqlx::query!(
+        r#"SELECT COALESCE(NULLIF(u.name, ''), u.email) AS "by!",
+                  (extract(epoch FROM h.at) * 1000)::int8 AS "at!"
+             FROM attempts a
+             JOIN submission_history h
+               ON h.assignment_id = a.assignment_id AND h.user_id = a.user_id
+             JOIN users u ON u.id = h.actor_id
+            WHERE a.id = $1 AND h.kind IN ('stopped', 'ended') AND h.at >= a.created_at
+              AND h.details ->> 'message' IS NOT NULL
+            ORDER BY h.at DESC, h.id DESC
+            LIMIT 1"#,
+        attempt
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|r| (r.by, r.at)))
+}
+
 /// Attempts whose clock may be running (neither ended nor stopped for
 /// later), with their live session if any: what the controller checks.
 pub async fn open<'e>(db: impl sqlx::PgExecutor<'e>) -> sqlx::Result<Vec<Context>> {
@@ -1325,7 +1347,21 @@ pub(crate) mod tests {
         assert_eq!(new.host, "aaaa", "the same host");
         assert_eq!(queue_position(&pool, attempt).await?, Some(1));
 
-        assert!(stop_for_later(&pool, attempt, Some(600_000), Some("fire drill"), by("{}")).await?);
+        assert_eq!(message_from(&pool, attempt).await?, None);
+        let stopped = r#"{"left_ms": 600000, "message": "fire drill"}"#;
+        assert!(
+            stop_for_later(
+                &pool,
+                attempt,
+                Some(600_000),
+                Some("fire drill"),
+                by(stopped)
+            )
+            .await?
+        );
+        let (who, at) = message_from(&pool, attempt).await?.expect("its sender");
+        assert_eq!(who, "prof@ufl.edu", "no name: the email");
+        assert!(at > 0);
         let paused = session(&pool, restarted).await?.unwrap();
         assert_eq!(paused.attempt.state, AttemptState::Paused);
         assert_eq!(paused.attempt.paused_remaining_ms, Some(600_000));
@@ -1365,6 +1401,11 @@ pub(crate) mod tests {
         );
 
         end(&pool, attempt, EndedHow::Staff, Some("time's up"), by("{}")).await?;
+        assert_eq!(
+            message_from(&pool, attempt).await?.map(|m| m.0).as_deref(),
+            Some("prof@ufl.edu"),
+            "an entry without a message leaves the sender as it was"
+        );
         let kinds: Vec<HistoryKind> = for_student(&pool, a, alice)
             .await?
             .into_iter()

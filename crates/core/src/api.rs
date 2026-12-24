@@ -231,6 +231,13 @@ pub struct StudentAssignmentPage {
     /// from the current build's results (`None`: none to read).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scores_note: Option<crate::view::ScoresNote>,
+    /// A workspace assignment: its students work in sessions and submit from
+    /// the workspace, and its file rules stay there (`rules` is `None`).
+    #[serde(default)]
+    pub workspace: bool,
+    /// Workspace sessions are turned on for this instance (`PEDAGOG_SESSIONS`).
+    #[serde(default)]
+    pub sessions: bool,
 }
 
 /// One of your courses on Home, with what needs you.
@@ -1210,7 +1217,7 @@ impl PolicyShown {
 }
 
 /// A workspace session as its student, or staff, see it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionView {
     pub id: i64,
     /// The attempt's number (1 for the first).
@@ -1232,6 +1239,27 @@ pub struct SessionView {
     pub ended_how: Option<String>,
     /// Staff's message to the student, with End or Stop for later.
     pub message: Option<String>,
+    /// Who sent the message (their name), and when (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_at: Option<String>,
+    /// When this session was asked for (RFC 3339): it waits in line, then starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_at: Option<String>,
+    /// When this session stopped (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_at: Option<String>,
+    /// When the attempt ended (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<String>,
+    /// Stopped for later: the time it had left, kept for a Continue (ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_ms: Option<i64>,
+    /// Continued: the time it gets, from when its workspace is next ready (ms).
+    /// A Continue until a time sets `ends_at` instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted_ms: Option<i64>,
 }
 
 /// `POST …/assignments/{a}/sessions`: start, or continue, a workspace.
@@ -1260,6 +1288,15 @@ pub struct MySession {
     pub session: Option<SessionView>,
     /// For a fresh attempt (none open): what starting now would give.
     pub starting: Option<StartingView>,
+    /// Their time limit in minutes (`None`: untimed).
+    #[serde(default)]
+    pub limit_minutes: Option<i64>,
+    /// The attempts they've started.
+    #[serde(default)]
+    pub attempts_used: u32,
+    /// The attempts they may start (`None`: unlimited).
+    #[serde(default)]
+    pub attempts_limit: Option<u32>,
 }
 
 /// `POST …/sessions/{id}/open`: a one-time link to the workspace, for one tab.
