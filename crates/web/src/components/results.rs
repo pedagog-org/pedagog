@@ -10,6 +10,7 @@ use pedagog_core::view::{HiddenGroup, ShownItem, ShownTest, StudentView};
 use crate::describe::{Badge as Words, points};
 
 use super::Badge;
+use super::ansi;
 use super::icons::Icon;
 
 /// What the tests noted about a run that isn't a test's result (e.g. a module
@@ -337,7 +338,7 @@ pub fn Test(
                     </div>
                 })}
                 {stdout.map(|out| view! {
-                    <div class="part"><div class="part-h">"Printed output"</div><div class="codewrap"><pre class="code">{out.clone()}</pre><Copy text=out/></div></div>
+                    <div class="part"><div class="part-h">"Printed output"</div><Printed out=out/></div>
                 })}
                 {error.map(|err| if sanitized {
                     let (summary, chain) = split_error(&err);
@@ -478,7 +479,7 @@ pub fn StaffTestView(test: StaffTest, open: RwSignal<bool>) -> impl IntoView {
                     </div>
                 })}
                 {(!test.stdout.is_empty()).then(|| view! {
-                    <div class="part"><div class="part-h">"Printed output "{seen(&v.stdout)}</div><div class="codewrap"><pre class="code">{test.stdout.clone()}</pre><Copy text=test.stdout.clone()/></div></div>
+                    <div class="part"><div class="part-h">"Printed output "{seen(&v.stdout)}</div><Printed out=test.stdout.clone()/></div>
                 })}
                 {(!theirs.is_empty()).then(|| view! {
                     <div class="part">
@@ -501,6 +502,17 @@ pub fn StaffTestView(test: StaffTest, open: RwSignal<bool>) -> impl IntoView {
         </details>
     }
     .into_any()
+}
+
+/// A test's printed output, its colour codes drawn as colours; Copy copies
+/// its text without them.
+#[component]
+fn Printed(out: String) -> impl IntoView {
+    let spans = ansi::spans(&out);
+    let text = ansi::plain(&spans);
+    view! {
+        <div class="codewrap"><pre class="code">{ansi::styled(&spans)}</pre><Copy text=text/></div>
+    }
 }
 
 #[component]
@@ -783,5 +795,40 @@ mod browser {
                 );
             }
         }
+    }
+
+    /// A test's printed output shows its colours, never the codes.
+    #[wasm_bindgen_test]
+    async fn printed_output_shows_colours_without_their_codes() {
+        let test = ShownTest {
+            name: "test_sum".into(),
+            number: None,
+            status: Status::Fail,
+            score: 0.0,
+            max: 1.0,
+            extra_credit: None,
+            feedback: None,
+            stdout: Some("\x1b[32mok\x1b[0m sum(1, 2)\n\x1b[1;31mwrong\x1b[0m\x1b[K\n".into()),
+            error: None,
+            error_sanitized: false,
+            withheld: None,
+        };
+        let root = mount(move || view! { <Test test=test open=RwSignal::new(true)/> });
+        until("the printed output", || {
+            root.query_selector(".part pre.code")
+                .ok()
+                .flatten()
+                .is_some()
+        })
+        .await;
+        assert_eq!(
+            crate::testing::text(&root, ".part pre.code"),
+            "ok sum(1, 2)\nwrong\n"
+        );
+        let classes: Vec<String> = crate::testing::all(&root, ".part pre.code span")
+            .iter()
+            .map(|s| s.class_name())
+            .collect();
+        assert_eq!(classes, ["a-fg2", "a-fg1 a-b"]);
     }
 }

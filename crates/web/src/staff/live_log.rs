@@ -2,8 +2,14 @@
 //! kept scrolled to its end unless the reader scrolled up. A dropped stream is
 //! opened again after a moment, and starts over from the first line.
 
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use leptos::prelude::*;
 use serde::Deserialize;
+
+use crate::components::ansi::{self, Span};
 
 /// Past this many lines, the earliest are dropped from the page (counted).
 pub const MOST_LINES: usize = 20_000;
@@ -14,33 +20,71 @@ const RECONNECT_SECS: f64 = 2.0;
 /// What has arrived so far.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Followed {
-    /// The lines shown, each ending in a newline.
-    pub text: String,
+    /// The lines shown, in the batches they came in, each line ending in a
+    /// newline.
+    pub batches: VecDeque<Batch>,
     pub lines: usize,
     /// Lines dropped from the start to keep the page light.
     pub earlier: usize,
     /// The phase ended (or wasn't running).
     pub over: bool,
+    /// Colours carry on from one line to the next.
+    colours: ansi::Parser,
+}
+
+/// Lines that came together, drawn once.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Batch {
+    /// Unique for the page's life: the same key is the same drawing.
+    pub key: u64,
+    pub spans: Arc<[Span]>,
+    lines: usize,
+}
+
+static NEXT_KEY: AtomicU64 = AtomicU64::new(0);
+
+fn next_key() -> u64 {
+    NEXT_KEY.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Followed {
     pub fn add(&mut self, lines: &[String]) {
+        if lines.is_empty() {
+            return;
+        }
+        let mut spans = Vec::new();
         for l in lines {
-            self.text.push_str(l);
-            self.text.push('\n');
+            self.colours.feed(l, &mut spans);
+            self.colours.feed("\n", &mut spans);
         }
+        self.batches.push_back(Batch {
+            key: next_key(),
+            spans: spans.into(),
+            lines: lines.len(),
+        });
         self.lines += lines.len();
-        let extra = self.lines.saturating_sub(MOST_LINES);
-        if extra > 0 {
-            let cut = self
-                .text
-                .match_indices('\n')
-                .nth(extra - 1)
-                .map_or(self.text.len(), |(i, _)| i + 1);
-            self.text.drain(..cut);
-            self.lines -= extra;
-            self.earlier += extra;
+        let mut extra = self.lines.saturating_sub(MOST_LINES);
+        self.lines -= extra;
+        self.earlier += extra;
+        while extra > 0
+            && let Some(first) = self.batches.front_mut()
+        {
+            if first.lines <= extra {
+                extra -= first.lines;
+                self.batches.pop_front();
+            } else {
+                first.spans = ansi::drop_lines(&first.spans, extra).into();
+                first.lines -= extra;
+                first.key = next_key();
+                extra = 0;
+            }
         }
+    }
+
+    /// The lines shown, without their colours.
+    #[cfg(test)]
+    pub fn text(&self) -> String {
+        self.batches.iter().map(|b| ansi::plain(&b.spans)).collect()
     }
 }
 
@@ -150,7 +194,11 @@ pub fn LogLines(followed: RwSignal<Followed>) -> impl IntoView {
         <div class="codewrap">
             <pre class="code" style="max-height: 480px; overflow: auto" node_ref=pre on:scroll=on_scroll aria-live="off">
                 {move || followed.with(|f| (f.earlier > 0).then(|| view! { <span class="dim">{format!("… {} earlier lines\n", f.earlier)}</span> }))}
-                {move || followed.with(|f| f.text.clone())}
+                <For
+                    each=move || followed.with(|f| f.batches.iter().map(|b| (b.key, b.spans.clone())).collect::<Vec<_>>())
+                    key=|(key, _)| *key
+                    children=|(_, spans)| ansi::styled(&spans)
+                />
             </pre>
         </div>
         <div class="code-foot">
@@ -191,15 +239,55 @@ mod tests {
     fn lines_are_added_and_the_earliest_dropped_past_the_most() {
         let mut f = Followed::default();
         f.add(&strings(&["Step 1/3", "Step 2/3"]));
-        assert_eq!(f.text, "Step 1/3\nStep 2/3\n");
+        assert_eq!(f.text(), "Step 1/3\nStep 2/3\n");
         assert_eq!((f.lines, f.earlier), (2, 0));
 
         let mut f = Followed::default();
         let many: Vec<String> = (0..MOST_LINES + 3).map(|i| i.to_string()).collect();
         f.add(&many);
         assert_eq!((f.lines, f.earlier), (MOST_LINES, 3));
-        assert!(f.text.starts_with("3\n4\n"), "{}", &f.text[..10]);
-        assert!(f.text.ends_with(&format!("{}\n", MOST_LINES + 2)));
+        let text = f.text();
+        assert!(text.starts_with("3\n4\n"), "{}", &text[..10]);
+        assert!(text.ends_with(&format!("{}\n", MOST_LINES + 2)));
+    }
+
+    #[test]
+    fn colours_carry_across_lines_and_batches() {
+        let mut f = Followed::default();
+        f.add(&strings(&[
+            "\x1b[36mINFO\x1b[0m[0001] Retrieving image",
+            "\x1b[33mwarn",
+        ]));
+        f.add(&strings(&["still yellow\x1b[0m", "plain"]));
+        assert_eq!(
+            f.text(),
+            "INFO[0001] Retrieving image\nwarn\nstill yellow\nplain\n"
+        );
+        let second = &f.batches[1].spans;
+        assert_eq!(second[0].text, "still yellow");
+        assert_eq!(second[0].style, f.batches[0].spans[2].style);
+        assert_eq!(second[1].text, "\nplain\n");
+    }
+
+    #[test]
+    fn dropping_lines_redraws_only_the_batch_cut_into() {
+        let mut f = Followed::default();
+        f.add(&strings(&["a", "b"]));
+        f.add(
+            &(0..MOST_LINES - 3)
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>(),
+        );
+        let keys: Vec<u64> = f.batches.iter().map(|b| b.key).collect();
+        f.add(&strings(&["x", "y"]));
+        assert_eq!((f.lines, f.earlier), (MOST_LINES, 1));
+        assert_ne!(f.batches[0].key, keys[0], "a new key: drawn again");
+        assert_eq!(f.batches[1].key, keys[1], "kept as drawn");
+        assert!(f.text().starts_with("b\n0\n"));
+
+        f.add(&strings(&["z"]));
+        assert_eq!(f.batches.len(), 3, "the first batch went whole");
+        assert!(f.text().starts_with("0\n"));
     }
 
     #[test]
@@ -232,6 +320,37 @@ mod browser {
 
     fn pre(root: &web_sys::HtmlElement) -> web_sys::Element {
         root.query_selector("pre.code").unwrap().unwrap()
+    }
+
+    #[wasm_bindgen_test]
+    async fn colours_show_without_their_codes() {
+        let followed = RwSignal::new(Followed::default());
+        let root = mount(move || view! { <LogLines followed=followed/> });
+        followed.update(|f| {
+            f.add(&[
+                "\x1b[36mINFO\x1b[0m[0001] Retrieving image".to_owned(),
+                "\x1b[31mERRO\x1b[0m[0002] \x1b]8;;https://x.org\x1b\\x\x1b]8;;\x1b\\".to_owned(),
+            ])
+        });
+        let shown = "INFO[0001] Retrieving image\nERRO[0002] x\n";
+        until("the coloured lines", || text(&root, "pre.code") == shown).await;
+        assert_eq!(text(&root, "pre.code"), shown);
+        let classes: Vec<String> = crate::testing::all(&root, "pre.code span")
+            .iter()
+            .map(|s| s.class_name())
+            .collect();
+        assert_eq!(classes, ["a-fg6", "a-fg1"]);
+
+        // A new batch draws only itself.
+        let first = crate::testing::all(&root, "pre.code span").remove(0);
+        followed.update(|f| f.add(&["\x1b[1;32mdone\x1b[0m".to_owned()]));
+        until("the next batch", || {
+            text(&root, "pre.code").ends_with("done\n")
+        })
+        .await;
+        let now = crate::testing::all(&root, "pre.code span");
+        assert!(now[0].is_same_node(Some(&first)), "kept as drawn");
+        assert_eq!(now[2].class_name(), "a-fg2 a-b");
     }
 
     #[wasm_bindgen_test]

@@ -36,6 +36,21 @@ fn refusal(text: &str, status: reqwest::StatusCode) -> String {
         .unwrap_or_else(|| format!("the api answered {status}"))
 }
 
+/// Where a log is printed: colour codes kept for a terminal, stripped for a
+/// file or pipe (or with `NO_COLOR`), as `anstream` decides from `raw`.
+pub fn printed<S: anstream::stream::RawStream>(raw: S) -> anstream::AutoStream<S> {
+    anstream::AutoStream::auto(raw)
+}
+
+/// `text` (a whole log) to `out`, ending in a newline unless empty.
+pub fn print_text(out: &mut impl std::io::Write, text: &str) -> std::io::Result<()> {
+    out.write_all(text.as_bytes())?;
+    if !text.is_empty() && !text.ends_with('\n') {
+        out.write_all(b"\n")?;
+    }
+    out.flush()
+}
+
 /// How following a phase ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Followed {
@@ -152,6 +167,34 @@ pub fn parse(name: &str, data: &str) -> Option<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const KANIKO: &str =
+        "\x1b[36mINFO\x1b[0m[0001] Retrieving image\n\x1b[31mERRO\x1b[0m[0002] failed";
+
+    #[test]
+    fn a_log_to_a_file_or_pipe_loses_its_colour_codes() {
+        // A `Vec` isn't a terminal, as a file or pipe isn't.
+        let mut out = printed(Vec::new());
+        print_text(&mut out, KANIKO).unwrap();
+        let got = String::from_utf8(out.into_inner()).unwrap();
+        if std::env::var_os("CLICOLOR_FORCE").is_none() {
+            assert_eq!(got, "INFO[0001] Retrieving image\nERRO[0002] failed\n");
+        }
+    }
+
+    #[test]
+    fn a_log_to_a_terminal_keeps_them() {
+        let mut out = anstream::AutoStream::always_ansi(Vec::new());
+        print_text(&mut out, KANIKO).unwrap();
+        assert_eq!(
+            String::from_utf8(out.into_inner()).unwrap(),
+            format!("{KANIKO}\n")
+        );
+
+        let mut out = anstream::AutoStream::never(Vec::new());
+        print_text(&mut out, "").unwrap();
+        assert!(out.into_inner().is_empty(), "nothing for an empty log");
+    }
 
     fn events(text: &str) -> Vec<Option<Event>> {
         let mut e = Events::default();
