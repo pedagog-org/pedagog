@@ -735,7 +735,9 @@ fn prepush() -> Result<()> {
             "warnings",
         ],
     ))?;
-    println!("pre-push: cargo clippy -p pedagog-web --target wasm32-unknown-unknown -D warnings");
+    println!(
+        "pre-push: cargo clippy -p pedagog-web --target wasm32-unknown-unknown --all-targets -D warnings"
+    );
     shown(&mut here(
         "cargo",
         &[
@@ -744,6 +746,7 @@ fn prepush() -> Result<()> {
             "pedagog-web",
             "--target",
             "wasm32-unknown-unknown",
+            "--all-targets",
             "--",
             "-D",
             "warnings",

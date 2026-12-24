@@ -1004,7 +1004,8 @@ pub(crate) mod tests {
     }
 }
 
-#[cfg(all(test, target_arch = "wasm32"))]
+#[cfg(test)]
+#[cfg(target_arch = "wasm32")]
 mod browser {
     use pedagog_core::api::{Receipt as Kept, Submitted};
     use pedagog_core::results::Status;
@@ -1051,7 +1052,7 @@ mod browser {
             extra_credit: None,
             feedback: None,
             stdout: None,
-            error: Some("AttributeError".into()).filter(|_| status == Status::Fail),
+            error: (status == Status::Fail).then(|| "AttributeError".into()),
             error_sanitized: false,
             withheld: None,
         };
@@ -1402,10 +1403,7 @@ mod browser {
         for status in [RunState::Graded, RunState::Error] {
             let page = outcome(MyResults {
                 notes: vec![note.into()],
-                ..mine(
-                    status,
-                    Some(graded()).filter(|_| status == RunState::Graded),
-                )
+                ..mine(status, (status == RunState::Graded).then(graded))
             });
             assert_eq!(
                 text(&page, ".run-notes .body"),

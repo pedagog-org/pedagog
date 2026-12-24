@@ -16,7 +16,8 @@ mod theme;
 mod time;
 mod upload;
 
-#[cfg(all(test, target_arch = "wasm32"))]
+#[cfg(test)]
+#[cfg(target_arch = "wasm32")]
 mod testing;
 
 use leptos::prelude::*;

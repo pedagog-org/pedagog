@@ -332,7 +332,8 @@ mod tests {
     }
 }
 
-#[cfg(all(test, target_arch = "wasm32"))]
+#[cfg(test)]
+#[cfg(target_arch = "wasm32")]
 mod browser {
     use leptos_router::components::Router;
     use wasm_bindgen::JsCast;
