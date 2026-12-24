@@ -119,7 +119,7 @@ pub async fn signals(
 
 /// The request, read once the caller may make it.
 fn read<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
-    serde_json::from_slice(body).map_err(|e| refused(StatusCode::BAD_REQUEST, e.to_string()))
+    serde_json::from_slice(body).map_err(|e| crate::error::unreadable_body(&e))
 }
 
 /// A client for `id`'s interface, if the caller may call it and it's ready.
