@@ -1229,7 +1229,8 @@ mod tests {
     }
 }
 
-#[cfg(all(test, target_arch = "wasm32"))]
+#[cfg(test)]
+#[cfg(target_arch = "wasm32")]
 mod browser {
     use pedagog_core::api::{DatesView, StartingView, StudentAssignment, SubmitRules};
     use wasm_bindgen::JsCast;

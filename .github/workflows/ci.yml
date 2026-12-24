@@ -78,8 +78,10 @@ jobs:
       # --locked: fail if Cargo.lock is out of date instead of silently updating it.
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-features
-      # The web UI as browsers run it (the workspace build above is native).
-      - run: cargo clippy --locked -p pedagog-web --target wasm32-unknown-unknown -- -D warnings
+      # The web UI as browsers run it (the workspace build above is native), its
+      # browser tests included. Clippy only counts a bare `#[cfg(test)]` as test
+      # code, so those modules take it on its own line beside the wasm32 cfg.
+      - run: cargo clippy --locked -p pedagog-web --target wasm32-unknown-unknown --all-targets -- -D warnings
       # Component tests in headless Chrome (xtask finds the runner's chromedriver).
       - run: cargo xtask web-test
       # The first load against its budget (wasm, js, css, preloaded fonts), and
