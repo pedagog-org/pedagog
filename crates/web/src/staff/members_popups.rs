@@ -5,6 +5,7 @@ use leptos::prelude::*;
 use pedagog_core::api::{ImportPreview, Imported, MemberChange};
 
 use super::members::change_line;
+use crate::components::Said;
 use crate::components::dropzone::{Dropzone, Takes};
 use crate::components::icons::Icon;
 
@@ -199,7 +200,7 @@ fn add(
         <span class="hint">"Someone already in the course gets this role; someone dropped is restored."</span>
         {move || said.get().map(|s| view! { <p class="small" role="status">{s}". Add another, or close."</p> })}
         {move || refused.get().map(|m| view! {
-            <div class="alert alert-fail small" role="alert"><div class="body"><span>{m}</span></div></div>
+            <div class="alert alert-fail small" role="alert"><div class="body"><Said text=m/></div></div>
         })}
     }
     .into_any();
@@ -304,7 +305,7 @@ fn import(
             <div class="stack g-1"><span class="small strong">"Imported"</span>{lines_view(l)}</div>
         })}
         {move || refused.get().map(|m| view! {
-            <div class="alert alert-fail small" role="alert"><div class="body"><span>{m}</span></div></div>
+            <div class="alert alert-fail small" role="alert"><div class="body"><Said text=m/></div></div>
         })}
     }
     .into_any();

@@ -12,7 +12,7 @@ use super::policies_fit::{
 };
 use super::policies_limits::LimitRow;
 use super::policies_params::{self as params, ParamRow};
-use crate::components::Warned;
+use crate::components::{Said, Warned};
 use crate::components::dropzone::{Dropzone, Takes};
 use crate::components::icons::Icon;
 
@@ -368,7 +368,7 @@ pub fn PolicyPopup(
                         })
                     }}
                     {move || refused.get().map(|m| view! {
-                        <div class="alert alert-fail small" role="alert"><div class="body"><span>{m}</span></div></div>
+                        <div class="alert alert-fail small" role="alert"><div class="body"><Said text=m/></div></div>
                     })}
                 </div>
                 <div class="dialog-f">

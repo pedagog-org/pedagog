@@ -24,6 +24,15 @@ impl Problem {
         }
     }
 
+    /// A reply this build can't read: serde's words go to the error report,
+    /// not to the viewer.
+    pub fn unreadable(status: u16) -> Self {
+        Self {
+            status,
+            message: "the server sent a reply this page can't read, likely because pedagog was just updated; reload the page and try again".into(),
+        }
+    }
+
     pub fn is_unauthorized(&self) -> bool {
         self.status == 401
     }
@@ -85,9 +94,9 @@ async fn finish<T: DeserializeOwned>(
         } else {
             body.as_str()
         };
-        serde_json::from_str(body).map_err(|e| Problem {
-            status,
-            message: format!("an unexpected reply from the server ({e})"),
+        serde_json::from_str(body).map_err(|e| {
+            crate::report::send(&format!("an unexpected reply ({status}): {e}"));
+            Problem::unreadable(status)
         })
     } else {
         let problem = Problem {
@@ -181,6 +190,16 @@ mod tests {
             "something went wrong on our side; try again"
         );
         assert_eq!(message_of(418, ""), "the request failed (418)");
+    }
+
+    #[test]
+    fn an_unreadable_reply_says_what_to_do_without_serdes_words() {
+        let p = Problem::unreadable(200);
+        assert_eq!(p.status, 200);
+        assert_eq!(
+            p.message,
+            "the server sent a reply this page can't read, likely because pedagog was just updated; reload the page and try again"
+        );
     }
 
     #[test]

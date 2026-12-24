@@ -7,6 +7,7 @@ use pedagog_core::api::{RegradesQueued, ResultsPage};
 use super::make_current::{Tell, TellChoice};
 use super::results::who_query;
 use super::table::Category;
+use crate::components::Said;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Popup {
@@ -135,7 +136,7 @@ pub fn Popups(
                     }}
                     <div class="stack g-4" class:is-hidden=move || matches!(said.get(), Some(Ok(_)))>{body}</div>
                     {move || match said.get() {
-                        Some(Err(m)) => Some(view! { <div class="alert alert-fail" role="alert"><span class="ic" aria-hidden="true">"✕"</span><div class="body"><span>{m}</span></div></div> }),
+                        Some(Err(m)) => Some(view! { <div class="alert alert-fail" role="alert"><span class="ic" aria-hidden="true">"✕"</span><div class="body"><Said text=m/></div></div> }),
                         _ => None,
                     }}
                 </div>
