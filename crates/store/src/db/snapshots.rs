@@ -748,4 +748,71 @@ pub(crate) mod tests {
         assert_eq!(admitted.snapshot_exclude.as_deref(), Some(r#"["data/"]"#));
         Ok(())
     }
+
+    /// The backups' SQL (deploy/base/backup) runs on the migrated schema, and
+    /// names each object the app records as `<bucket>/<key>`.
+    #[cfg(feature = "objects")]
+    #[sqlx::test]
+    async fn the_backups_sql_names_every_object_recorded(pool: PgPool) -> sqlx::Result<()> {
+        use crate::db::assignments::{LogPhase, log_stored, record_upload, start_build};
+        use crate::objects::{
+            archive_key, build_log_key, workspace_file_key, workspace_manifest_key,
+        };
+        let (_, _, attempt, _) = running(&pool, "alice", "aaaa").await?;
+        let a = crate::db::test_assignment(&pool, "ll").await?;
+        let upload = record_upload(&pool, a.id, "t", &archive_key("c", "ll", "t"), 1).await?;
+        let build = start_build(&pool, &crate::db::test_build(&upload, "img", "reg/a:1")).await?;
+        log_stored(&pool, build, LogPhase::Build, 3).await?;
+        let blob = "a".repeat(64);
+        add_blob(&pool, &blob, 10).await?;
+        let manifest = workspace_manifest_key(&"b".repeat(64));
+        record(&pool, &copy(attempt, "final", &manifest))
+            .await?
+            .unwrap();
+
+        let named: Vec<String> = sqlx::query_scalar(include_str!(
+            "../../../../deploy/base/backup/referenced-keys.sql"
+        ))
+        .fetch_all(&pool)
+        .await?;
+        for key in [
+            format!("pedagog/{}", archive_key("c", "ll", "t")),
+            format!("pedagog/{}", build_log_key(build, "build")),
+            format!("pedagog-workspaces/{}", workspace_file_key(&blob)),
+            format!("pedagog-workspaces/{manifest}"),
+        ] {
+            assert!(named.contains(&key), "{key} isn't in {named:?}");
+        }
+        assert!(
+            !named.contains(&format!("pedagog/{}", build_log_key(build, "validation"))),
+            "no validation log was stored"
+        );
+
+        let mut counts = Vec::new();
+        for statement in include_str!("../../../../deploy/base/backup/counts.sql").split(";\n") {
+            if statement
+                .lines()
+                .any(|l| !l.trim().is_empty() && !l.starts_with("--"))
+            {
+                counts.extend(
+                    sqlx::query_scalar::<_, String>(statement)
+                        .fetch_all(&pool)
+                        .await?,
+                );
+            }
+        }
+        assert!(counts[0].starts_with("migration="), "{counts:?}");
+        assert!(
+            counts.contains(&"rows.workspace_blobs=1".to_owned()),
+            "{counts:?}"
+        );
+        assert!(
+            counts[1..].iter().all(|c| c
+                .strip_prefix("rows.")
+                .and_then(|c| c.split_once('='))
+                .is_some_and(|(_, n)| n.parse::<u64>().is_ok())),
+            "{counts:?}"
+        );
+        Ok(())
+    }
 }

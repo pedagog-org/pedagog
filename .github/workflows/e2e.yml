@@ -73,6 +73,9 @@ jobs:
 
       - run: cargo xtask e2e
 
+      # A backup, changes, and the restore that undoes them (docs/SETUP.md, Restoring).
+      - run: cargo xtask kind-restore-check
+
       # What each failed check left in target/e2e-artifacts/<check>/: the
       # browser's screenshot and page, chromedriver's log, pod logs, events.
       - name: Failed checks' evidence
@@ -91,6 +94,10 @@ jobs:
           kubectl --context kind-pedagog get pods -A
           kubectl --context kind-pedagog -n pedagog-builds logs deploy/pedagog-jobs --tail=300
           kubectl --context kind-pedagog -n pedagog-system logs deploy/pedagog-api --tail=300
+          for pod in $(kubectl --context kind-pedagog -n pedagog-data get pods -l app=postgres-backup -o name); do
+            echo "== $pod"
+            kubectl --context kind-pedagog -n pedagog-data logs "$pod" --all-containers --tail=60 || true
+          done
           for pod in $(kubectl --context kind-pedagog -n pedagog-builds get pods --field-selector=status.phase=Failed -o name); do
             echo "== $pod"
             kubectl --context kind-pedagog -n pedagog-builds logs "$pod" --all-containers --tail=60 || true

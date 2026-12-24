@@ -1,10 +1,11 @@
 //! Maintenance in the data namespace: the registry's garbage collection (a Job
-//! on the registry's volume, on its node) and volume capacities.
+//! on the registry's volume, on its node), volume capacities and the nightly
+//! backup's last success.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use k8s_openapi::api::batch::v1::{Job, JobSpec};
+use k8s_openapi::api::batch::v1::{CronJob, Job, JobSpec};
 use k8s_openapi::api::core::v1::{
     Affinity, Container, PersistentVolumeClaim, PersistentVolumeClaimVolumeSource, PodAffinity,
     PodAffinityTerm, PodSpec, PodTemplateSpec, ResourceRequirements, Volume, VolumeMount,
@@ -32,6 +33,14 @@ pub struct RegistryGc {
     /// ReadWriteOnce).
     pub registry_app: String,
     pub deadline: Duration,
+}
+
+/// A CronJob's schedule state, times in Unix seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CronJobState {
+    pub suspended: bool,
+    pub last_success: Option<i64>,
+    pub created: Option<i64>,
 }
 
 /// How a GC Job ended, with its log.
@@ -95,6 +104,20 @@ impl Maintenance {
             status
                 .or(request)
                 .and_then(|m| m.get("storage").map(|q| q.0.clone()))
+        }))
+    }
+
+    /// A CronJob's state, or `None` if there's no such CronJob.
+    pub async fn cronjob(&self, name: &str) -> kube::Result<Option<CronJobState>> {
+        let cronjobs: Api<CronJob> =
+            Api::namespaced(self.client.client.clone(), self.client.namespace());
+        Ok(cronjobs.get_opt(name).await?.map(|c| CronJobState {
+            suspended: c.spec.and_then(|s| s.suspend).unwrap_or(false),
+            last_success: c
+                .status
+                .and_then(|s| s.last_successful_time)
+                .map(|t| t.0.as_second()),
+            created: c.metadata.creation_timestamp.map(|t| t.0.as_second()),
         }))
     }
 

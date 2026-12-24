@@ -117,8 +117,13 @@ cargo xtask kind-load all               # build the jobs and api images, load th
                                         # (and restart their deployments once deployed)
 cargo xtask kind-deploy                 # the CRDs, then deploy/overlays/kind; let the node pull from the registry;
                                         # wait until jobs has stored the pinned ingredients
-cargo xtask kind-upgrade                # as production upgrades: build the images, stop api and jobs,
-                                        # load the images, kind-deploy, start both (the first migrates)
+cargo xtask kind-upgrade                # as production upgrades: build the images, set up the backups and
+                                        # copy the objects, stop api and jobs, back up, load the images,
+                                        # kind-deploy, start both (the first migrates)
+cargo xtask kind-backup                 # a manual backup (kind's nightly ones are suspended)
+cargo xtask kind-restore [<backup>] [--what …] [--check] [--newer keep|delete]
+                                        # restore one, as in Restoring (default latest-nightly)
+cargo xtask kind-restore-check          # back up, change, restore and check (the nightly e2e runs it)
 cargo xtask kind-rebuild --wait         # build the OS images (`force=true` to rebuild them)
 cargo xtask kind-add-admin <email>      # the first admin
 cargo xtask kind-login <email> [name]   # log a persona in with the code from Mailpit (target/kind/<name>)
@@ -338,7 +343,20 @@ for ns in pedagog-data pedagog-system; do
     --from-literal=secret-access-key="$WS_KEY_SECRET" \
     --namespace="$ns"
 done
+
+# Backups' two keys, only in pedagog-data (see Backups): the bootstrap Job gives
+# the backups key read on the app buckets and read/write on `pedagog-backups`,
+# and the restore key read on `pedagog-backups` and read/write on the app buckets.
+for k in backups restore; do
+  kubectl create secret generic garage-$k-key \
+    --from-literal=access-key-id="GK$(openssl rand -hex 12)" \
+    --from-literal=secret-access-key="$(openssl rand -hex 32)" \
+    --namespace=pedagog-data
+done
 ```
+
+Keep `.env` and your kubeconfig somewhere safe, off the cluster: backups don't cover
+Secrets, and `.env` recreates them.
 
 ---
 
@@ -722,18 +740,31 @@ this: Kubernetes restarts the pod on the same version.
    ```
 
 3. **Note the release running now and the database's migration** (a rollback goes back
-   to both) **and take a dump** (a rollback's downs drop what the new release added,
-   data included):
+   to both):
 
    ```sh
    kubectl -n pedagog-system get deploy pedagog-api -o jsonpath='{.spec.template.spec.containers[0].image}'
    kubectl -n pedagog-data exec deploy/postgres -- \
      psql -U pedagog -d pedagog -tAc 'SELECT max(version) FROM _sqlx_migrations'
-   kubectl -n pedagog-data exec deploy/postgres -- \
-     pg_dump -U pedagog -Fc pedagog > pedagog-$(date +%F).dump
    ```
 
-4. **Stop both,** and wait until their pods are gone:
+4. **Set up this release's backups, and copy the day's objects** while the old version
+   still serves, so the backup after the stop only catches up. Every upgrade does this,
+   so the first onto a release with backups (or with changed ones) gets one:
+
+   ```sh
+   kubectl -n pedagog-data delete job garage-bootstrap --ignore-not-found
+   kubectl apply -f deploy/base/garage/configmap.yaml -f deploy/base/garage/network-policy.yaml \
+     -f deploy/base/garage/bootstrap-job.yaml
+   kubectl -n pedagog-data wait --for=condition=complete job/garage-bootstrap --timeout=300s
+   kubectl kustomize deploy/overlays/prod | kubectl apply -l app.kubernetes.io/part-of=pedagog-backup -f -
+   J=objects-$(date +%s)    # objects-*: the objects only
+   kubectl -n pedagog-data create job --from=cronjob/postgres-backup $J
+   ```
+
+   Wait for it as in step 6; it ends `backup: objects copied`.
+
+5. **Stop both,** and wait until their pods are gone:
 
    ```sh
    kubectl -n pedagog-system scale deploy/pedagog-api --replicas=0
@@ -742,7 +773,22 @@ this: Kubernetes restarts the pod on the same version.
    kubectl -n pedagog-builds wait --for=delete pod -l app=pedagog-jobs --timeout=120s
    ```
 
-5. **Apply and start:** the apply sets both back to the manifests' replicas.
+6. **Back up** (a rollback's downs drop what the new release added, data included):
+
+   ```sh
+   J=upgrade-$(date +%s)    # upgrade-*: kept as an upgrade backup
+   kubectl -n pedagog-data create job --from=cronjob/postgres-backup $J
+   until kubectl -n pedagog-data get job $J -o jsonpath='{.status.conditions[*].type}' \
+     | grep -qE 'Complete|Failed'; do sleep 5; done
+   kubectl -n pedagog-data logs job/$J --all-containers | grep -E '^(backup|pg_)'
+   ```
+
+   It ends `backup: done: upgrade/<time>`: note that name. If it failed instead, stop
+   here: nothing is upgraded yet, so start both again on the old version (`kubectl -n
+   pedagog-system scale deploy/pedagog-api --replicas=1`, and the same for `pedagog-jobs`
+   in `pedagog-builds`) and fix the backup first.
+
+7. **Apply and start:** the apply sets both back to the manifests' replicas.
 
    ```sh
    kubectl apply -k deploy/overlays/prod
@@ -753,12 +799,13 @@ this: Kubernetes restarts the pod on the same version.
    A migration that fails is rolled back (each runs in a transaction) and its pod
    restarts with the error in `kubectl logs`; roll back.
 
-On kind, `cargo xtask kind-upgrade` does steps 4 and 5 with this checkout's images,
-built first, while the old ones still serve.
+On kind, `cargo xtask kind-upgrade` does steps 4 to 7 with this checkout's images,
+built first, while the old ones still serve; a failed backup starts both on the old
+images and stops.
 
 ### Rolling back
 
-1. **Stop both** (Upgrading, step 4).
+1. **Stop both** (Upgrading, step 5).
 2. **Revert the newer release's migrations** with the **newer** api image (only it has
    their `.down.sql`), down to the version noted in step 3 (or the older release's last,
    `git ls-tree --name-only <older-commit> crates/store/migrations/ | tail -1`). Skip
@@ -777,9 +824,111 @@ built first, while the old ones still serve.
 
    It refuses while api or jobs is still connected to the database (`--force`, before
    `<version>`, overrides). If the wait times out, the logs say why. What was written into the reverted
-   migrations' tables and columns since the upgrade is gone; the dump has it.
+   migrations' tables and columns since the upgrade is gone; the upgrade's backup
+   (Upgrading, step 6) has it as of the upgrade (Restoring).
 3. **Deploy the previous release's tag** (noted in step 3 of Upgrading): Upgrading,
-   step 2 with `TAG=<previous>`, then step 5.
+   step 2 with `TAG=<previous>`, then step 7.
+
+---
+
+## Backups
+
+What they are and why: ARCHITECTURE.md (Backups). In short:
+
+- **Covered:** the `pedagog` database and every object in Garage's `pedagog` and
+  `pedagog-workspaces` buckets (submissions, uploads, logs, workspace copies), in Garage's
+  `pedagog-backups` bucket. **Not covered:** GlitchTip's events, the registry's images
+  (rebuildable), Secrets (keep `.env` and the kubeconfig safe), and losing the cluster or
+  Garage's disk: backups share the cluster's disks until off-site copies arrive (#243).
+- **When:** nightly at 04:00 `America/New_York`, before each upgrade (Upgrading, step 6),
+  before each restore, and by hand. Each is `<reason>/<time>`, e.g.
+  `nightly/2026-12-23T090000Z`.
+- **Kept:** the newest 14 nightly, 10 upgrade and 5 manual (the `postgres-backup-settings`
+  ConfigMap, from `deploy/base/backup/kustomization.yaml`). Objects deleted from the app
+  stay in the backups until every kept backup is newer than the delete.
+- **Alerts:** `jobs` warns in GlitchTip when the last nightly backup succeeded over 26 h
+  ago, and raises an error over 50 h.
+
+**A backup by hand:**
+
+```sh
+cargo xtask backup --context <ctx>          # prints its name: manual/<time>
+```
+
+or with kubectl (any Job name not starting `upgrade-`, `objects-` or `postgres-backup-` is
+manual):
+
+```sh
+J=manual-$(date +%s)
+kubectl -n pedagog-data create job --from=cronjob/postgres-backup $J
+kubectl -n pedagog-data logs -f job/$J --all-containers
+```
+
+**Removing backups** (e.g. to shorten how long deleted data is kept): lower the counts in
+`deploy/base/backup/kustomization.yaml` and apply the backups' part alone; the next backup
+that succeeds removes the older ones and the deleted objects only they needed:
+
+```sh
+kubectl kustomize deploy/overlays/prod | kubectl apply -l app.kubernetes.io/part-of=pedagog-backup -f -
+```
+
+**The term drill:** at the start of each term, check that the latest nightly backup
+restores. It stops and changes nothing:
+
+```sh
+cargo xtask restore --context <ctx> --check
+```
+
+### Restoring
+
+A restore puts a backup's database in place of `pedagog` (the replaced one stays as
+`pedagog_replaced_<time>`) and copies back the objects missing or changed since. Objects
+newer than the backup are counted first; you keep them (the default: the restored
+database doesn't name them) or delete them. Every restore first takes a manual backup of
+how things are, so it can itself be undone.
+
+```sh
+cargo xtask restore --context <ctx> [<backup>] [--what <what>] [--check] [--newer keep|delete] [--yes <ctx>]
+```
+
+- `<backup>`: a name such as `upgrade/2026-12-23T031500Z`, or `latest-nightly` (the
+  default), `latest-upgrade` or `latest-manual`. A name that isn't a backup lists them all.
+- `--what`: `all` (the default), `database`, `objects`, or `objects:<bucket>/<prefix>` (say
+  one course's submissions after a bad delete: `objects:pedagog/submissions/<course>/`).
+  Objects alone stop nothing.
+- `--check`: restore into a scratch database and drop it, and count what's newer; nothing
+  stops or changes.
+
+It checks first, asks about newer objects if there are any, asks you to type the context's
+name, then stops `api` and `jobs` (when the database is restored), backs up, restores and
+starts both. The restore fails, swapping nothing, unless the database's migration and every
+table's row count match the backup's note, and every object the restored database names
+is in Garage.
+
+**Afterwards:**
+
+- **Redo access changes** made since the backup: a member dropped or a role removed then is
+  back.
+- **The release:** the restored database is at the backup's migration (its `.txt`). If
+  that's older than the release running, roll back to the release it was taken on
+  (Rolling back, steps 1 and 3; skip step 2).
+- **Drop the replaced database** once satisfied:
+  `kubectl -n pedagog-data exec deploy/postgres -- psql -U pedagog -d postgres -c 'DROP DATABASE pedagog_replaced_<time>'`.
+
+**With kubectl,** if the command can't run:
+
+```sh
+kubectl -n pedagog-data create configmap postgres-restore --dry-run=client -o yaml \
+  --from-literal=backup=<backup> --from-literal=mode=check \
+  --from-literal=what=all --from-literal=newer=keep | kubectl apply -f -
+kubectl -n pedagog-data create job --from=cronjob/postgres-restore restore-check-$(date +%s)
+```
+
+Read its log (`restore: …`). Then stop both (Upgrading, step 5), take a manual backup
+(above), set `mode=swap` (and `newer=delete` to remove the newer objects), create a Job
+named `restore-swap-<time>` the same way, and start both again (`kubectl -n
+pedagog-system scale deploy/pedagog-api --replicas=1`, and `pedagog-jobs` in
+`pedagog-builds`).
 
 ---
 
