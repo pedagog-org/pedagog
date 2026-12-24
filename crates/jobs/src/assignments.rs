@@ -509,9 +509,9 @@ pub fn judge(uploaded: Option<&[u8]>) -> Verdict {
             "no results.yaml was uploaded (the run crashed or timed out)".into(),
         ]);
     };
-    let results: Results = match serde_yaml::from_slice(bytes) {
+    let results = match Results::parse(bytes) {
         Ok(r) => r,
-        Err(e) => return invalid(vec![format!("results.yaml didn't parse: {e}")]),
+        Err(why) => return invalid(vec![why]),
     };
     let problems = results.problems();
     if !problems.is_empty() {

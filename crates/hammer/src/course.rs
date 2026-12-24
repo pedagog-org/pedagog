@@ -52,8 +52,10 @@ pub fn find_file(start: &Path) -> Result<Option<(PathBuf, CourseFile)>, String> 
         if path.is_file() {
             let text = std::fs::read_to_string(&path)
                 .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-            let file: CourseFile =
-                serde_yaml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            let file: CourseFile = serde_yaml::from_str(&text).map_err(|e| {
+                pedagog_core::recipe::problem::ParseError::from_yaml(&text, &e)
+                    .render(&path.display().to_string())
+            })?;
             return Ok(Some((path, file)));
         }
     }
@@ -157,7 +159,14 @@ mod tests {
     #[test]
     fn a_bad_course_file_is_an_error_and_apis_must_match() {
         let root = repo("bad", "course: cop3502-f26\nsemester: fall\n");
-        assert!(choose(None, &root, None).unwrap_err().contains("semester"));
+        let file = root.canonicalize().unwrap().join(COURSE_FILE);
+        assert_eq!(
+            choose(None, &root, None).unwrap_err(),
+            format!(
+                "unknown key `semester`\n --> {}:2:1\n  |\n2 | semester: fall\n  | ^\nhelp: this map takes `course` and `api`",
+                file.display()
+            )
+        );
         let _ = std::fs::remove_dir_all(&root);
 
         let root = repo("api", "course: cop3502-f26\napi: https://a.example/\n");

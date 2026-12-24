@@ -151,8 +151,7 @@ pub fn send(
             to.name()
         ));
     }
-    serde_json::from_str(&body)
-        .map_err(|e| format!("unexpected reply from {}: {e}: {body}", to.name()))
+    serde_json::from_str(&body).map_err(|e| crate::upload::unreadable(to.name(), &e))
 }
 
 /// A grading run's status (`GET /courses/<course>/submissions/<id>`, one of its runs).
@@ -204,8 +203,8 @@ pub fn wait(
             ));
         }
         let body = reply.text().map_err(|e| e.to_string())?;
-        let status: SubmissionStatus = serde_json::from_str(&body)
-            .map_err(|e| format!("unexpected reply from {}: {e}: {body}", to.name()))?;
+        let status: SubmissionStatus =
+            serde_json::from_str(&body).map_err(|e| crate::upload::unreadable(to.name(), &e))?;
         let current = status
             .runs
             .into_iter()

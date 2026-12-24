@@ -239,14 +239,9 @@ pub fn judge(uploaded: Option<&[u8]>) -> Verdict {
             vec!["no results.yaml was uploaded".into()],
         );
     };
-    let results: Results = match serde_yaml::from_slice(bytes) {
+    let results = match Results::parse(bytes) {
         Ok(r) => r,
-        Err(e) => {
-            return error(
-                ErrorKind::Invalid,
-                vec![format!("results.yaml didn't parse: {e}")],
-            );
-        }
+        Err(why) => return error(ErrorKind::Invalid, vec![why]),
     };
     let problems = results.problems();
     if !problems.is_empty() {
