@@ -68,8 +68,8 @@ platform: workspace        # workspace | upload
 environment:
   toolchains:               # every version pinned; see "Toolchains and Addons"
     - gcc:13+gdb:12+valgrind:3   # shorthand: parent, then its addons
-    - id: python                 # object form
-      version: "3.12"
+    - id: python:3.12            # object form: the version in the id, as in the shorthand
+      allow_coexist: true        # same as a trailing ! (python:3.12!)
       addons: [pytest:8]
   packages:                 # from registries; see "Packages in Assignments and Recipes"
     - vscode:rust-lang.rust-analyzer@0.3.3113
@@ -460,7 +460,7 @@ addons:
 coexist: false           # true if this version installs side by side with other versions
 ```
 
-An assignment selects addons per toolchain, as `gcc:13+gdb:12` or `{id, version, allow_coexist, addons}`. Resolution:
+An assignment selects addons per toolchain, as `gcc:13+gdb:12` or `{ id: gcc:13, allow_coexist, addons: [gdb:12] }` (the id is read like the shorthand, so `id: gcc:13!` is also allow_coexist; the old `version:` key is refused with how to write it). Resolution:
 
 - Each addon must be a version its parent declares; it is layered right after its parent.
 - Exact duplicates (same id and version, top-level or addon) are installed once, at the first occurrence.

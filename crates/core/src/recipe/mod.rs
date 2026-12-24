@@ -6,6 +6,7 @@ pub mod package;
 pub mod platform;
 pub mod policy;
 pub mod primitives;
+pub mod problem;
 pub mod registry;
 pub mod render;
 pub mod resolve;

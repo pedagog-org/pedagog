@@ -10,9 +10,9 @@ use super::network::NetworkSpec;
 use super::platform::PlatformSpec;
 use super::policy::AssignmentPolicy;
 use super::primitives::{
-    AssignmentId, Id, OsId, PackageRef, PackageVersion, Step, ToolchainId, ToolchainRef, Version,
-    Versioned,
+    AssignmentId, Id, OsId, PackageRef, PackageVersion, Step, ToolchainRef, Versioned,
 };
+use super::problem::{ParseError, checked, closest, problem, scalar};
 use super::session::{SessionSpec, SnapshotRules};
 use super::submission::SubmissionRules;
 
@@ -44,6 +44,11 @@ pub struct AssignmentYaml {
 }
 
 impl AssignmentYaml {
+    /// Parses `assignment.yml`, with a message fit to show when it doesn't.
+    pub fn parse(src: &str) -> Result<Self, ParseError> {
+        serde_yaml::from_str(src).map_err(|e| ParseError::from_yaml(src, &e))
+    }
+
     /// The policy block, under either name.
     pub fn policy_block(&self) -> &AssignmentPolicy {
         self.old_policy.as_ref().unwrap_or(&self.policy)
@@ -197,44 +202,133 @@ struct FrameworkSpec {
     options: Option<serde_yaml::Mapping>,
 }
 
-// Hand-written rather than `#[serde(untagged)]`, which would replace the
-// specific parse errors with "did not match any variant".
+// Read as YAML first and checked by hand, so every mistake gets its own
+// message and fix rather than serde's.
 impl<'de> Deserialize<'de> for FrameworkSpec {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct FrameworkVisitor;
-
-        impl<'de> Visitor<'de> for FrameworkVisitor {
-            type Value = FrameworkSpec;
-
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str(r#"a framework like "c-cpp:1", or a map with id and options"#)
-            }
-
-            fn visit_str<E: de::Error>(self, s: &str) -> Result<Self::Value, E> {
-                Ok(FrameworkSpec {
-                    id: Versioned::try_from(s.to_owned()).map_err(E::custom)?,
-                    options: None,
-                })
-            }
-
-            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Long {
-                    id: Versioned,
-                    #[serde(default)]
-                    options: Option<serde_yaml::Mapping>,
-                }
-                let long = Long::deserialize(de::value::MapAccessDeserializer::new(map))?;
-                Ok(FrameworkSpec {
-                    id: long.id,
-                    options: long.options,
-                })
-            }
-        }
-
-        deserializer.deserialize_any(FrameworkVisitor)
+        checked(deserializer, |value| FrameworkSpec::from_value(&value))
     }
+}
+
+impl FrameworkSpec {
+    const KEYS: [&'static str; 2] = ["id", "options"];
+
+    fn from_value(value: &serde_yaml::Value) -> Result<Self, String> {
+        use serde_yaml::Value;
+        let map = match value {
+            Value::String(s) => {
+                return Ok(FrameworkSpec {
+                    id: framework_id(s)?,
+                    options: None,
+                });
+            }
+            Value::Mapping(map) => map,
+            _ => {
+                return Err(problem(
+                    "`framework` must be a framework and its major version, or a map",
+                    "write it like `framework: pytest:3`, or `framework: { id: pytest:3, options: {…} }`",
+                ));
+            }
+        };
+        if map.is_empty() {
+            return Err(problem(
+                "the framework is an empty map",
+                "write `framework: pytest:3`, or `framework: { id: pytest:3, options: {…} }`",
+            ));
+        }
+        let id = map.get("id");
+        check_keys(
+            map,
+            &Self::KEYS,
+            "a framework map takes `id` and `options`",
+            id,
+            "pytest:3",
+        )?;
+        let id = match id {
+            None => {
+                return Err(problem(
+                    "the framework has no `id`",
+                    "write the framework and its major version as `id:`, e.g. `id: pytest:3`",
+                ));
+            }
+            Some(Value::String(id)) => framework_id(id)?,
+            Some(_) => {
+                return Err(problem(
+                    "`id` must be a framework and its major version",
+                    "write it like `id: pytest:3`",
+                ));
+            }
+        };
+        let options = match map.get("options") {
+            None | Some(Value::Null) => None,
+            Some(Value::Mapping(options)) => Some(options.clone()),
+            Some(_) => {
+                return Err(problem(
+                    "`options` must be a map",
+                    "write it like `options: { language: c++20 }`",
+                ));
+            }
+        };
+        Ok(FrameworkSpec { id, options })
+    }
+}
+
+fn framework_id(s: &str) -> Result<Versioned, String> {
+    if !s.contains(':') {
+        return Err(problem(
+            &format!("the framework `{s}` has no version"),
+            &format!("write its major version after a colon, e.g. `{s}:1`"),
+        ));
+    }
+    Versioned::try_from(s.to_owned())
+}
+
+/// Refuses keys a map form doesn't take, the old `version:` included, with the
+/// likely fix. `example` is a whole id, as in the help for `version:`.
+fn check_keys(
+    map: &serde_yaml::Mapping,
+    keys: &[&str],
+    takes: &str,
+    id: Option<&serde_yaml::Value>,
+    example: &str,
+) -> Result<(), String> {
+    let id = id.and_then(serde_yaml::Value::as_str);
+    if let Some(version) = map.get("version") {
+        let version = scalar(version);
+        return Err(match id {
+            Some(id) if id.contains(':') => problem(
+                "`version:` is no longer a key: the version goes in the id",
+                &format!("remove `version:`; `id: {id}` already has it"),
+            ),
+            Some(id) => problem(
+                "`version:` is no longer a key: the version goes in the id",
+                &format!("write `id: {id}:{version}`"),
+            ),
+            None if version.contains(':') => problem(
+                "`version:` is no longer a key",
+                &format!("write `id: {version}`"),
+            ),
+            None => problem(
+                "`version:` is no longer a key",
+                &format!("write the name and version as `id:`, e.g. `id: {example}`"),
+            ),
+        });
+    }
+    for (key, value) in map {
+        let key = scalar(key);
+        if keys.contains(&key.as_str()) {
+            continue;
+        }
+        let help = match (closest(&key, keys), value.as_str()) {
+            (Some(near), _) => format!("did you mean `{near}`? ({takes})"),
+            (None, Some(value)) if id.is_none() && value.contains(':') => {
+                format!("write `id: {value}`")
+            }
+            _ => takes.to_owned(),
+        };
+        return Err(problem(&format!("unknown key `{key}`"), &help));
+    }
+    Ok(())
 }
 
 impl Testing {
@@ -326,8 +420,8 @@ impl fmt::Display for ToolchainPick {
 }
 
 /// A pinned toolchain plus the pinned addons chosen from its declared extras.
-/// Written as `gcc:13+gdb:14+valgrind:3` or as a map with `id`/`version`/
-/// `allow_coexist`/`addons`.
+/// Written as `gcc:13+gdb:14+valgrind:3` or as a map with `id` (`gcc:13`,
+/// `gcc:13!`), `allow_coexist` and `addons`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolchainSelection {
     pub parent: ToolchainPick,
@@ -355,52 +449,100 @@ impl TryFrom<&str> for ToolchainSelection {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawSelection {
-    id: ToolchainId,
-    version: Version,
-    #[serde(default)]
-    allow_coexist: bool,
-    #[serde(default)]
-    addons: Vec<ToolchainPick>,
-}
-
-// Hand-written rather than `#[serde(untagged)]`, which would replace the
-// specific shorthand parse error with "did not match any variant".
+// Read as YAML first and checked by hand, so every mistake gets its own
+// message and fix rather than serde's.
 impl<'de> Deserialize<'de> for ToolchainSelection {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct SelectionVisitor;
+        checked(deserializer, |value| ToolchainSelection::from_value(&value))
+    }
+}
 
-        impl<'de> Visitor<'de> for SelectionVisitor {
-            type Value = ToolchainSelection;
+impl ToolchainSelection {
+    const KEYS: [&'static str; 3] = ["id", "allow_coexist", "addons"];
 
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str(
-                    r#"a toolchain like "gcc:13+gdb:14", or a map with id, version, addons"#,
-                )
+    fn from_value(value: &serde_yaml::Value) -> Result<Self, String> {
+        use serde_yaml::Value;
+        let map = match value {
+            Value::String(s) => return ToolchainSelection::try_from(s.as_str()),
+            Value::Mapping(map) => map,
+            _ => {
+                return Err(problem(
+                    &format!("`{}` isn't a toolchain", scalar(value)),
+                    "write a toolchain and its version, like `- python:3.12`, or a map like `- id: python:3.12`",
+                ));
             }
-
-            fn visit_str<E: de::Error>(self, s: &str) -> Result<Self::Value, E> {
-                ToolchainSelection::try_from(s).map_err(E::custom)
-            }
-
-            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
-                let raw = RawSelection::deserialize(de::value::MapAccessDeserializer::new(map))?;
-                Ok(ToolchainSelection {
-                    parent: ToolchainPick {
-                        tc: ToolchainRef {
-                            id: raw.id,
-                            version: raw.version,
-                        },
-                        allow_coexist: raw.allow_coexist,
-                    },
-                    addons: raw.addons,
-                })
-            }
+        };
+        if map.is_empty() {
+            return Err(problem(
+                "this toolchain is an empty map",
+                "write `- python:3.12`, or `- id: python:3.12`",
+            ));
         }
-
-        deserializer.deserialize_any(SelectionVisitor)
+        let id = map.get("id");
+        check_keys(
+            map,
+            &Self::KEYS,
+            "a toolchain map takes `id`, `allow_coexist` and `addons`",
+            id,
+            "python:3.12",
+        )?;
+        let parent = match id {
+            None => {
+                return Err(problem(
+                    "this toolchain has no `id`",
+                    "write the toolchain and its version as `id:`, e.g. `id: python:3.12`",
+                ));
+            }
+            Some(Value::String(id)) if !id.trim_end_matches('!').contains(':') => {
+                return Err(problem(
+                    &format!("`id: {id}` has no version"),
+                    &format!("write the version after a colon, e.g. `id: {id}:13`"),
+                ));
+            }
+            Some(Value::String(id)) => ToolchainPick::try_from(id.clone())?,
+            Some(_) => {
+                return Err(problem(
+                    "`id` must be a toolchain and its version",
+                    "write it like `id: python:3.12`",
+                ));
+            }
+        };
+        let allow_coexist = match map.get("allow_coexist") {
+            None => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => {
+                return Err(problem(
+                    "`allow_coexist` must be true or false",
+                    "write `allow_coexist: true`, or end the id with `!`",
+                ));
+            }
+        };
+        let addons = match map.get("addons") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Sequence(items)) => items
+                .iter()
+                .map(|item| match item {
+                    Value::String(s) => ToolchainPick::try_from(s.clone()),
+                    other => Err(problem(
+                        &format!("addon `{}` isn't a toolchain", scalar(other)),
+                        "write each addon with its version, like `addons: [gdb:12]`",
+                    )),
+                })
+                .collect::<Result<_, _>>()?,
+            Some(_) => {
+                return Err(problem(
+                    "`addons` must be a list",
+                    "write it like `addons: [gdb:12]`",
+                ));
+            }
+        };
+        Ok(ToolchainSelection {
+            parent: ToolchainPick {
+                allow_coexist: parent.allow_coexist || allow_coexist,
+                ..parent
+            },
+            addons,
+        })
     }
 }
 
@@ -663,19 +805,6 @@ mod tests {
     }
 
     #[test]
-    fn the_long_form_refuses_what_it_doesnt_know() {
-        let err = framework("{ id: c-cpp:1, option: {} }").unwrap_err();
-        assert!(err.contains("unknown field `option`"), "{err}");
-        let err = framework("{ id: c-cpp:1, version: \"1\" }").unwrap_err();
-        assert!(err.contains("unknown field `version`"), "{err}");
-        let err = framework("{ id: c-cpp }").unwrap_err();
-        assert!(err.contains("must include a version"), "{err}");
-        let err = framework("{ id: c-cpp:1, options: [a] }").unwrap_err();
-        assert!(err.contains("expected a YAML mapping"), "{err}");
-        assert!(framework("{ options: {} }").is_err(), "id required");
-    }
-
-    #[test]
     fn testing_accepts_in_process_and_rejects_unknown_keys() {
         let t = assignment("testing:\n  framework: pytest:1\n  isolation: in-process\n")
             .unwrap()
@@ -719,24 +848,27 @@ mod tests {
 
     #[test]
     fn object_form_allow_coexist_and_marked_addons() {
-        let object = selections(
-            "- id: gcc\n  version: \"13\"\n  allow_coexist: true\n  addons: [gdb:15!]\n",
-        )
-        .unwrap();
-        assert_eq!(object, selections("[gcc:13!+gdb:15!]").unwrap());
+        let marked = selections("[gcc:13!+gdb:15!]").unwrap();
+        let object =
+            selections("- id: gcc:13\n  allow_coexist: true\n  addons: [gdb:15!]\n").unwrap();
+        assert_eq!(object, marked);
+        let bang = selections("- { id: gcc:13!, addons: [gdb:15!] }\n").unwrap();
+        assert_eq!(bang, marked, "a trailing ! is allow_coexist");
+        let both = selections("- { id: gcc:13!, allow_coexist: true, addons: [gdb:15!] }\n");
+        assert_eq!(both.unwrap(), marked);
     }
 
     #[test]
     fn misplaced_bang_is_rejected() {
         assert!(selections("[gcc:13!!]").is_err());
         assert!(selections("[gcc!:13]").is_err());
-        assert!(selections("- id: gcc\n  version: \"13!\"\n").is_err());
+        assert!(selections("- id: gcc:13!!\n").is_err());
     }
 
     #[test]
     fn shorthand_equals_object_form() {
         let short = selections("[gcc:13+gdb:14]").unwrap();
-        let object = selections("- id: gcc\n  version: \"13\"\n  addons: [gdb:14]\n").unwrap();
+        let object = selections("- id: gcc:13\n  addons: [gdb:14]\n").unwrap();
         assert_eq!(short, object);
     }
 
@@ -755,10 +887,77 @@ mod tests {
         assert!(selections("[GCC:13]").is_err());
     }
 
+    /// The message an author sees for `extra` under the usual header, split
+    /// into the problem and its fix.
+    fn problem_in(extra: &str) -> (String, Option<String>) {
+        let src = format!(
+            "id: t\nname: T\nenvironment:\n  os: ubuntu-22\n  platform:\n    kind: workspace\n{extra}"
+        );
+        let err = AssignmentYaml::parse(&src).unwrap_err();
+        (err.message, err.help)
+    }
+
     #[test]
-    fn object_form_rejects_unknown_keys_and_missing_version() {
-        assert!(selections("- id: gcc\n  version: \"13\"\n  adons: [gdb:14]\n").is_err());
-        assert!(selections("- id: gcc\n").is_err());
+    fn a_toolchain_map_without_an_id_reads_like_rustc() {
+        let src = "id: t\nname: T\nenvironment:\n  os: ubuntu-22\n  platform:\n    kind: workspace\n  toolchains:\n    - { version: python:3.12 }\n";
+        assert_eq!(
+            AssignmentYaml::parse(src)
+                .unwrap_err()
+                .render("assignment.yml"),
+            "environment.toolchains[0]: `version:` is no longer a key\n --> assignment.yml:8:7\n  |\n8 |     - { version: python:3.12 }\n  |       ^\nhelp: write `id: python:3.12`"
+        );
+    }
+
+    #[test]
+    fn every_malformed_toolchain_map_says_what_and_how_to_fix_it() {
+        let takes = "a toolchain map takes `id`, `allow_coexist` and `addons`";
+        for (entry, message, help) in [
+            ("{ name: python:3.12 }", "unknown key `name`", "write `id: python:3.12`".to_owned()),
+            ("{}", "this toolchain is an empty map", "write `- python:3.12`, or `- id: python:3.12`".to_owned()),
+            ("{ id: gcc:13, adons: [gdb:14] }", "unknown key `adons`", format!("did you mean `addons`? ({takes})")),
+            ("{ id: gcc:13, colour: red }", "unknown key `colour`", takes.to_owned()),
+            ("{ addons: [gdb:14] }", "this toolchain has no `id`", "write the toolchain and its version as `id:`, e.g. `id: python:3.12`".to_owned()),
+            ("{ id: gcc }", "`id: gcc` has no version", "write the version after a colon, e.g. `id: gcc:13`".to_owned()),
+            ("{ id: 13 }", "`id` must be a toolchain and its version", "write it like `id: python:3.12`".to_owned()),
+            ("{ id: gcc:13, allow_coexist: yes }", "`allow_coexist` must be true or false", "write `allow_coexist: true`, or end the id with `!`".to_owned()),
+            ("{ id: gcc:13, addons: gdb:14 }", "`addons` must be a list", "write it like `addons: [gdb:12]`".to_owned()),
+            ("{ id: gcc:13, addons: [14] }", "addon `14` isn't a toolchain", "write each addon with its version, like `addons: [gdb:12]`".to_owned()),
+            ("{ id: python, version: \"3.12\" }", "`version:` is no longer a key: the version goes in the id", "write `id: python:3.12`".to_owned()),
+            ("{ id: gcc:13, version: 13 }", "`version:` is no longer a key: the version goes in the id", "remove `version:`; `id: gcc:13` already has it".to_owned()),
+            ("5", "`5` isn't a toolchain", "write a toolchain and its version, like `- python:3.12`, or a map like `- id: python:3.12`".to_owned()),
+        ] {
+            assert_eq!(
+                problem_in(&format!("  toolchains:\n    - {entry}\n")),
+                (format!("environment.toolchains[0]: {message}"), Some(help)),
+                "{entry}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_malformed_framework_says_what_and_how_to_fix_it() {
+        let takes = "a framework map takes `id` and `options`";
+        let no_version = (
+            "the framework `c-cpp` has no version",
+            "write its major version after a colon, e.g. `c-cpp:1`".to_owned(),
+        );
+        for (framework, message, help) in [
+            ("{ id: c-cpp:1, option: {} }", "unknown key `option`", format!("did you mean `options`? ({takes})")),
+            ("{ id: c-cpp, version: 1 }", "`version:` is no longer a key: the version goes in the id", "write `id: c-cpp:1`".to_owned()),
+            ("{ id: c-cpp }", no_version.0, no_version.1.clone()),
+            ("c-cpp", no_version.0, no_version.1.clone()),
+            ("{ id: c-cpp:1, options: [a] }", "`options` must be a map", "write it like `options: { language: c++20 }`".to_owned()),
+            ("{ options: {} }", "the framework has no `id`", "write the framework and its major version as `id:`, e.g. `id: pytest:3`".to_owned()),
+            ("{}", "the framework is an empty map", "write `framework: pytest:3`, or `framework: { id: pytest:3, options: {…} }`".to_owned()),
+            ("{ name: c-cpp:1 }", "unknown key `name`", "write `id: c-cpp:1`".to_owned()),
+            ("[pytest:3]", "`framework` must be a framework and its major version, or a map", "write it like `framework: pytest:3`, or `framework: { id: pytest:3, options: {…} }`".to_owned()),
+        ] {
+            assert_eq!(
+                problem_in(&format!("testing:\n  framework: {framework}\n")),
+                (format!("testing.framework: {message}"), Some(help)),
+                "{framework}"
+            );
+        }
     }
 
     fn packages(yaml: &str) -> Result<Vec<PackageSpec>, String> {

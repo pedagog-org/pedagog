@@ -24,6 +24,7 @@ use cli::{
 };
 use pedagog_core::recipe::assignment::{AssignmentYaml, FileSources};
 use pedagog_core::recipe::primitives::{Id, Target};
+use pedagog_core::recipe::problem::ParseError;
 use pedagog_core::recipe::render::containerfile::Containerfile;
 use pedagog_core::recipe::render::describe::Describe;
 use pedagog_core::recipe::render::{AssignmentFiles, FromSource, Render, RenderOptions};
@@ -92,8 +93,7 @@ fn run_plan(args: PlanArgs) -> Result<()> {
             let path = expand_tilde(path.clone());
             let src = std::fs::read_to_string(&path)
                 .map_err(|e| miette!("cannot read {}: {}", path.display(), e))?;
-            let assignment: AssignmentYaml =
-                serde_yaml::from_str(&src).map_err(|e| miette!("{}", e))?;
+            let assignment = AssignmentYaml::parse(&src).map_err(|e| parse_report(&e, &path))?;
             let files = detect_files(&path, &assignment.files)?;
             let renamed = assignment.renamed().into_iter();
             if let Some(problem) = renamed.chain(files.problems(&assignment)).next() {
@@ -191,6 +191,14 @@ fn check_packages(assignment: &AssignmentYaml, store: &RecipeStore) -> Result<Op
     let packages = resolve_packages(assignment, store)
         .map_err(|errs| miette!("{}", packages_report(&errs)))?;
     Ok(packages_warning(&packages))
+}
+
+fn parse_report(err: &ParseError, path: &Path) -> Report {
+    let mut diag = MietteDiagnostic::new(err.body(&path.display().to_string()));
+    if let Some(help) = &err.help {
+        diag = diag.with_help(help);
+    }
+    Report::from(diag)
 }
 
 fn resolve_report(err: ResolveError) -> Report {
@@ -1374,7 +1382,7 @@ fn run_upload(args: UploadArgs) -> Result<()> {
     let assignment_path = dir.join("assignment.yml");
     let src = std::fs::read_to_string(&assignment_path)
         .map_err(|e| miette!("cannot read {}: {}", assignment_path.display(), e))?;
-    let assignment: AssignmentYaml = serde_yaml::from_str(&src).map_err(|e| miette!("{}", e))?;
+    let assignment = AssignmentYaml::parse(&src).map_err(|e| parse_report(&e, &assignment_path))?;
     let files = detect_files(&assignment_path, &assignment.files)?;
     let renamed = assignment.renamed().into_iter();
     if let Some(problem) = renamed.chain(files.problems(&assignment)).next() {
