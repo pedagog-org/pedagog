@@ -882,6 +882,7 @@ mod tests {
             [
                 ("file_uploads", &serde_json::json!(true)),
                 ("file_downloads", &serde_json::Value::Null),
+                ("web_preview", &serde_json::Value::Null),
                 ("terminal", &serde_json::Value::Null),
                 ("record_terminals", &serde_json::Value::Null),
             ]
