@@ -1656,6 +1656,7 @@ mod tests {
             [
                 "file_uploads",
                 "file_downloads",
+                "web_preview",
                 "terminal",
                 "record_terminals"
             ]
@@ -1729,15 +1730,19 @@ mod tests {
         let args = ["--bind-addr", "0.0.0.0:8080", "/home/student/workspace"];
         for uploads in ["true", "false"] {
             for downloads in ["true", "false"] {
-                for terminal in ["true", "false"] {
+                for (terminal, preview) in [("true", "false"), ("false", "true")] {
                     let params = [
                         ("PEDAGOG_PARAM_FILE_UPLOADS", uploads),
                         ("PEDAGOG_PARAM_FILE_DOWNLOADS", downloads),
                         ("PEDAGOG_PARAM_TERMINAL", terminal),
                         ("PEDAGOG_PARAM_RECORD_TERMINALS", terminal),
+                        ("PEDAGOG_PARAM_WEB_PREVIEW", preview),
                     ];
                     let out = run_script(&dir, "pedagog-start", &params, &args);
                     let mut want = Vec::new();
+                    if preview == "false" {
+                        want.push("--disable-proxy");
+                    }
                     if downloads == "false" {
                         want.push("--disable-file-downloads");
                     }
@@ -1764,6 +1769,7 @@ mod tests {
             ("PEDAGOG_PARAM_FILE_DOWNLOADS", "true"),
             ("PEDAGOG_PARAM_TERMINAL", "true"),
             ("PEDAGOG_PARAM_RECORD_TERMINALS", "true"),
+            ("PEDAGOG_PARAM_WEB_PREVIEW", "false"),
         ];
         let missing = run_script(&dir, "pedagog-start", &all[..2], &["x"]);
         assert_eq!(missing.status.code(), Some(64));
@@ -1777,6 +1783,12 @@ mod tests {
         assert_eq!(
             String::from_utf8_lossy(&no_records.stderr),
             "pedagog-start: PEDAGOG_PARAM_RECORD_TERMINALS is ''; expected true or false\n"
+        );
+        let no_preview = run_script(&dir, "pedagog-start", &all[..4], &["x"]);
+        assert_eq!(no_preview.status.code(), Some(64));
+        assert_eq!(
+            String::from_utf8_lossy(&no_preview.stderr),
+            "pedagog-start: PEDAGOG_PARAM_WEB_PREVIEW is ''; expected true or false\n"
         );
         let mut yes = all;
         yes[0].1 = "yes";
