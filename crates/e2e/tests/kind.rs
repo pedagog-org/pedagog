@@ -1406,7 +1406,8 @@ fn session_submits_and_grades(e: &Env) -> Result<String> {
 /// attempt as the student.
 fn session_command_submits_and_watches(e: &Env) -> Result<String> {
     const WS: &str = "/home/student/workspace";
-    const PEDAGOG: &str = "/opt/pedagog/bin/pedagog";
+    // By name, as a student types it: the workspace links it into /usr/local/bin.
+    const PEDAGOG: &str = "pedagog";
     let me = student("commander");
     let (set, text) = e.prof.says(&[
         "policy",
