@@ -219,8 +219,8 @@ fn listed(r: &LocalRestorable) -> Vec<String> {
                 .to_owned(),
         ];
     }
-    let mut out = vec!["What you can restore, newest first:".to_owned()];
-    for s in r.snapshots.iter().rev() {
+    let mut out = vec!["What you can restore, oldest first:".to_owned()];
+    for s in &r.snapshots {
         let (what, how) = name(s);
         let line = match &s.info.deleted_at {
             Some(at) => format!(
@@ -516,9 +516,9 @@ mod tests {
         assert_eq!(main(&d.ctx, &mut t.io(), &[]), 0);
         assert_eq!(
             t.out(),
-            "What you can restore, newest first:\n\
-             \x20 attempt 2, submission 14  2026-12-20 10:42 UTC  Deleted by an admin on 2026-12-21 09:00 UTC\n\
+            "What you can restore, oldest first:\n\
              \x20 attempt 1, its final files  2026-12-19 15:00 UTC  10 files  pedagog restore --attempt 1\n\
+             \x20 attempt 2, submission 14  2026-12-20 10:42 UTC  Deleted by an admin on 2026-12-21 09:00 UTC\n\
              Each is in ~/history too, read-only, to look through or copy from.\n"
         );
     }

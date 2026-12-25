@@ -74,7 +74,10 @@ pub fn lines(all: &SessionAttempts) -> Vec<String> {
         if a.submissions.is_empty() {
             out.push("  no submissions".to_owned());
         }
-        out.extend(a.submissions.iter().map(row));
+        // Oldest first, as the attempts are: the api lists them newest first.
+        let mut subs: Vec<_> = a.submissions.iter().collect();
+        subs.sort_by_key(|s| s.id);
+        out.extend(subs.into_iter().map(row));
     }
     if all.attempts.is_empty() {
         out.push("No attempts yet.".to_owned());
@@ -160,8 +163,8 @@ mod tests {
             "Attempt 1 · ended 2026-12-19 15:00 UTC (its time ran out)\n\
              \x20 #9      2026-12-20 10:42 UTC  graded 6 / 10\n\
              Attempt 2 (this one) · running since 2026-12-20 10:00 UTC\n\
-             \x20 #14     2026-12-20 10:42 UTC  queued  counts\n\
              \x20 #13     2026-12-20 10:42 UTC  graded 8 / 10\n\
+             \x20 #14     2026-12-20 10:42 UTC  queued  counts\n\
              \n\
              1 of 3 attempts left; 1 of 3 submissions left in this attempt.\n\
              Your grade comes from your latest attempt, and in it from your latest submission.\n"
