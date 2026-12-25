@@ -487,6 +487,24 @@ pub async fn by_host(pool: &PgPool, host: &str) -> sqlx::Result<Option<Context>>
     .transpose()
 }
 
+/// The course of the latest session, live or stopped, at the assignment
+/// `slug`'s host `host` (a stopped session's code may be reused).
+pub async fn course_by_host(pool: &PgPool, slug: &str, host: &str) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar!(
+        "SELECT g.course_id
+           FROM workspace_sessions s
+           JOIN attempts a ON a.id = s.attempt_id
+           JOIN assignments g ON g.id = a.assignment_id
+          WHERE s.host = $1 AND g.slug = $2
+          ORDER BY s.id DESC
+          LIMIT 1",
+        host,
+        slug
+    )
+    .fetch_optional(pool)
+    .await
+}
+
 /// The live session whose daemon holds the token with this hash.
 pub async fn by_token(pool: &PgPool, token_hash: &str) -> sqlx::Result<Option<Context>> {
     select_contexts!(
@@ -1491,6 +1509,13 @@ pub(crate) mod tests {
             "live sessions only"
         );
         assert!(by_host(&pool, "aaaa").await?.is_none());
+        assert_eq!(
+            course_by_host(&pool, "ws", "aaaa").await?.as_deref(),
+            Some("c"),
+            "a stopped session's course"
+        );
+        assert_eq!(course_by_host(&pool, "other", "aaaa").await?, None);
+        assert_eq!(course_by_host(&pool, "ws", "zzzz").await?, None);
         Ok(())
     }
 
