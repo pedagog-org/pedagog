@@ -61,7 +61,9 @@ USER student
   another (e.g. `pedagog-c-cpp` requires `python`) may assume it's installed. The
   required one moves up, bringing its parent along if it's an addon.
 - **ASSIGNMENT after toolchains:** assignment steps can use every compiler and tool the
-  assignment selected.
+  assignment selected. A step that installs with apt runs `apt-get update` first
+  (`apt-get update && apt-get install -y …`): no layer keeps apt's package index, so
+  `apt-get install` on its own finds no packages ("Unable to locate package").
 - **OS CLEANUP after the installs:** it sweeps up after every earlier phase, so caches
   from any phase don't end up in the image.
 - **ASSIGNMENT FILES last:** they change most often, so editing tests or the solution

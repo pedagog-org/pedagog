@@ -615,7 +615,10 @@ re-implement it.
 | **`vend` function** | `install -m755 /pedagog/recipes/lib/vend /usr/local/bin/vend` — makes `vend` available in all subsequent recipe steps. |
 
 Platform and toolchain steps must not depend on anything outside this contract and the
-package manager being functional.
+package manager being functional. No layer keeps apt's package index: every step that
+installs (the OS install hook too) runs `apt-get update` first and removes
+`/var/lib/apt/lists/*` in the same step, since removing it in a later layer wouldn't
+shrink the image. Assignment steps that install do the same.
 
 The Containerfile renderer always emits `USER student` immediately before `ENTRYPOINT`,
 so the entrypoint always runs as the student user.
