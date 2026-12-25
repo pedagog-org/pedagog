@@ -103,7 +103,7 @@ fn ends_ms(c: &Context) -> Result<Option<i64>, ApiError> {
         .map_err(|e| internal("reading the clock", e))
 }
 
-async fn view(
+pub(crate) async fn view(
     state: &AppState,
     hosts: &SessionHosts,
     c: &Context,
@@ -293,7 +293,7 @@ pub async fn mine(
     .into_response())
 }
 
-async fn context(state: &AppState, id: i64) -> Result<Context, ApiError> {
+pub(crate) async fn context(state: &AppState, id: i64) -> Result<Context, ApiError> {
     db::session(&state.pool, id)
         .await
         .map_err(|e| internal("reading the session", e))?
@@ -343,11 +343,18 @@ pub async fn end(
             "only its student ends a session this way; staff use …/end",
         ));
     }
-    let details = serde_json::json!({ "how": EndedHow::Student.to_string() }).to_string();
+    end_own(&state, &c, EndedHow::Student).await?;
+    let c = context(&state, id).await?;
+    Ok(Json(view(&state, hosts, &c).await?).into_response())
+}
+
+/// The student ends their own attempt `c` (`student`, or `submit_end`).
+pub(crate) async fn end_own(state: &AppState, c: &Context, how: EndedHow) -> Result<(), ApiError> {
+    let details = serde_json::json!({ "how": how.to_string() }).to_string();
     let ended = db::end(
         &state.pool,
         c.attempt.id,
-        EndedHow::Student,
+        how,
         None,
         Change {
             actor: None,
@@ -356,14 +363,14 @@ pub async fn end(
     )
     .await
     .map_err(|e| internal("ending your session", e))?;
-    if !ended {
-        return Err(refused(
+    if ended {
+        Ok(())
+    } else {
+        Err(refused(
             StatusCode::CONFLICT,
             "this attempt has already ended",
-        ));
+        ))
     }
-    let c = context(&state, id).await?;
-    Ok(Json(view(&state, hosts, &c).await?).into_response())
 }
 
 /// `POST …/sessions/{id}/open`: a one-time link to the student's ready

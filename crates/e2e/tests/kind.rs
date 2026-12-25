@@ -33,7 +33,7 @@ const UPLOAD_EXAMPLE: &str = "recipes/examples/linked-list-python-upload";
 const UPLOAD_ID: &str = "linked-list-python-upload";
 const NESTED_EXAMPLE: &str = "recipes/examples/subspaces-python";
 const NESTED_ID: &str = "subspaces-python";
-const STUDENTS: [&str; 16] = [
+const STUDENTS: [&str; 17] = [
     "good",
     "buggy",
     "zipped",
@@ -50,6 +50,7 @@ const STUDENTS: [&str; 16] = [
     "unrecorded",
     "exam",
     "submitter",
+    "commander",
 ];
 
 struct Env {
@@ -1396,6 +1397,79 @@ fn session_submits_and_grades(e: &Env) -> Result<String> {
          out); submission {submission} graded full marks against the attempt's build, with a \
          submit copy",
         files.len()
+    ))
+}
+
+/// The `pedagog` command in a workspace's terminal: `pedagog submit
+/// --watch` submits through the daemon and follows grading to the results;
+/// `pedagog attempts` lists the submission; `pedagog end --yes` ends the
+/// attempt as the student.
+fn session_command_submits_and_watches(e: &Env) -> Result<String> {
+    const WS: &str = "/home/student/workspace";
+    // By name, as a student types it: the workspace links it into /usr/local/bin.
+    const PEDAGOG: &str = "pedagog";
+    let me = student("commander");
+    let (set, text) = e.prof.says(&[
+        "policy",
+        "set",
+        EXAMPLE_ID,
+        "-c",
+        &e.course,
+        "--for",
+        &me.email,
+        "--due",
+        &at(2),
+        "--time-limit",
+        "30m",
+    ])?;
+    require(set, || format!("their own policy: {text}"))?;
+    let base = format!("/courses/{}/assignments/{EXAMPLE_ID}/sessions", e.course);
+    let (id, _) = start_ready(&me, &base)?;
+    ok(&mut kubectl(&[
+        "-n",
+        SESSIONS_NS,
+        "cp",
+        "-c",
+        "workspace",
+        &path(&format!("{EXAMPLE}/solution/linked_list.py")),
+        &format!("ws-{id}:{WS}/linked_list.py"),
+    ]))?;
+
+    let said = in_workspace(id, &format!("cd {WS} && {PEDAGOG} submit --watch 2>&1"))?;
+    let submission = first_number_after(&said, "as submission")
+        .and_then(|n| n.parse::<i64>().ok())
+        .ok_or_else(|| format!("pedagog submit --watch said: {said}"))?;
+    require(
+        said.contains("  linked_list.py\n")
+            && said.contains("Following its grading")
+            && said.contains(&format!("Submission {submission} · "))
+            && said.lines().any(|l| {
+                l.strip_prefix("Score: ")
+                    .and_then(|s| s.split_once(" / "))
+                    .is_some_and(|(got, of)| got == of.split(' ').next().unwrap_or(""))
+            }),
+        || format!("pedagog submit --watch, full marks: {said}"),
+    )?;
+    let listed = in_workspace(id, &format!("{PEDAGOG} attempts 2>&1"))?;
+    require(
+        listed.contains("Attempt 1 (this one)") && listed.contains(&format!("#{submission}")),
+        || format!("pedagog attempts: {listed}"),
+    )?;
+    let ended = in_workspace(id, &format!("{PEDAGOG} end --yes 2>&1"))?;
+    require(ended.contains("Your session has ended."), || {
+        format!("pedagog end --yes: {ended}")
+    })?;
+    let how = sql(&format!(
+        "SELECT a.state || ' ' || a.ended_how FROM attempts a
+           JOIN workspace_sessions w ON w.attempt_id = a.id WHERE w.id = {id}"
+    ))?;
+    require(how == "ended student", || {
+        format!("session {id}'s attempt after pedagog end: {how:?}")
+    })?;
+    Ok(format!(
+        "pedagog submit --watch in session {id}'s workspace: submission {submission} \
+         followed to full marks; pedagog attempts listed it; pedagog end --yes ended the \
+         attempt as the student"
     ))
 }
 
@@ -4476,6 +4550,12 @@ const CHECKS: &[Spec] = &[
     spec(
         "session_submits_and_grades",
         session_submits_and_grades,
+        &["example_validates"],
+        SESSIONS,
+    ),
+    spec(
+        "session_command_submits_and_watches",
+        session_command_submits_and_watches,
         &["example_validates"],
         SESSIONS,
     ),

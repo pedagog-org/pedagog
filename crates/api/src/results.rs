@@ -290,7 +290,7 @@ pub(crate) async fn page(
 #[derive(Deserialize)]
 pub struct ShowQuery {
     /// Another of the student's submissions than the one that counts.
-    submission: Option<i64>,
+    pub(crate) submission: Option<i64>,
 }
 
 /// The submission to show for `user`, and what counts.
@@ -520,22 +520,26 @@ pub async fn mine(
 ) -> Result<Response, ApiError> {
     let access = require(&state, &course, &current, Need::Member).await?;
     let a = find(&state, &access.course.id, &slug).await?;
-    let p = policy_of(&state, &a).await?;
-    let mine = Some(current.user.id);
+    Ok(Json(mine_of(&state, &a, current.user.id, q.submission).await?).into_response())
+}
+
+/// `user`'s own results at `a` (the submission that counts, or `asked`), as
+/// they may see them now.
+pub(crate) async fn mine_of(
+    state: &AppState,
+    a: &pedagog_store::Assignment,
+    user: i64,
+    asked: Option<i64>,
+) -> Result<MyResults, ApiError> {
+    let p = policy_of(state, a).await?;
+    let mine = Some(user);
     let Chosen {
         submission: s,
         activated_by,
         counts,
         counts_hidden,
-    } = chosen(
-        &state,
-        a.id,
-        current.user.id,
-        q.submission,
-        !p.which_counts_shown(mine),
-    )
-    .await?;
-    let run = latest_run(&state, &s).await?;
+    } = chosen(state, a.id, user, asked, !p.which_counts_shown(mine)).await?;
+    let run = latest_run(state, &s).await?;
     let now = OffsetDateTime::now_utc();
     let ended = p.dates_for(mine).ended(now);
     let released = p.released_at.is_some();
@@ -566,7 +570,7 @@ pub async fn mine(
         .await
         .map_err(|e| internal("reading counted-time changes", e))?
         .remove(&s.id);
-    Ok(Json(MyResults {
+    Ok(MyResults {
         submission: s.id,
         counts,
         activated: activated_by.is_some(),
@@ -598,7 +602,6 @@ pub async fn mine(
             .end()
             .and_then(|t| t.to_offset(time::UtcOffset::UTC).format(&Rfc3339).ok()),
     })
-    .into_response())
 }
 
 /// The submission's owner, if it's a user's in this course (staff only).

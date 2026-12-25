@@ -5,6 +5,9 @@
 //!   final files and snapshots;
 //! - `undo/`, the workspace as it was before the last restore.
 //!
+//! A copy an admin deleted keeps its folder with only [`DELETED`] in it,
+//! saying so.
+//!
 //! Each file's contents are kept once, in `.files/<sha256>`, and linked into
 //! every folder that has them. A folder is filled beside its place and
 //! moved in whole, so one that's there is complete. When the contents would
@@ -45,6 +48,24 @@ pub struct History {
     named: HashMap<String, Vec<FileEntry>>,
     /// The copy last restored from, kept while the student copies from it.
     pinned: Option<i64>,
+    /// Copies an admin deleted: their folders, with the note.
+    deleted: HashMap<i64, PathBuf>,
+}
+
+/// The note in a deleted copy's folder.
+pub const DELETED: &str = "DELETED.txt";
+
+/// "2026-12-20 15:04 UTC", from RFC 3339 in UTC.
+pub fn when_said(at: &str) -> String {
+    match (at.get(..10), at.get(11..16)) {
+        (Some(day), Some(time)) => format!("{day} {time} UTC"),
+        _ => at.to_owned(),
+    }
+}
+
+/// What's said of a copy an admin deleted.
+pub fn deleted_said(deleted_at: &str) -> String {
+    format!("Deleted by an admin on {}", when_said(deleted_at))
 }
 
 /// Where a copy goes in `~/history`, by its attempt, kind and time.
@@ -84,6 +105,7 @@ impl History {
             made: BTreeMap::new(),
             named: HashMap::new(),
             pinned: None,
+            deleted: HashMap::new(),
         }
     }
 
@@ -258,6 +280,58 @@ impl History {
     }
 }
 
+impl History {
+    /// Copy `info`, which an admin deleted: its folder holds only a note
+    /// saying so, in place of its files if they were here.
+    pub fn mark_deleted(&mut self, info: &SnapshotInfo) -> Result<PathBuf, String> {
+        if let Some(at) = self.deleted.get(&info.id) {
+            return Ok(at.clone());
+        }
+        let deleted_at = info.deleted_at.as_deref().ok_or("it isn't deleted")?;
+        if self.pinned == Some(info.id) {
+            self.pinned = None;
+        }
+        let at = match self.made.remove(&info.id) {
+            Some((path, files)) => {
+                let _ = std::fs::remove_dir_all(&path);
+                self.forget(&files);
+                path
+            }
+            None => {
+                let mut name = folder(info).ok_or("checkpoints aren't kept in ~/history")?;
+                let taken = |name: &str| {
+                    self.made
+                        .values()
+                        .map(|(p, _)| p)
+                        .chain(self.deleted.values())
+                        .any(|p| p.ends_with(name))
+                };
+                if taken(&name) {
+                    name = format!("{name}-{}", info.id);
+                }
+                self.dir.join(name)
+            }
+        };
+        std::fs::create_dir_all(&at).map_err(io(&at))?;
+        let note = at.join(DELETED);
+        let text = format!(
+            "{}.\nIts files aren't kept any more, so it can't be restored.\n",
+            deleted_said(deleted_at)
+        );
+        let _ = std::fs::remove_file(&note);
+        std::fs::write(&note, text).map_err(io(&note))?;
+        std::fs::set_permissions(&note, std::fs::Permissions::from_mode(0o444))
+            .map_err(io(&note))?;
+        self.deleted.insert(info.id, at.clone());
+        Ok(at)
+    }
+
+    /// The folder of copy `id`, which an admin deleted.
+    pub fn deleted_of(&self, id: i64) -> Option<&Path> {
+        self.deleted.get(&id).map(PathBuf::as_path)
+    }
+}
+
 /// Fill from the workspace at `root`: copy the file, hashing it as it goes;
 /// a file that changed since it was hashed is refused.
 pub fn from_workspace(root: &Path) -> impl FnMut(&FileEntry, &Path) -> Result<(), String> + '_ {
@@ -310,6 +384,7 @@ pub fn plan(
     write.sort();
     remove.sort();
     RestorePlan {
+        workspace: String::new(),
         from: from.display().to_string(),
         write,
         remove,
@@ -342,7 +417,53 @@ mod tests {
             created_at: "2026-12-21T10:05:03.120Z".into(),
             files: 0,
             bytes: 0,
+            deleted_at: None,
         }
+    }
+
+    #[test]
+    fn a_deleted_copy_leaves_only_a_note_where_its_files_were() {
+        let t = Temp::new("history-deleted");
+        let mut h = History::new(t.0.join("h"), BUDGET);
+        let mut fetch =
+            |_: &FileEntry, to: &Path| std::fs::write(to, b"secret").map_err(|e| e.to_string());
+        let kept = info(1, SnapshotKind::Final, 1);
+        let at = h
+            .copy(
+                &kept,
+                &[entry("notes.txt", b"secret")],
+                &mut fetch,
+                Room::Older,
+            )
+            .unwrap();
+        assert!(at.join("notes.txt").exists());
+        let deleted = SnapshotInfo {
+            deleted_at: Some("2026-12-22T15:04:05.120Z".into()),
+            ..kept
+        };
+        let marked = h.mark_deleted(&deleted).unwrap();
+        assert_eq!(marked, at, "in the same place");
+        assert!(!at.join("notes.txt").exists());
+        assert_eq!(h.of(1), None, "not a copy to restore from any more");
+        assert_eq!(h.deleted_of(1), Some(at.as_path()));
+        let note = std::fs::read_to_string(at.join(DELETED)).unwrap();
+        assert!(
+            note.starts_with("Deleted by an admin on 2026-12-22 15:04 UTC.\n"),
+            "{note}"
+        );
+        assert_eq!(
+            std::fs::read_dir(t.0.join("h/.files")).unwrap().count(),
+            0,
+            "its contents went with it"
+        );
+
+        let never_here = SnapshotInfo {
+            deleted_at: Some("2026-12-22T15:04:05Z".into()),
+            ..info(2, SnapshotKind::Submit, 1)
+        };
+        let marked = h.mark_deleted(&never_here).unwrap();
+        assert!(marked.ends_with("attempt-1/submit-2026-12-21T10-05-03"));
+        assert!(marked.join(DELETED).exists());
     }
 
     #[test]

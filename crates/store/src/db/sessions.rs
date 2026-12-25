@@ -551,6 +551,25 @@ pub async fn message_from(pool: &PgPool, attempt: i64) -> sqlx::Result<Option<(S
     Ok(row.map(|r| (r.by, r.at)))
 }
 
+/// `user`'s attempts at an assignment, oldest first, each with its latest
+/// session.
+pub async fn attempts_of(
+    pool: &PgPool,
+    assignment_id: i64,
+    user: i64,
+) -> sqlx::Result<Vec<Context>> {
+    contexts(
+        select_contexts!(
+            "s.id = (SELECT max(id) FROM workspace_sessions WHERE attempt_id = a.id)",
+            "WHERE a.assignment_id = $1 AND a.user_id = $2 ORDER BY a.number",
+            assignment_id,
+            user
+        )
+        .fetch_all(pool)
+        .await?,
+    )
+}
+
 /// An attempt by id, with its latest session.
 pub async fn attempt(pool: &PgPool, id: i64) -> sqlx::Result<Option<Context>> {
     select_contexts!(
@@ -1324,6 +1343,18 @@ pub(crate) mod tests {
             Err(Refused("you've used all 2 of your attempts".into()))
         );
         assert_eq!(attempts_used(&pool, a, alice).await?, 2);
+        let listed = attempts_of(&pool, a, alice).await?;
+        let how: Vec<_> = listed
+            .iter()
+            .map(|c| (c.attempt.number, c.attempt.ended_how))
+            .collect();
+        assert_eq!(
+            how,
+            [(1, Some(EndedHow::Student)), (2, Some(EndedHow::Close))]
+        );
+        assert!(listed.iter().all(|c| c.session.is_some()), "each's latest");
+        let bob = student(&pool, "bob").await?;
+        assert!(attempts_of(&pool, a, bob).await?.is_empty());
         Ok(())
     }
 

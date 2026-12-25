@@ -7,10 +7,11 @@
 //! api with the student's permissions. The token itself is never served.
 //!
 //! Routes: `GET /health`, `GET /v1/state`, `GET /v1/clock`,
-//! `GET`/`POST /v1/restore` (copies), `POST /v1/submit`, and
-//! `POST /v1/terminals` and `POST /v1/terminals/{id}` (`pedagog shell`,
-//! while terminals are recorded). Step 9 adds `POST /v1/end` (the command),
-//! under the same `/v1`.
+//! `GET`/`POST /v1/restore` (copies), `POST /v1/submit`, `POST /v1/end`,
+//! `GET /v1/attempts` and `GET /v1/results` (the command; the last three
+//! passed on to the api), and `POST /v1/terminals` and
+//! `POST /v1/terminals/{id}` (`pedagog shell`, while terminals are
+//! recorded).
 //!
 //! Anything in the pod could open a terminal record of its own here, but
 //! not add to another's (each has its own key), nor change what's recorded.
@@ -21,8 +22,9 @@
 
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use pedagog_core::api::{
@@ -33,18 +35,21 @@ use crate::Shared;
 use crate::keeper::{NotSubmitted, Refusal, SharedFiles};
 use crate::mirror::now_ms;
 use crate::record::SharedRecorder;
+use crate::relay::Relay;
 
 #[derive(Clone)]
 struct Local {
     shared: Shared,
     files: Option<SharedFiles>,
     recorder: Option<SharedRecorder>,
+    relay: Option<Relay>,
 }
 
 pub fn router(
     shared: Shared,
     files: Option<SharedFiles>,
     recorder: Option<SharedRecorder>,
+    relay: Option<Relay>,
 ) -> Router {
     Router::new()
         .route("/health", get(|| async { "ok\n" }))
@@ -54,12 +59,47 @@ pub fn router(
         .route("/v1/terminals", post(open_terminal))
         .route("/v1/terminals/{id}", post(terminal_events))
         .route("/v1/submit", post(submit))
+        .route("/v1/end", post(end))
+        .route("/v1/attempts", get(attempts))
+        .route("/v1/results", get(results))
         .fallback(|| async { said(404, "no such daemon endpoint") })
         .with_state(Local {
             shared,
             files,
             recorder,
+            relay,
         })
+}
+
+async fn relayed(l: Local, method: Method, path: &str, body: Bytes) -> Response {
+    match l.relay {
+        Some(r) => r.ask(method, path, body).await,
+        None => said(503, "this daemon doesn't reach Pedagog's server"),
+    }
+}
+
+/// `POST /v1/end` (`core::api::EndSession`): `POST /api/session/end`.
+async fn end(State(l): State<Local>, body: Bytes) -> Response {
+    relayed(l, Method::POST, "/end", body).await
+}
+
+/// `GET /v1/attempts`: `GET /api/session/attempts`.
+async fn attempts(State(l): State<Local>) -> Response {
+    relayed(l, Method::GET, "/attempts", Bytes::new()).await
+}
+
+#[derive(serde::Deserialize)]
+struct ResultsQuery {
+    submission: Option<i64>,
+}
+
+/// `GET /v1/results[?submission=N]`: `GET /api/session/results`.
+async fn results(State(l): State<Local>, Query(q): Query<ResultsQuery>) -> Response {
+    let path = match q.submission {
+        Some(n) => format!("/results?submission={n}"),
+        None => "/results".to_owned(),
+    };
+    relayed(l, Method::GET, &path, Bytes::new()).await
 }
 
 fn said(status: u16, error: &str) -> Response {
@@ -200,7 +240,7 @@ mod tests {
     async fn serve(recorder: Option<SharedRecorder>) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let app = router(Shared::default(), None, recorder);
+        let app = router(Shared::default(), None, recorder, None);
         tokio::spawn(async move { axum::serve(listener, app).await });
         url
     }
@@ -283,7 +323,7 @@ mod tests {
             &fake_api(store.clone()),
             Rules::default(),
         )));
-        let local = serve_blocking(router(shared.clone(), Some(kept), None));
+        let local = serve_blocking(router(shared.clone(), Some(kept), None, None));
         let post = || {
             reqwest::blocking::Client::new()
                 .post(format!("{local}/v1/submit"))
@@ -310,7 +350,7 @@ mod tests {
         assert_eq!(r.status(), 422);
         assert_eq!(body(r)["error"], "nothing to submit");
 
-        let none = serve_blocking(router(shared, None, None));
+        let none = serve_blocking(router(shared, None, None, None));
         let r = reqwest::blocking::Client::new()
             .post(format!("{none}/v1/submit"))
             .send()

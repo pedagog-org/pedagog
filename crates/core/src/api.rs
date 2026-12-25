@@ -1473,6 +1473,51 @@ pub struct WorkspaceSubmitted {
     pub submissions_left: Option<u32>,
 }
 
+/// `POST /api/session/end` (the daemon) and `POST /v1/end` on it: the
+/// student ends their attempt. `submitted`, the submission they just made
+/// (`pedagog submit --end`), records it as Submit and end.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndSession {
+    #[serde(default)]
+    pub submitted: Option<i64>,
+}
+
+/// `GET /api/session/attempts` (the daemon) and `GET /v1/attempts` on it:
+/// the student's attempts at the session's assignment, oldest first, and
+/// the rules that limit and count them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionAttempts {
+    pub attempts: Vec<AttemptSummary>,
+    /// How many attempts the student gets, when they're limited.
+    #[serde(default)]
+    pub attempts_limit: Option<u32>,
+    /// How many submissions each attempt takes, when they're limited.
+    #[serde(default)]
+    pub submissions_per_attempt: Option<u32>,
+    pub which_attempt_counts: crate::recipe::limits::Counting,
+    pub which_submission_counts: crate::recipe::limits::Counting,
+}
+
+/// One of the student's attempts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AttemptSummary {
+    pub number: i32,
+    /// It's the session's.
+    pub current: bool,
+    /// `starting`, `running`, `stopped`, `paused`, `resumable` or `ended`.
+    pub state: String,
+    /// When its workspace was first ready (RFC 3339).
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub ended_at: Option<String>,
+    /// `time`, `close`, `student`, `staff` or `submit_end`.
+    #[serde(default)]
+    pub ended_how: Option<String>,
+    /// Its submissions, latest first, as the student sees them.
+    pub submissions: Vec<SubmissionRow>,
+}
+
 /// `DELETE /api/courses/{course}/attempts/{id}/files` (admins): why.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteFiles {
@@ -1512,6 +1557,10 @@ pub struct SnapshotInfo {
     pub created_at: String,
     pub files: u32,
     pub bytes: u64,
+    /// When an admin deleted its files (RFC 3339): it's listed so
+    /// `~/history` and restoring can say so, and can't be restored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<String>,
 }
 
 /// `GET /api/session/snapshots/{id}` and `GET /api/session/checkpoint` (the
@@ -1609,8 +1658,14 @@ pub struct StreamNotice {
 ///   output, and that it closed;
 /// - `POST /v1/submit`: [`WorkspaceSubmitted`] (a refusal's status and
 ///   `error` are the api's or jobs'; over the size limit, [`OverLimit`]);
-/// - later: `POST /v1/end` (the command, step 9), passed on to the api
-///   with the session's token.
+/// - `POST /v1/end`: [`SessionView`], the student ending their attempt;
+/// - `GET /v1/attempts`: [`SessionAttempts`];
+/// - `GET /v1/results[?submission=N]`: [`MyResults`], the submission that
+///   counts or the one asked for.
+///
+/// End, attempts and results are passed on to the api with the session's
+/// token (`/api/session/end`, `…/attempts`, `…/results`), its status and
+/// body as they are.
 pub mod local {
     /// Where the daemon listens, in the pod's network namespace.
     pub const ADDR: &str = "127.0.0.1:7417";
@@ -1714,6 +1769,10 @@ pub struct RestoreRequest {
     pub submission: Option<i64>,
     #[serde(default)]
     pub undo: bool,
+    /// Only say what it would take: nothing is kept in `undo` yet, so the
+    /// student can be asked first.
+    #[serde(default)]
+    pub preview: bool,
 }
 
 /// What restoring takes: copy `write` from `from` into the workspace and
@@ -1722,6 +1781,9 @@ pub struct RestoreRequest {
 /// theirs; the daemon has already kept the workspace as it was in `undo`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestorePlan {
+    /// The workspace's folder, which the paths are relative to.
+    #[serde(default)]
+    pub workspace: String,
     pub from: String,
     pub write: Vec<String>,
     pub remove: Vec<String>,

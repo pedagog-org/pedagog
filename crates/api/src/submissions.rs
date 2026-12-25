@@ -353,14 +353,26 @@ pub async fn list(
             ));
         }
     };
-    let p = crate::policy::policy_of(&state, &a).await?;
+    let rows = rows_of(&state, &a, owner.id, staff).await?;
+    Ok(Json(rows.into_iter().map(|(_, r)| r).collect::<Vec<_>>()).into_response())
+}
+
+/// `owner`'s submissions to `a`, latest first, each with its workspace
+/// attempt (by id), as they (or staff) see them.
+pub(crate) async fn rows_of(
+    state: &AppState,
+    a: &Assignment,
+    owner: i64,
+    staff: bool,
+) -> Result<Vec<(Option<i64>, SubmissionRow)>, ApiError> {
+    let p = crate::policy::policy_of(state, a).await?;
     let dates = p.dates();
-    let hide = !staff && !p.which_counts_shown(Some(owner.id));
-    let counting = db::counting_for(&state.pool, a.id, owner.id)
+    let hide = !staff && !p.which_counts_shown(Some(owner));
+    let counting = db::counting_for(&state.pool, a.id, owner)
         .await
         .map_err(|e| internal("reading what counts", e))?
         .filter(|c| !hide || c.activated_by.is_some());
-    let subs = db::submissions_for_user(&state.pool, a.id, owner.id)
+    let subs = db::submissions_for_user(&state.pool, a.id, owner)
         .await
         .map_err(|e| internal("reading the submissions", e))?;
     let ids: Vec<i64> = subs.iter().map(|s| s.id).collect();
@@ -368,6 +380,7 @@ pub async fn list(
         .await
         .map_err(|e| internal("reading counted-time changes", e))?;
     let mut out = Vec::new();
+    let mut attempts = Vec::new();
     for s in subs {
         let latest = db::runs_for_submission(&state.pool, s.id)
             .await
@@ -375,6 +388,7 @@ pub async fn list(
             .into_iter()
             .next();
         let receipt: Receipt = serde_json::from_str(&s.receipt).unwrap_or_default();
+        attempts.push(s.attempt_id);
         out.push(SubmissionRow {
             id: s.id,
             late: lateness(&dates, &s),
@@ -388,7 +402,7 @@ pub async fn list(
                 .and_then(|c| c.activated_by.clone()),
             best_you_can_see: false,
             retimed_by: retimed.get(&s.id).cloned(),
-            shown: latest.as_ref().and_then(|r| shown(&p, Some(owner.id), r)),
+            shown: latest.as_ref().and_then(|r| shown(&p, Some(owner), r)),
             files: receipt.files.len(),
             size_bytes: receipt.size_bytes,
             created_at: staff.then(|| s.created_at.clone()),
@@ -398,9 +412,9 @@ pub async fn list(
         });
     }
     if hide && counting.is_none() {
-        mark_best_you_can_see(&state, &p, a.id, owner.id, &mut out).await?;
+        mark_best_you_can_see(state, &p, a.id, owner, &mut out).await?;
     }
-    Ok(Json(out).into_response())
+    Ok(attempts.into_iter().zip(out).collect())
 }
 
 /// While which counts isn't said: the one the counting rule would pick on
