@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT g.course_id\n           FROM workspace_sessions s\n           JOIN attempts a ON a.id = s.attempt_id\n           JOIN assignments g ON g.id = a.assignment_id\n          WHERE s.host = $1 AND g.slug = $2\n          ORDER BY s.id DESC\n          LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "course_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "assignments",
+            "name": "course_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6c4aef4870cd05d2bee0da8030c3ce2ca059968f654a9342cbb420ba10f59e33"
+}
