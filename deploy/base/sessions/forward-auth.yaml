@@ -1,8 +1,9 @@
 # Every session route asks the api whether a request may reach its pod
 # (ForwardAuth): the session host's own cookie, from a one-time link, for the
 # newest tab of a running session before its end. A request with the link is
-# answered with the cookie and a redirect. The api serves it on its internal
-# port only, which the public Ingress doesn't route to.
+# answered with the cookie and a redirect; a page load of a stopped session
+# (or with a used link) is sent to its assignment's page in Pedagog. The api
+# serves it on its internal port only, which the public Ingress doesn't route to.
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:

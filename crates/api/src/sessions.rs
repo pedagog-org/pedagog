@@ -928,6 +928,25 @@ fn denied(why: &str) -> Response {
         .into_response()
 }
 
+/// Whether the browser is loading a tab's page, which may be sent elsewhere
+/// (not a fetch, a socket, an asset or a webview's frame).
+fn navigation(headers: &HeaderMap) -> bool {
+    if header(headers, "x-forwarded-method").is_some_and(|m| m != "GET") {
+        return false;
+    }
+    match header(headers, "sec-fetch-dest") {
+        Some(dest) => dest == "document",
+        None => header(headers, "accept").is_some_and(|a| a.contains("text/html")),
+    }
+}
+
+/// To the assignment's page in Pedagog, which says why the workspace closed.
+fn to_assignment(public_url: &str, course: &str, slug: &str) -> Response {
+    // Absolute: Traefik resolves a relative one against the api's own address.
+    let page = format!("{public_url}/courses/{course}/assignments/{slug}");
+    (StatusCode::FOUND, [(LOCATION, page)]).into_response()
+}
+
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }
@@ -974,7 +993,8 @@ fn take_link(uri: &str) -> Option<(String, String)> {
 
 /// `GET /internal/forward-auth` (Traefik, for every request to a session's
 /// host): 200 lets it through. A request with a one-time link gets the
-/// host's cookie and a redirect without the link.
+/// host's cookie and a redirect without the link. A page load of a workspace
+/// that's closed, or with a used link, goes to its assignment's page.
 pub async fn forward_auth(State(state): State<AppState>, headers: HeaderMap) -> Response {
     match check(&state, &headers).await {
         Ok(response) => response,
@@ -998,9 +1018,17 @@ async fn check(state: &AppState, headers: &HeaderMap) -> Result<Response, ApiErr
         .map_err(|e| internal("reading the session", e))?
         .filter(|c| c.slug == slug);
     let Some(c) = live else {
-        return Ok(denied(
-            "this workspace has stopped; open it again from Pedagog",
-        ));
+        let course = if navigation(headers) {
+            db::course_by_host(&state.pool, &slug, &code)
+                .await
+                .map_err(|e| internal("reading the session", e))?
+        } else {
+            None
+        };
+        return Ok(match course {
+            Some(course) => to_assignment(&state.config.public_url, &course, &slug),
+            None => denied("this workspace has stopped; open it again from Pedagog"),
+        });
     };
     let uri = header(headers, "x-forwarded-uri").unwrap_or("/");
     if let Some((link, without)) = take_link(uri) {
@@ -1009,9 +1037,13 @@ async fn check(state: &AppState, headers: &HeaderMap) -> Result<Response, ApiErr
             .await
             .map_err(|e| internal("using the link", e))?;
         if !redeemed {
-            return Ok(denied(
-                "this link was used already or has expired; open the workspace again from Pedagog",
-            ));
+            return Ok(if navigation(headers) {
+                to_assignment(&state.config.public_url, &c.course_id, &slug)
+            } else {
+                denied(
+                    "this link was used already or has expired; open the workspace again from Pedagog",
+                )
+            });
         }
         let cookie = format!("{TAB_COOKIE}={tab}; Path=/; HttpOnly; Secure; SameSite=Lax");
         // Absolute: Traefik resolves a relative one against the api's own address.
@@ -1118,6 +1150,25 @@ pub(crate) mod tests {
         uri: &str,
         cookie: Option<&str>,
     ) -> (u16, Option<String>, Option<String>) {
+        ask_with(base, host, uri, cookie, &[]).await
+    }
+
+    /// The browser's headers on a page load.
+    const PAGE: &[(&str, &str)] = &[
+        ("accept", "text/html,application/xhtml+xml,*/*;q=0.8"),
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-dest", "document"),
+        ("x-forwarded-method", "GET"),
+    ];
+
+    /// [`ask`], the request's own headers `extra` copied as Traefik does.
+    async fn ask_with(
+        base: &str,
+        host: &str,
+        uri: &str,
+        cookie: Option<&str>,
+        extra: &[(&str, &str)],
+    ) -> (u16, Option<String>, Option<String>) {
         let mut req = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -1128,6 +1179,9 @@ pub(crate) mod tests {
             .header("x-forwarded-proto", "https");
         if let Some(c) = cookie {
             req = req.header("cookie", format!("{TAB_COOKIE}={c}"));
+        }
+        for (name, value) in extra {
+            req = req.header(*name, *value);
         }
         let r = req.send().await.unwrap();
         let h = |n: &str| r.headers().get(n).map(|v| v.to_str().unwrap().to_owned());
@@ -1438,6 +1492,141 @@ pub(crate) mod tests {
                 "{hostile}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_page_load_is_a_navigation() {
+        let of = |pairs: &[(&str, &str)]| {
+            let mut h = HeaderMap::new();
+            for (n, v) in pairs {
+                h.insert(
+                    axum::http::HeaderName::from_bytes(n.as_bytes()).unwrap(),
+                    v.parse().unwrap(),
+                );
+            }
+            navigation(&h)
+        };
+        assert!(of(PAGE));
+        assert!(
+            of(&[("accept", "text/html")]),
+            "no Sec-Fetch headers: by Accept"
+        );
+        for (not, pairs) in [
+            (
+                "a fetch",
+                &[("accept", "*/*"), ("sec-fetch-dest", "empty")][..],
+            ),
+            (
+                "a websocket",
+                &[("sec-fetch-mode", "websocket"), ("sec-fetch-dest", "empty")],
+            ),
+            (
+                "a webview's frame",
+                &[("accept", "text/html"), ("sec-fetch-dest", "iframe")],
+            ),
+            (
+                "a form's post",
+                &[
+                    ("accept", "text/html"),
+                    ("sec-fetch-dest", "document"),
+                    ("x-forwarded-method", "POST"),
+                ],
+            ),
+            ("no headers", &[]),
+        ] {
+            assert!(!of(pairs), "{not}");
+        }
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn a_page_load_of_a_closed_workspace_goes_to_its_assignment(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        lab(&pool, 120, 60).await?;
+        let (url, internal, outbox) = serve_sessions(pool.clone(), true).await;
+        let alice = login(&url, &outbox, "alice@ufl.edu").await;
+        let s = json(
+            post(
+                &format!("{url}{LAB}/sessions"),
+                serde_json::json!({}),
+                Some(&alice),
+            )
+            .await,
+        )
+        .await;
+        let id = s["id"].as_i64().unwrap();
+        ready(&pool).await?;
+        let (host, tab) = open_tab(&url, &internal, id, &alice).await;
+        let page = format!("https://pedagog.example{LAB}");
+        let fetch = &[("accept", "*/*"), ("sec-fetch-dest", "empty")];
+
+        // A used link: a page load goes to Pedagog, which opens it again.
+        let link = json(
+            post(
+                &format!("{url}/courses/cop3502-f26/sessions/{id}/open"),
+                serde_json::json!({}),
+                Some(&alice),
+            )
+            .await,
+        )
+        .await;
+        let uri = format!(
+            "/{}",
+            link["url"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("https://")
+                .unwrap()
+                .split_once('/')
+                .unwrap()
+                .1
+        );
+        assert_eq!(ask(&internal, &host, &uri, None).await.0, 302);
+        let (status, location, _) = ask_with(&internal, &host, &uri, None, PAGE).await;
+        assert_eq!(
+            (status, location.as_deref()),
+            (302, Some(page.as_str())),
+            "a used link"
+        );
+        assert_eq!(
+            ask_with(&internal, &host, &uri, None, fetch).await.0,
+            401,
+            "a used link, fetched"
+        );
+
+        post(
+            &format!("{url}/courses/cop3502-f26/sessions/{id}/end"),
+            serde_json::json!({}),
+            Some(&alice),
+        )
+        .await;
+        let (status, location, _) = ask_with(&internal, &host, "/", Some(&tab), PAGE).await;
+        assert_eq!(
+            (status, location.as_deref()),
+            (302, Some(page.as_str())),
+            "ended, reloaded"
+        );
+        let (status, location, _) = ask_with(&internal, &host, "/x.js", Some(&tab), fetch).await;
+        assert_eq!((status, location), (401, None), "ended, fetched");
+        assert_eq!(
+            ask(&internal, &host, "/", Some(&tab)).await.0,
+            401,
+            "ended, no browser headers"
+        );
+        let never = format!("lab-zzzz{}", &host[8..]);
+        assert_ne!(never, host);
+        assert_eq!(
+            ask_with(&internal, &never, "/", None, PAGE).await.0,
+            401,
+            "a host that never was"
+        );
+        let wrong_slug = host.replacen("lab-", "linked-list-", 1);
+        assert_eq!(
+            ask_with(&internal, &wrong_slug, "/", None, PAGE).await.0,
+            401,
+            "another assignment's host"
+        );
         Ok(())
     }
 
