@@ -333,6 +333,31 @@ Building happens in two stages:
 
 All builds run in-cluster via **Kaniko** — no Docker daemon required. `core` renders the Containerfile from resolved recipes; the `k8s` crate submits it as a Kubernetes Job; `jobs` builds both OS base images and assignment images. Recipes are **pinned to the installation and baked** into the `jobs` image — not git-synced in-cluster; their ingredients are kept in Garage (see Ingredient Vendoring).
 
+### Examples
+
+Example assignments live in [pedagog-org/examples](https://github.com/pedagog-org/examples),
+public, MIT for original material (third-party material, such as the UCF HSPT problems,
+keeps its own terms and is credited in each example's README). pedagog pins it as an
+opt-in submodule at `examples/` (`update = none`, full history): clones and
+`git submodule update` skip it, so its judge data stays out of every clone and of the jobs
+image, which never reads it (`.containerignore` leaves it out).
+
+- **Who reads it:** the examples' corpus test (`every_example_resolves_to_full` and the two
+  containerfile tests in `core`), the kind e2e, and `cargo xtask review --assignment
+  examples/<name>`. jobs' intake tests read a frozen copy, `crates/jobs/testdata/`.
+- **Fetching:** `cargo xtask examples` (`git submodule update --init --checkout examples`;
+  `--checkout` also moves a checkout left behind the pin). `cargo xtask e2e` and, when a PR
+  moves the pointer or `--assignment` names an example, `cargo xtask review` call it.
+- **Missing or stale:** the examples' tests skip with a note when it isn't checked out, and
+  fail instead with `PEDAGOG_REQUIRE_EXAMPLES` set (CI sets it); they warn when the
+  checkout isn't the pinned commit.
+- **Merges:** examples PRs that a pedagog pointer references merge with a merge commit,
+  never squashed; the repo allows nothing else. Bump pedagog's pointer only to a commit on
+  examples' `main`, after recipes when an example needs a new recipe.
+- **Publishing:** the repo is public, so a pushed branch is published. No student data and
+  nothing from a running course; a port from a course archive gets two reviews (Claude's
+  check, then the user's) before anything is pushed.
+
 ### Assignment Uploads
 
 Assignments belong to a course: a numeric id keys them, and the `id` in `assignment.yml` is their slug, unique within the course, so courses can reuse an assignment. Instructors upload with `hammer upload <dir>` or the web UI's upload page through the api (`POST /courses/<course>/assignments`), which passes the body and its content type to `jobs`' internal `POST /internal/courses/<course>/assignments` with the uploader; hammer talks only to the api. An upload is a `.tgz` or `.zip`, or the folder's files as multipart (one part per file, named by its relative path, or one archive part). `jobs` unpacks any of them to the files, drops OS clutter (`__MACOSX`, `.DS_Store`, `Thumbs.db`, macOS's `._name` files), strips a single folder around the assignment, and packs the tree deterministically: that's what's checked and stored, so `assignment.yml` ends up at its root.
@@ -404,9 +429,9 @@ $HAMMER_RECIPES/
     platform/
       workspace/
         code-server.deb   ← gitignored; populated by `hammer vend`
-  examples/
-    pointers.yaml
 ```
+
+The example assignments that use these recipes are in their own repo (Examples, below).
 
 **Subcommands:**
 
@@ -494,7 +519,7 @@ An assignment selects addons per toolchain, as `gcc:13+gdb:12` or `{ id: gcc:13,
 2. **Generate the Containerfile:**
    ```sh
    HAMMER_RECIPES=/path/to/recipes hammer plan \
-     --assignment /path/to/recipes/examples/pointers.yaml \
+     --assignment /path/to/examples/pointers.yaml \
      --format containerfile \
      --show-base \
      --output Containerfile
@@ -1093,7 +1118,7 @@ artifacts:
 
 Per-test visibility is defined in the test suite source code, and only there. The `visibility` field is required on every test entry in the results file; its `name` is optional (`visible` when absent).
 
-- **Parts** (format 3): an item may hold parts, to 8 levels below its test. A part's score is its own checks (its `points`) plus its parts', clamped; its `max` is its own points plus its parts' counted max. A student sees a part's score only where its own `visibility` and every level above allow it; a part whose score is hidden is left out of their totals (and "hidden until" says when). Its steps and parts show only where its `feedback` does too. `recipes/examples/subspaces-python` uses all of it (a reused rubric with `worth=`, a part with its own points, one hidden until release, one extra credit), and the end-to-end tests grade it.
+- **Parts** (format 3): an item may hold parts, to 8 levels below its test. A part's score is its own checks (its `points`) plus its parts', clamped; its `max` is its own points plus its parts' counted max. A student sees a part's score only where its own `visibility` and every level above allow it; a part whose score is hidden is left out of their totals (and "hidden until" says when). Its steps and parts show only where its `feedback` does too. `examples/subspaces-python` uses all of it (a reused rubric with `worth=`, a part with its own points, one hidden until release, one extra credit), and the end-to-end tests grade it.
 - **Limits:** results.yaml over 4 MiB is refused unread (the run is `invalid`), and parts deeper than 8 levels make the results invalid.
 - **Version 1** (pedagog-pytest 1) is still read: `output` as `error`; text `feedback` (on the test or its items) as written; two-part visibility with `output` standing for feedback, stdout and error; `<file>::<collection>` entries as a run error.
 - **Rubric scoring:** each item's score lies within its `clamp`. A test's score is the sum of its item scores; its max sums the items that count: `none` items, plus `attempted-work` items once attempted. `bonus` items never count in the max. With unbounded clamps or extra credit, a score can fall below 0 or exceed its max; the summary is always the plain sum of the tests.
