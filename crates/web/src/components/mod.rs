@@ -25,6 +25,19 @@ pub fn Coded(text: String) -> impl IntoView {
         .collect_view()
 }
 
+/// A warning: its text, and its `help:` line (if any) below it.
+#[component]
+pub fn Warned(text: String) -> impl IntoView {
+    let (message, help) = match text.split_once("\n  help: ") {
+        Some((m, h)) => (m.to_owned(), Some(h.to_owned())),
+        None => (text, None),
+    };
+    view! {
+        <span class="small"><Coded text=message/></span>
+        {help.map(|h| view! { <span class="small muted">"help: "<Coded text=h/></span> })}
+    }
+}
+
 /// A badge: glyph and words in the badge's colour.
 #[component]
 pub fn Badge(words: Words, #[prop(optional)] style: &'static str) -> impl IntoView {

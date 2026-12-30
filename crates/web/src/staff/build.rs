@@ -10,7 +10,7 @@ use pedagog_core::results::Expect;
 
 use crate::cache::{Kind, invalidate, use_cached};
 use crate::components::results::{OpenAll, Test};
-use crate::components::{Badge, Coded, Failed, Loading, When};
+use crate::components::{Badge, Failed, Loading, Warned, When};
 use crate::describe::{Badge as Words, points};
 use crate::session::use_session;
 use crate::shell::Shell;
@@ -246,7 +246,7 @@ fn Warnings(upload: Vec<String>, validation: Vec<String>, notes: Vec<String>) ->
             view! {
                 <div class="stack g-1">
                     <span class="eyebrow">{label}</span>
-                    {warnings.into_iter().map(|w| view! { <span class="small"><Coded text=w/></span> }).collect_view()}
+                    {warnings.into_iter().map(|w| view! { <Warned text=w/> }).collect_view()}
                     {after.map(|a| view! { <span class="small muted">{a}</span> })}
                 </div>
             }
@@ -502,6 +502,24 @@ mod browser {
         let code = all(&root, ".alert-warn code.inline");
         assert_eq!(code.len(), 1, "backticks are code");
         assert_eq!(code[0].text_content().unwrap(), "_golden");
+    }
+
+    #[wasm_bindgen_test]
+    async fn a_warnings_help_is_a_line_of_its_own() {
+        let root = page(
+            &["`web_preview` is on\n  help: leave `web_preview` off for exams"],
+            &[],
+        );
+        until("the warning", || !all(&root, ".alert-warn").is_empty()).await;
+        let lines: Vec<String> = all(&root, ".alert-warn .small")
+            .iter()
+            .filter_map(|e| e.text_content())
+            .collect();
+        assert_eq!(
+            lines,
+            ["web_preview is on", "help: leave web_preview off for exams"]
+        );
+        assert_eq!(text(&root, ".alert-warn .small.muted"), lines[1]);
     }
 
     #[wasm_bindgen_test]
