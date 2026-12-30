@@ -259,6 +259,18 @@ pub async fn policy_of(state: &AppState, a: &Assignment) -> Result<Policy, ApiEr
     })
 }
 
+/// What staff should know about the runtime params in effect for the course,
+/// or with `own`, for one student: `web_preview` getting around their limits.
+pub fn param_warnings(p: &Policy, own: Option<&ParamEdits>) -> Vec<String> {
+    runtime::web_preview_note(&runtime::layered(
+        &p.params,
+        &p.course.workspace.params,
+        own,
+    ))
+    .into_iter()
+    .collect()
+}
+
 /// The runtime params in effect for the course, and where each comes from.
 fn shown_params(p: &Policy) -> Vec<ParamSetting> {
     runtime::layered(&p.params, &p.course.workspace.params, None)
@@ -373,6 +385,7 @@ fn shown(p: &Policy, fit: Vec<FitWarning>) -> PolicyShown {
             .map(ToString::to_string),
         params: shown_params(p),
         fit,
+        warnings: Vec::new(),
     }
 }
 
@@ -395,12 +408,14 @@ pub async fn misfits(
         .collect())
 }
 
-/// The policy as `role` may see it: staff also get the fit warnings.
+/// The policy as `role` may see it: staff also get the fit warnings and,
+/// after a save, the warnings about the params then in effect.
 async fn reply(
     state: &AppState,
     course: &str,
     role: Option<CourseRole>,
     a: &Assignment,
+    saved: bool,
 ) -> Result<Response, ApiError> {
     let p = policy_of(state, a).await?;
     let fit = if role == Some(CourseRole::Student) {
@@ -408,7 +423,11 @@ async fn reply(
     } else {
         misfits(state, course, &p).await?
     };
-    Ok(Json(shown(&p, fit)).into_response())
+    let mut out = shown(&p, fit);
+    if saved {
+        out.warnings = param_warnings(&p, None);
+    }
+    Ok(Json(out).into_response())
 }
 
 /// `GET …/policy`: the dates and limits in effect, field by field (anyone in
@@ -420,7 +439,7 @@ pub async fn show(
 ) -> Result<Response, ApiError> {
     let access = require(&state, &course, &current, Need::Member).await?;
     let a = find(&state, &access.course.id, &slug).await?;
-    reply(&state, &access.course.id, access.role, &a).await
+    reply(&state, &access.course.id, access.role, &a, false).await
 }
 
 /// `PUT …/policy`: the course's edits: dates as text, limits by key
@@ -496,7 +515,7 @@ pub async fn set(
     .map_err(|e| internal("saving the policy", e))?
     .map_err(bad)?;
     tracing::info!(by = current.user.id, %course, assignment = %slug, "policy set");
-    reply(&state, &access.course.id, access.role, &a).await
+    reply(&state, &access.course.id, access.role, &a, true).await
 }
 
 #[derive(Deserialize)]
@@ -567,7 +586,7 @@ pub async fn clear(
     .map_err(|e| internal("saving the policy", e))?
     .map_err(|e| refused(StatusCode::BAD_REQUEST, e))?;
     tracing::info!(by = current.user.id, %course, assignment = %slug, ?fields, "policy cleared");
-    reply(&state, &access.course.id, access.role, &a).await
+    reply(&state, &access.course.id, access.role, &a, true).await
 }
 
 /// Release results: `after_end` and `after_publish` fields show.
@@ -856,6 +875,165 @@ pub(crate) mod tests {
         assert_eq!(param(&one, "file_uploads").1, "course");
         let all = json(delete(&format!("{policy}?fields=params"), &prof).await).await;
         assert_eq!(param(&all, "file_uploads"), ("false", "default", "false"));
+        Ok(())
+    }
+
+    /// [`exam`], its build's params with `web_preview` and `record_terminals`
+    /// added (the recipe's defaults: off and on).
+    async fn exam_with_preview(pool: &PgPool) -> sqlx::Result<()> {
+        exam(pool).await?;
+        let params = EXAM_PARAMS.replacen(
+            "]",
+            r#", {"name": "web_preview", "type": "bool", "label": "Web preview", "default": false},
+                {"name": "record_terminals", "type": "bool", "label": "Terminal records", "default": true}]"#,
+            1,
+        );
+        sqlx::query(
+            "UPDATE assignment_builds SET runtime_params = $1::jsonb \
+             WHERE id = (SELECT current_build_id FROM assignments WHERE slug = 'exam')",
+        )
+        .bind(params)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    fn warnings(v: &serde_json::Value) -> Vec<&str> {
+        v["warnings"]
+            .as_array()
+            .map(|w| w.iter().filter_map(|w| w.as_str()).collect())
+            .unwrap_or_default()
+    }
+
+    #[sqlx::test(migrations = "../store/migrations")]
+    async fn saves_warn_when_web_preview_gets_around_a_limit(pool: PgPool) -> sqlx::Result<()> {
+        exam_with_preview(&pool).await?;
+        let (url, outbox) = serve(pool.clone()).await;
+        let prof = login(&url, &outbox, "prof@ufl.edu").await;
+        let policy = format!("{url}{EXAM}/policy");
+        let shown = json(get(&policy, &prof).await).await;
+        assert_eq!(param(&shown, "web_preview"), ("false", "default", "false"));
+        assert!(shown.get("warnings").is_none(), "{shown}");
+
+        let on = json(
+            put_json(
+                &policy,
+                serde_json::json!({"params": {"web_preview": true}}),
+                &prof,
+            )
+            .await,
+        )
+        .await;
+        let said = warnings(&on);
+        assert_eq!(said.len(), 1, "{on}");
+        assert!(
+            said[0].starts_with("the course's policy turns Web preview on, so students"),
+            "{}",
+            said[0]
+        );
+        for limit in [
+            "Downloads off (`file_downloads`)",
+            "Uploads off (`file_uploads`)",
+            "Terminal off (`terminal`)",
+            "Terminal records on (`record_terminals`)",
+        ] {
+            assert!(said[0].contains(limit), "{limit} in {}", said[0]);
+        }
+        // Any save says it while it's in effect; reading the policy doesn't.
+        let dated = json(
+            put_json(
+                &policy,
+                serde_json::json!({"due": "2999-01-01T10:30:00Z"}),
+                &prof,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(warnings(&dated), said);
+        assert!(
+            json(get(&policy, &prof).await)
+                .await
+                .get("warnings")
+                .is_none()
+        );
+
+        // A student's own: the values in effect for them.
+        let alice = format!("{url}{EXAM}/policy/students/alice@ufl.edu");
+        let own = json(
+            put_json(
+                &alice,
+                serde_json::json!({"params": {"file_downloads": true, "terminal": true}}),
+                &prof,
+            )
+            .await,
+        )
+        .await;
+        let theirs = warnings(&own);
+        assert_eq!(theirs.len(), 1, "{own}");
+        assert!(theirs[0].contains("Uploads off (`file_uploads`)"));
+        assert!(!theirs[0].contains("`file_downloads`") && !theirs[0].contains("`terminal`"));
+        let bob = format!("{url}{EXAM}/policy/students/bob@ufl.edu");
+        let off = json(
+            put_json(
+                &bob,
+                serde_json::json!({"params": {"web_preview": false}}),
+                &prof,
+            )
+            .await,
+        )
+        .await;
+        assert!(off.get("warnings").is_none(), "{off}");
+        let mine = json(
+            put_json(
+                &bob,
+                serde_json::json!({"params": {"web_preview": true}}),
+                &prof,
+            )
+            .await,
+        )
+        .await;
+        assert!(
+            warnings(&mine)[0].starts_with("this student's own policy turns Web preview on"),
+            "{mine}"
+        );
+        let listed = json(get(&format!("{url}{EXAM}/policy/students"), &prof).await).await;
+        assert!(
+            listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|d| d.get("warnings").is_none()),
+            "only after a save"
+        );
+
+        // Nothing left to get around, or web_preview back to the file's: no warning.
+        let none = json(
+            put_json(
+                &policy,
+                serde_json::json!({"params": {"file_uploads": true, "file_downloads": true,
+                    "terminal": true, "record_terminals": false}}),
+                &prof,
+            )
+            .await,
+        )
+        .await;
+        assert!(none.get("warnings").is_none(), "{none}");
+        let back = json(delete(&format!("{policy}?fields=params"), &prof).await).await;
+        assert_eq!(param(&back, "web_preview"), ("false", "default", "false"));
+        assert!(back.get("warnings").is_none(), "{back}");
+        let again = json(
+            put_json(
+                &policy,
+                serde_json::json!({"params": {"web_preview": true}}),
+                &prof,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(warnings(&again).len(), 1);
+        let cleared =
+            json(delete(&format!("{policy}?fields=params.file_uploads"), &prof).await).await;
+        assert_eq!(warnings(&cleared).len(), 1, "a clear is a save too");
         Ok(())
     }
 

@@ -23,7 +23,7 @@ use crate::assignments::find;
 use crate::auth::CurrentUser;
 use crate::courses::{Need, require};
 use crate::error::{ApiError, internal, refused};
-use crate::policy::{Policy, key_texts, policy_of};
+use crate::policy::{Policy, key_texts, param_warnings, policy_of};
 use crate::state::AppState;
 use crate::users::valid_email;
 
@@ -175,6 +175,7 @@ fn view(d: &db::StudentPolicy, p: &Policy) -> Result<StudentPolicyView, ApiError
             .map(|(k, v)| (k.clone(), v.to_string()))
             .collect(),
         fit: p.fit_of(d.user_id, &d.email, &d.name),
+        warnings: Vec::new(),
     })
 }
 
@@ -255,7 +256,9 @@ pub async fn set(
         .iter()
         .find(|d| d.user_id == user)
         .ok_or_else(|| internal("reading the policy", "gone"))?;
-    Ok(Json(view(row, &p)?).into_response())
+    let mut out = view(row, &p)?;
+    out.warnings = param_warnings(&p, Some(&edits.workspace.params));
+    Ok(Json(out).into_response())
 }
 
 /// `DELETE …/policy/students/{email}`: back to the course's policy.
