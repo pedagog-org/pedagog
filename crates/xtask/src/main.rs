@@ -2,6 +2,7 @@
 //! personas, end-to-end tests, pre-commit checks), so none of them is a shell
 //! script. `just` recipes call these.
 
+mod examples;
 mod flakes;
 mod registry_dev;
 mod review;
@@ -66,7 +67,7 @@ enum Task {
     KindApi,
     /// Log a persona in with the code from Mailpit (session in target/kind/NAME).
     KindLogin { email: String, name: Option<String> },
-    /// Run hammer on kind as a persona, e.g. `kind-as prof upload recipes/examples/linked-list-python --wait`.
+    /// Run hammer on kind as a persona, e.g. `kind-as prof upload examples/linked-list-python --wait`.
     KindAs {
         name: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -79,7 +80,10 @@ enum Task {
         #[arg(long)]
         wait: bool,
     },
-    /// The end-to-end tests on kind (all, or those whose names contain FILTER).
+    /// Fetch the examples (an opt-in submodule) at the commit pedagog pins.
+    Examples,
+    /// The end-to-end tests on kind (all, or those whose names contain FILTER);
+    /// fetches the examples first.
     E2e {
         /// Keep the last run's course: the checks it passed count as done
         /// (unless a filter names them), so only what changed runs again.
@@ -576,11 +580,13 @@ fn run(task: Task) -> Result<()> {
             refresh,
             stats,
         } => seed::seed_target(into.as_deref(), force, refresh, stats),
+        Task::Examples => examples::fetch(&root()),
         Task::E2e {
             reuse,
             web_dev,
             filters,
         } => {
+            examples::fetch(&root())?;
             let mut cmd = here(
                 "cargo",
                 &["test", "-q", "-p", "pedagog-e2e", "--test", "kind", "--"],
@@ -1768,8 +1774,8 @@ metadata:
     #[test]
     fn images_are_named_after_their_file() {
         assert_eq!(
-            image_tag("recipes/examples/linked-list.yaml"),
-            "localhost/pedagog/linked-list"
+            image_tag("examples/pointers.yaml"),
+            "localhost/pedagog/pointers"
         );
     }
 
