@@ -568,6 +568,12 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../recipes")
     }
 
+    /// A frozen copy of the linked-list-python example (from recipes@7870d5b), so
+    /// these tests never need the opt-in examples checkout.
+    fn fixture() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/linked-list-python")
+    }
+
     /// The real example assignment, as hammer would pack it.
     fn example(extra: &[(&str, &[u8])], yml: Option<&str>) -> Vec<u8> {
         let owned = example_files(extra, yml);
@@ -576,7 +582,7 @@ mod tests {
     }
 
     fn example_files(extra: &[(&str, &[u8])], yml: Option<&str>) -> Vec<(String, Vec<u8>)> {
-        let root = recipes().join("examples/linked-list-python");
+        let root = fixture();
         let original = std::fs::read(root.join("assignment.yml")).unwrap();
         let mut owned: Vec<(String, Vec<u8>)> = vec![(
             "assignment.yml".into(),
@@ -1031,9 +1037,7 @@ mod tests {
     }
 
     fn with_packages(packages: &str) -> Vec<u8> {
-        let original =
-            std::fs::read_to_string(recipes().join("examples/linked-list-python/assignment.yml"))
-                .unwrap();
+        let original = std::fs::read_to_string(fixture().join("assignment.yml")).unwrap();
         let yml = original.replacen(
             "environment:\n",
             &format!("environment:\n  packages: {packages}\n"),
@@ -1105,9 +1109,7 @@ mod tests {
 
     #[test]
     fn in_process_isolation_is_a_warning() {
-        let original =
-            std::fs::read_to_string(recipes().join("examples/linked-list-python/assignment.yml"))
-                .unwrap();
+        let original = std::fs::read_to_string(fixture().join("assignment.yml")).unwrap();
         let yml = original.replace(
             "framework: pytest:2",
             "framework: pytest:2\n  isolation: in-process",
@@ -1145,9 +1147,7 @@ mod tests {
                 .starts_with("`starter/queue.py` is named like Python's standard `queue` module")
         );
 
-        let original =
-            std::fs::read_to_string(recipes().join("examples/linked-list-python/assignment.yml"))
-                .unwrap();
+        let original = std::fs::read_to_string(fixture().join("assignment.yml")).unwrap();
         let other = original.replace("framework: pytest:2", "framework: catch2:3");
         assert_ne!(other, original);
         let paths = ["starter/queue.py".to_owned(), "tests/queue.py".to_owned()];
