@@ -15,6 +15,22 @@ pub enum Motion {
     Loading,
 }
 
+static BUILT_IN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [`Motion::BuildIn`] the first time it's asked for after the page loads,
+/// [`Motion::Still`] after: moving to another page doesn't replay it.
+pub fn build_in_once() -> Motion {
+    first(&BUILT_IN)
+}
+
+fn first(built: &std::sync::atomic::AtomicBool) -> Motion {
+    if built.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        Motion::Still
+    } else {
+        Motion::BuildIn
+    }
+}
+
 /// The mark, `size` px square, in the text colour with accent bars.
 #[component]
 pub fn Mark(
@@ -112,6 +128,14 @@ mod tests {
     #[test]
     fn the_lockup_is_as_wide_as_the_design_draws_it() {
         assert_eq!(lockup_width(40).round(), 166.0);
+    }
+
+    #[test]
+    fn the_mark_builds_in_once_per_load() {
+        let built = std::sync::atomic::AtomicBool::new(false);
+        assert_eq!(first(&built), Motion::BuildIn);
+        assert_eq!(first(&built), Motion::Still);
+        assert_eq!(first(&built), Motion::Still);
     }
 }
 

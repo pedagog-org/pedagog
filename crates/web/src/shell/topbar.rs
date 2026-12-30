@@ -5,7 +5,7 @@ use leptos::prelude::*;
 use leptos_router::components::A;
 use leptos_router::hooks::use_navigate;
 
-use super::brand::{Mark, Motion};
+use super::brand::{Mark, build_in_once};
 use super::menu::dropdown;
 use crate::session::{initials, use_session};
 use crate::theme::{Choice, use_theme};
@@ -27,7 +27,7 @@ pub fn TopBar(course: Option<Signal<String>>) -> impl IntoView {
         <header>
             <div class="topbar">
                 <A href="/" attr:class="brand" attr:style="align-items: flex-start">
-                    <Mark size=26 motion=Motion::BuildIn/>
+                    <Mark size=26 motion=build_in_once()/>
                     <span aria-hidden="true" style="font-size: 19.2px; line-height: 1; margin-top: 1px; font-weight: 700; letter-spacing: -0.025em">"pedagog"</span>
                     <span class="sr-only">"Pedagog home"</span>
                 </A>
