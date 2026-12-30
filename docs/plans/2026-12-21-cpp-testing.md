@@ -13,6 +13,8 @@ draft is [2026-12-21-cpp-testing-README-draft.md](2026-12-21-cpp-testing-README-
   decisions of 2026-12-21 (Q177–Q196).
 - **Consumers:** an original C++ AVL tree, UCF HSPT 2022 problems (one assignment each),
   and an original C memory allocator (see Worked examples).
+- **Examples moved:** they now go to `pedagog-org/examples`, not recipes; see
+  [2026-12-22-examples-repo.md](2026-12-22-examples-repo.md).
 
 ## Rationale
 
