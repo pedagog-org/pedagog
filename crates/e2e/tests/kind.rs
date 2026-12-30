@@ -27,11 +27,11 @@ use pedagog_e2e::{
 };
 
 const D: &str = "kind.local";
-const EXAMPLE: &str = "recipes/examples/linked-list-python";
+const EXAMPLE: &str = "examples/linked-list-python";
 const EXAMPLE_ID: &str = "linked-list-python";
-const UPLOAD_EXAMPLE: &str = "recipes/examples/linked-list-python-upload";
+const UPLOAD_EXAMPLE: &str = "examples/linked-list-python-upload";
 const UPLOAD_ID: &str = "linked-list-python-upload";
-const NESTED_EXAMPLE: &str = "recipes/examples/subspaces-python";
+const NESTED_EXAMPLE: &str = "examples/subspaces-python";
 const NESTED_ID: &str = "subspaces-python";
 const STUDENTS: [&str; 19] = [
     "good",
