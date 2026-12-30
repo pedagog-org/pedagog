@@ -77,6 +77,9 @@ struct Routes {
     new_migration: bool,
     /// hammer changed: the pull request's own hammer is the one to try.
     hammer: bool,
+    /// The examples pointer moved: no image carries them, but the review
+    /// fetches them into its worktree.
+    examples: bool,
 }
 
 /// Files outside `crates/` that every image's build reads.
@@ -112,6 +115,8 @@ fn routes(changes: &[Change]) -> Routes {
         } else if p == "recipes" {
             // The jobs image carries the recipes.
             r.jobs = true;
+        } else if p == "examples" {
+            r.examples = true;
         } else if BUILD_INPUTS
             .iter()
             .any(|i| p == *i || p.starts_with(&format!("{i}/")))
@@ -248,7 +253,17 @@ pub(crate) fn review(pr: u32, fresh: bool, assignment: Option<&str>) -> Result<(
     } else {
         None
     };
-    let uploaded = steps.time("accounts", || accounts(fresh || reset, assignment))?;
+    let assignment = assignment.map(|a| assignment_path(&dir, a));
+    if routes.examples
+        || assignment
+            .as_ref()
+            .is_some_and(|a| a.starts_with(dir.join("examples")))
+    {
+        steps.time("examples", || crate::examples::fetch(&dir))?;
+    }
+    let uploaded = steps.time("accounts", || {
+        accounts(fresh || reset, assignment.as_deref())
+    })?;
     let web_dev = web_dev(&dev(&node, API.repo), api, &api_key, routes.web);
     let restarted = |stale: bool| {
         if stale {
@@ -632,6 +647,16 @@ fn worktree(pr: u32, head: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Where `--assignment` points: `examples/…` in the pull request's worktree,
+/// whose examples are the ones it pins; anything else as given.
+fn assignment_path(worktree: &Path, assignment: &str) -> PathBuf {
+    if Path::new(assignment).starts_with("examples") {
+        worktree.join(assignment)
+    } else {
+        PathBuf::from(assignment)
+    }
+}
+
 /// The recipes, which the jobs image carries.
 fn submodule(dir: &Path) -> Result<()> {
     ok(Command::new("git")
@@ -848,7 +873,7 @@ fn review_target() -> PathBuf {
 /// The reviewer (an admin, teaching the review course) and a student in it,
 /// both logged in. `empty` says the database is new, so OS images are still
 /// building. Uploads `assignment`; its id.
-fn accounts(empty: bool, assignment: Option<&str>) -> Result<Option<String>> {
+fn accounts(empty: bool, assignment: Option<&Path>) -> Result<Option<String>> {
     build_hammer()?;
     let _forwards = Forward::api_and_mail()?;
     ok(&mut kubectl(&[
@@ -883,7 +908,8 @@ fn accounts(empty: bool, assignment: Option<&str>) -> Result<Option<String>> {
         println!("waiting for the OS images before uploading");
         wait_os_builds()?;
     }
-    let path = std::fs::canonicalize(assignment).map_err(|e| format!("{assignment}: {e}"))?;
+    let path =
+        std::fs::canonicalize(assignment).map_err(|e| format!("{}: {e}", assignment.display()))?;
     let path = path.display().to_string();
     let upload = ["upload", &path, "-c", COURSE, "--wait"];
     // Just after jobs restarts, the api can briefly reach no replica.
@@ -897,10 +923,10 @@ fn accounts(empty: bool, assignment: Option<&str>) -> Result<Option<String>> {
     }
     println!("{}", said.1.trim_end());
     if !said.0 {
-        return Err(format!("uploading {assignment} failed"));
+        return Err(format!("uploading {} failed", assignment.display()));
     }
     Ok(Some(uploaded_id(&said.1).unwrap_or_else(|| {
-        Path::new(assignment)
+        assignment
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default()
@@ -1015,11 +1041,37 @@ mod tests {
         assert!(r.api && r.jobs);
         let r = routes(&changed(&["recipes"]));
         assert!(!r.api && r.jobs);
+        let r = routes(&changed(&["examples"]));
+        assert_eq!(
+            r,
+            Routes {
+                examples: true,
+                ..Routes::default()
+            }
+        );
         // Whether to redeploy is the cluster's stamp's call (`redeploy`).
         let r = routes(&changed(&["deploy/base/api/deployment.yaml"]));
         assert_eq!(r, Routes::default());
         let r = routes(&changed(&["crates/hammer/src/main.rs"]));
         assert!(r.hammer && !r.api && !r.jobs);
+    }
+
+    #[test]
+    fn example_assignments_resolve_in_the_worktree() {
+        let wt = Path::new("/r/target/review/pr-1");
+        assert_eq!(
+            assignment_path(wt, "examples/linked-list-python"),
+            wt.join("examples/linked-list-python")
+        );
+        assert_eq!(
+            assignment_path(wt, "/abs/my-assignment"),
+            PathBuf::from("/abs/my-assignment")
+        );
+        // Only the examples submodule, not a folder whose name starts the same.
+        assert_eq!(
+            assignment_path(wt, "examples-mine/a"),
+            PathBuf::from("examples-mine/a")
+        );
     }
 
     #[test]
