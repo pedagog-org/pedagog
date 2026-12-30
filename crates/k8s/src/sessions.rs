@@ -155,8 +155,11 @@ pub fn token_name(session: i64) -> String {
     format!("ws-{session}-token")
 }
 
-pub fn volume_name(attempt: i64) -> String {
-    format!("ws-attempt-{attempt}")
+/// An attempt's volume, by its uid: an attempt id is handed out again after
+/// a database reset or restore, and a volume named by it would be mounted
+/// for another student (#261). An attempt from before uids keeps its name.
+pub fn volume_name(attempt_uid: &str) -> String {
+    format!("ws-attempt-{attempt_uid}")
 }
 
 fn labels(session: i64, attempt: i64) -> BTreeMap<String, String> {
@@ -421,6 +424,8 @@ pub(crate) fn session_pod(s: &SessionPod) -> Pod {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FinalCopy {
     pub attempt: i64,
+    /// The attempt's uid, which names the Job.
+    pub uid: String,
     pub volume: String,
     pub daemon_image: String,
     /// The api's address (`http://<ip>:<port>`: no DNS).
@@ -429,15 +434,16 @@ pub struct FinalCopy {
     pub snapshot_exclude: String,
 }
 
-pub fn final_job_name(attempt: i64) -> String {
-    format!("ws-final-{attempt}")
+/// An attempt's final-copy Job, by its uid (see [`volume_name`]).
+pub fn final_job_name(attempt_uid: &str) -> String {
+    format!("ws-final-{attempt_uid}")
 }
 
-fn final_labels(attempt: i64) -> BTreeMap<String, String> {
+fn final_labels(f: &FinalCopy) -> BTreeMap<String, String> {
     BTreeMap::from([
         ("app".to_owned(), APP.to_owned()),
-        (FINAL_LABEL.to_owned(), attempt.to_string()),
-        (ATTEMPT_LABEL.to_owned(), attempt.to_string()),
+        (FINAL_LABEL.to_owned(), f.uid.clone()),
+        (ATTEMPT_LABEL.to_owned(), f.attempt.to_string()),
     ])
 }
 
@@ -446,7 +452,7 @@ fn final_labels(attempt: i64) -> BTreeMap<String, String> {
 /// they are; no student code runs here), with the volume read-only and a
 /// token of its own. Its pod isn't a session's: the controller leaves it be.
 pub(crate) fn final_job(f: &FinalCopy) -> Job {
-    let name = final_job_name(f.attempt);
+    let name = final_job_name(&f.uid);
     let container = Container {
         name: "final".into(),
         image: Some(f.daemon_image.clone()),
@@ -518,7 +524,7 @@ pub(crate) fn final_job(f: &FinalCopy) -> Job {
     Job {
         metadata: ObjectMeta {
             name: Some(name),
-            labels: Some(final_labels(f.attempt)),
+            labels: Some(final_labels(f)),
             ..Default::default()
         },
         spec: Some(JobSpec {
@@ -527,7 +533,7 @@ pub(crate) fn final_job(f: &FinalCopy) -> Job {
             ttl_seconds_after_finished: Some(FINAL_KEPT_SECS),
             template: PodTemplateSpec {
                 metadata: Some(ObjectMeta {
-                    labels: Some(final_labels(f.attempt)),
+                    labels: Some(final_labels(f)),
                     ..Default::default()
                 }),
                 spec: Some(pod),
@@ -542,8 +548,8 @@ pub(crate) fn final_job(f: &FinalCopy) -> Job {
 pub(crate) fn final_token(f: &FinalCopy, job: &Job, token: &str) -> Secret {
     Secret {
         metadata: ObjectMeta {
-            name: Some(format!("{}-token", final_job_name(f.attempt))),
-            labels: Some(final_labels(f.attempt)),
+            name: Some(format!("{}-token", final_job_name(&f.uid))),
+            labels: Some(final_labels(f)),
             owner_references: Some(vec![OwnerReference {
                 api_version: "batch/v1".into(),
                 kind: "Job".into(),
@@ -806,7 +812,8 @@ impl Sessions {
 
     /// The attempts with a final-copy Job, running or finished (it's removed
     /// a while after it finishes).
-    pub async fn final_jobs(&self) -> kube::Result<Vec<i64>> {
+    /// The attempt uids of the final-copy Jobs there are.
+    pub async fn final_jobs(&self) -> kube::Result<Vec<String>> {
         let jobs = self
             .client
             .jobs()
@@ -815,7 +822,7 @@ impl Sessions {
         Ok(jobs
             .items
             .iter()
-            .filter_map(|j| j.metadata.labels.as_ref()?.get(FINAL_LABEL)?.parse().ok())
+            .filter_map(|j| j.metadata.labels.as_ref()?.get(FINAL_LABEL).cloned())
             .collect())
     }
 
@@ -865,7 +872,7 @@ mod tests {
             session: 7,
             attempt: 3,
             image: "reg:5000/pedagog/assignments/ll:abc-session".into(),
-            volume: volume_name(3),
+            volume: volume_name("3"),
             host: "ll-a1b2.ws.localhost".into(),
             env: vec![("PEDAGOG_PARAM_TERMINAL".into(), "false".into())],
             size: SessionSize::default(),
@@ -1107,23 +1114,43 @@ mod tests {
     }
 
     #[test]
+    fn volumes_are_named_by_the_attempt_s_uid() {
+        assert_eq!(
+            volume_name("u0123456789abcde"),
+            "ws-attempt-u0123456789abcde"
+        );
+        assert_eq!(
+            volume_name("3"),
+            "ws-attempt-3",
+            "an attempt from before uids (its uid is its id) keeps its volume"
+        );
+    }
+
+    #[test]
     fn a_final_copy_job_reads_the_volume_as_the_student_with_its_own_token() {
         let f = FinalCopy {
             attempt: 3,
-            volume: volume_name(3),
+            uid: "u0123456789abcde".into(),
+            volume: volume_name("u0123456789abcde"),
             daemon_image: "reg:5000/pedagog/daemon:dev".into(),
             api: "http://10.96.0.9:8080".into(),
             snapshot_exclude: "[]".into(),
         };
         let mut job = final_job(&f);
-        assert_eq!(job.metadata.name.as_deref(), Some("ws-final-3"));
+        assert_eq!(
+            job.metadata.name.as_deref(),
+            Some("ws-final-u0123456789abcde")
+        );
         let spec = job.spec.clone().unwrap();
         let labels = spec.template.metadata.unwrap().labels.unwrap();
         assert!(
             !labels.contains_key(SESSION_LABEL),
             "not a session's pod: the controller would delete it"
         );
-        assert_eq!(labels[FINAL_LABEL], "3");
+        assert_eq!(
+            (labels[FINAL_LABEL].as_str(), labels[ATTEMPT_LABEL].as_str()),
+            ("u0123456789abcde", "3")
+        );
         assert_eq!(spec.ttl_seconds_after_finished, Some(FINAL_KEPT_SECS));
         let pod = spec.template.spec.unwrap();
         assert_eq!(pod.restart_policy.as_deref(), Some("Never"));
@@ -1142,15 +1169,18 @@ mod tests {
         let claim = volumes[0].persistent_volume_claim.as_ref().unwrap();
         assert_eq!(
             (claim.claim_name.as_str(), claim.read_only),
-            ("ws-attempt-3", Some(true))
+            ("ws-attempt-u0123456789abcde", Some(true))
         );
         assert_eq!(
             volumes[1].secret.as_ref().unwrap().secret_name.as_deref(),
-            Some("ws-final-3-token")
+            Some("ws-final-u0123456789abcde-token")
         );
         job.metadata.uid = Some("uid-j".into());
         let token = final_token(&f, &job, "s3cret");
-        assert_eq!(token.metadata.name.as_deref(), Some("ws-final-3-token"));
+        assert_eq!(
+            token.metadata.name.as_deref(),
+            Some("ws-final-u0123456789abcde-token")
+        );
         let owner = &token.metadata.owner_references.unwrap()[0];
         assert_eq!((owner.kind.as_str(), owner.uid.as_str()), ("Job", "uid-j"));
     }

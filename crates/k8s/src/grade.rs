@@ -20,6 +20,7 @@ pub const SUBMISSION_DIR: &str = "/pedagog/submission";
 #[derive(Clone, Debug)]
 pub struct GradingRequest {
     pub run_id: i64,
+    pub run_uid: String,
     pub image: String,
     /// Runs `await-egress` and `fetch-context` (`pedagog/jobs-init`).
     pub init_image: String,
@@ -43,6 +44,7 @@ pub(crate) fn grading_job(name: &str, req: &GradingRequest) -> Job {
             app: APP_LABEL,
             role: ROLE,
             run_id: req.run_id,
+            run_uid: &req.run_uid,
             container: "grade",
             image: &req.image,
             init_image: &req.init_image,
@@ -228,6 +230,7 @@ mod tests {
     fn request(egress: Egress) -> GradingRequest {
         GradingRequest {
             run_id: 9,
+            run_uid: "u9".into(),
             image: "reg:5000/pedagog/assignments/ll:abc".into(),
             init_image: "localhost/pedagog/jobs-init:dev".into(),
             submission_url: "http://garage/submissions/ll/t.tgz?sig".into(),
@@ -254,6 +257,7 @@ mod tests {
         assert_eq!(labels["pedagog.io/role"], "grade");
         assert_eq!(labels[NETWORK_LABEL], "deny");
         assert_eq!(labels[crate::validate::RUN_ID_LABEL], "9");
+        assert_eq!(labels[crate::validate::RUN_UID_LABEL], "u9");
         let pod = template.spec.unwrap();
         let init = pod.init_containers.unwrap();
         assert_eq!(

@@ -25,7 +25,7 @@ macro_rules! select_builds {
     ($tail:literal $(, $arg:expr)* $(,)?) => {
         sqlx::query_as!(
             BuildRow,
-            r#"SELECT id, assignment_id,
+            r#"SELECT id, uid, assignment_id,
                       (SELECT a.course_id FROM assignments a WHERE a.id = assignment_id) AS "course_id!",
                       (SELECT a.slug FROM assignments a WHERE a.id = assignment_id) AS "slug!",
                       upload_id, image_hash, image_ref, session_image_ref, build_status,
@@ -832,17 +832,21 @@ pub async fn log_stored(
     Ok(())
 }
 
-/// Builds that finished more than `days` ago and still have a log kept.
-pub async fn expired_logs(pool: &PgPool, days: i32) -> sqlx::Result<Vec<i64>> {
-    sqlx::query_scalar!(
-        "SELECT id FROM assignment_builds
+/// Builds that finished more than `days` ago and still have a log kept, as
+/// (id, uid).
+pub async fn expired_logs(pool: &PgPool, days: i32) -> sqlx::Result<Vec<(i64, String)>> {
+    Ok(sqlx::query!(
+        "SELECT id, uid FROM assignment_builds
           WHERE finished_at < now() - make_interval(days => $1)
             AND (build_log_lines IS NOT NULL OR validation_log_lines IS NOT NULL)
           ORDER BY id",
         days
     )
     .fetch_all(pool)
-    .await
+    .await?
+    .into_iter()
+    .map(|r| (r.id, r.uid))
+    .collect())
 }
 
 /// Record that a build's logs were deleted.
@@ -966,6 +970,7 @@ pub async fn regrading(pool: &PgPool, assignment_id: i64) -> sqlx::Result<Option
 /// `assignment_builds` as stored; statuses are parsed into their enums.
 struct BuildRow {
     id: i64,
+    uid: String,
     assignment_id: i64,
     course_id: String,
     slug: String,
@@ -1004,6 +1009,7 @@ impl TryFrom<BuildRow> for AssignmentBuild {
         let decode = |e: strum::ParseError| sqlx::Error::Decode(Box::new(e));
         Ok(Self {
             id: row.id,
+            uid: row.uid,
             assignment_id: row.assignment_id,
             course_id: row.course_id,
             slug: row.slug,
@@ -1693,6 +1699,30 @@ mod tests {
         Ok(())
     }
 
+    /// A database reset or restore rewinds the ids; the uids it hands out
+    /// next are new ones (#261).
+    #[sqlx::test]
+    async fn a_rewound_id_gets_a_new_uid(pool: PgPool) -> sqlx::Result<()> {
+        let up = uploaded(&pool, "ll", "tree-a").await?;
+        let first = start_build(&pool, &crate::db::test_build(&up, "a", "reg/a:1")).await?;
+        let before = build_by_id(&pool, first).await?.unwrap().uid;
+        assert!(before.starts_with('u') && before.len() == 16, "{before}");
+        sqlx::query!("DELETE FROM assignment_builds WHERE id = $1", first)
+            .execute(&pool)
+            .await?;
+        sqlx::query!(
+            "SELECT setval('assignment_builds_id_seq', $1, false)",
+            first
+        )
+        .fetch_one(&pool)
+        .await?;
+        let again = start_build(&pool, &crate::db::test_build(&up, "a", "reg/a:1")).await?;
+        assert_eq!(again, first, "the id is handed out again");
+        let after = build_by_id(&pool, again).await?.unwrap().uid;
+        assert_ne!(after, before);
+        Ok(())
+    }
+
     #[sqlx::test]
     async fn logs_are_counted_until_they_expire(pool: PgPool) -> sqlx::Result<()> {
         let up = uploaded(&pool, "ll", "tree-a").await?;
@@ -1714,7 +1744,7 @@ mod tests {
             (Some(4812), Some(30))
         );
 
-        assert_eq!(expired_logs(&pool, 180).await?, [old]);
+        assert_eq!(expired_logs(&pool, 180).await?, [(old, b.uid)]);
         logs_forgotten(&pool, old).await?;
         assert!(expired_logs(&pool, 180).await?.is_empty());
         let b = get_build(&pool, up.assignment_id, old).await?.unwrap();

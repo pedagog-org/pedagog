@@ -796,7 +796,37 @@ fn database(dir: &Path, new_migration: bool) -> Result<bool> {
         "-c",
         "CREATE DATABASE pedagog",
     ]))?;
+    println!("deleting session volumes and test-run Jobs the new database doesn't know");
+    for args in leftovers() {
+        ok(&mut kubectl(&args))?;
+    }
     Ok(true)
+}
+
+/// What a database started over leaves in kind that no row names: session
+/// volumes, final-copy Jobs and test-run Jobs (their pods go with them).
+/// Uids keep them from being reused; this keeps kind tidy at once.
+fn leftovers() -> [Vec<&'static str>; 2] {
+    [
+        vec![
+            "-n",
+            "pedagog-sessions",
+            "delete",
+            "pvc,jobs",
+            "-l",
+            "app=pedagog-session",
+            "--wait=false",
+        ],
+        vec![
+            "-n",
+            "pedagog-grading",
+            "delete",
+            "jobs",
+            "-l",
+            "pedagog.io/test-run=true",
+            "--wait=false",
+        ],
+    ]
 }
 
 /// The pull request's hammer, built beside other reviews' (its path).
@@ -1018,6 +1048,27 @@ mod tests {
         let files = ["0026_a.up.sql", "0026_a.down.sql", "0027_b.up.sql"].map(String::from);
         assert_eq!(unknown_migrations(&[26, 27], &files), Vec::<i64>::new());
         assert_eq!(unknown_migrations(&[26, 27, 28], &files), [28]);
+    }
+
+    #[test]
+    fn a_database_started_over_takes_only_labelled_session_and_test_run_leftovers() {
+        let [sessions, runs] = leftovers();
+        assert_eq!(
+            sessions[..5],
+            ["-n", "pedagog-sessions", "delete", "pvc,jobs", "-l"]
+        );
+        assert_eq!(
+            sessions[5], "app=pedagog-session",
+            "not the namespace's other PVCs"
+        );
+        assert_eq!(runs[..4], ["-n", "pedagog-grading", "delete", "jobs"]);
+        assert_eq!(runs[5], "pedagog.io/test-run=true");
+        assert!(
+            [&sessions, &runs]
+                .iter()
+                .all(|a| a.contains(&"--wait=false")),
+            "a volume's delete waits for its pod, which the controller removes later"
+        );
     }
 
     #[test]

@@ -33,7 +33,7 @@ const UPLOAD_EXAMPLE: &str = "recipes/examples/linked-list-python-upload";
 const UPLOAD_ID: &str = "linked-list-python-upload";
 const NESTED_EXAMPLE: &str = "recipes/examples/subspaces-python";
 const NESTED_ID: &str = "subspaces-python";
-const STUDENTS: [&str; 17] = [
+const STUDENTS: [&str; 19] = [
     "good",
     "buggy",
     "zipped",
@@ -51,6 +51,8 @@ const STUDENTS: [&str; 17] = [
     "exam",
     "submitter",
     "commander",
+    "reused-id-a",
+    "reused-id-b",
 ];
 
 struct Env {
@@ -1217,7 +1219,7 @@ fn session_refills_from_checkpoint(e: &Env) -> Result<String> {
     require(!attempt.trim().is_empty(), || {
         format!("ws-{id} has no attempt label")
     })?;
-    let volume = format!("ws-attempt-{}", attempt.trim());
+    let volume = volume_of(id)?;
 
     let history = in_workspace(
         id,
@@ -1296,6 +1298,108 @@ fn session_refills_from_checkpoint(e: &Env) -> Result<String> {
         "session {id} checkpointed {FILE}; with its pod and {volume} deleted, session {again} \
          refilled it from the checkpoint; ~/history read-only ({}); the end stored one final copy",
         history.lines().count().saturating_sub(1)
+    ))
+}
+
+/// The attempt volume session `id`'s pod mounts.
+fn volume_of(id: i64) -> Result<String> {
+    let volume = ok(&mut kubectl(&[
+        "-n",
+        SESSIONS_NS,
+        "get",
+        "pod",
+        &format!("ws-{id}"),
+        "-o",
+        "jsonpath={.spec.volumes[*].persistentVolumeClaim.claimName}",
+    ]))?;
+    let volume = volume.trim().to_owned();
+    require(!volume.is_empty(), || format!("ws-{id} mounts no volume"))?;
+    Ok(volume)
+}
+
+/// A database reset or restore hands an attempt id out again (#261): the
+/// new attempt gets a volume of its own, not the old one's files. Simulated
+/// by deleting a stopped attempt's row and rewinding the id sequence to it;
+/// alone, so no other check takes the id meanwhile.
+fn reused_attempt_id_gets_a_new_volume(e: &Env) -> Result<String> {
+    const FILE: &str = "/home/student/workspace/e2e-reused-id.txt";
+    let base = format!("/courses/{}/assignments/{EXAMPLE_ID}/sessions", e.course);
+    let started = |name: &str| -> Result<(Persona, i64, String, String)> {
+        let me = student(name);
+        let (set, text) = e.prof.says(&[
+            "policy",
+            "set",
+            EXAMPLE_ID,
+            "-c",
+            &e.course,
+            "--for",
+            &me.email,
+            "--due",
+            &at(2),
+            "--time-limit",
+            "30m",
+        ])?;
+        require(set, || format!("{name}'s own policy: {text}"))?;
+        let (id, _) = start_ready(&me, &base)?;
+        let attempt = ok(&mut kubectl(&[
+            "-n",
+            SESSIONS_NS,
+            "get",
+            "pod",
+            &format!("ws-{id}"),
+            "-o",
+            r"jsonpath={.metadata.labels.pedagog\.io/attempt}",
+        ]))?;
+        let volume = volume_of(id)?;
+        Ok((me, id, attempt.trim().to_owned(), volume))
+    };
+
+    let (first, id, attempt, volume) = started("reused-id-a")?;
+    in_workspace(id, &format!("printf e2e-reused-id > {FILE}"))?;
+    ok(&mut kubectl(&[
+        "-n",
+        SESSIONS_NS,
+        "delete",
+        "pod",
+        &format!("ws-{id}"),
+        "--timeout=120s",
+    ]))?;
+    let stopped = wait_for(Duration::from_secs(120), || {
+        api(&first, reqwest::Method::GET, &format!("{base}/mine"), None)
+            .is_ok_and(|(_, m)| m["session"]["session"] == "stopped")
+    });
+    require(stopped, || format!("session {id} never stopped"))?;
+    sql(&format!(
+        "DELETE FROM attempts WHERE id = {attempt}; \
+         SELECT setval('attempts_id_seq', {attempt}, false);"
+    ))?;
+
+    let (_, again, reused, other) = started("reused-id-b")?;
+    // The old volume has no attempt now: it's only clutter.
+    let _ = ok(&mut kubectl(&[
+        "-n",
+        SESSIONS_NS,
+        "delete",
+        "pvc",
+        &volume,
+        "--wait=false",
+    ]));
+    require(reused == attempt, || {
+        format!("attempt {reused}, not the rewound {attempt}: the check didn't reuse an id")
+    })?;
+    require(other != volume, || {
+        format!("attempt {attempt} got {volume} again")
+    })?;
+    let seen = in_workspace(
+        again,
+        &format!("if [ -e {FILE} ]; then echo found; else echo absent; fi"),
+    )?;
+    require(seen.trim() == "absent", || {
+        format!("the new attempt {attempt} sees the old one's {FILE}: {seen:?}")
+    })?;
+    Ok(format!(
+        "attempt id {attempt} was handed out again; the new attempt mounted {other}, not {volume}, \
+         and didn't see the old attempt's file"
     ))
 }
 
@@ -4520,6 +4624,12 @@ const CHECKS: &[Spec] = &[
     spec(
         "session_idle_checkpoints",
         session_idle_checkpoints,
+        &["example_validates"],
+        SESSIONS,
+    ),
+    alone(
+        "reused_attempt_id_gets_a_new_volume",
+        reused_attempt_id_gets_a_new_volume,
         &["example_validates"],
         SESSIONS,
     ),

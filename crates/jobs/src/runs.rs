@@ -3,6 +3,9 @@
 //! sweep settles whatever the watch can't see: a Job that failed before it
 //! had a pod (e.g. its deadline passed while the quota was full), or one
 //! whose pods are gone. Settling is idempotent, so the two can overlap.
+//! Jobs and pods are named and labelled by the row's uid, and only settle
+//! the row whose uid they carry: an id can be another row's after a
+//! database reset or restore.
 
 use std::time::Duration;
 
@@ -28,9 +31,11 @@ pub async fn watch(state: AppState) {
 async fn settle(state: &AppState, ended: RunEnded) {
     let settled = match ended.kind {
         RunKind::Validation => {
-            assignments::settle_validation(state, ended.id, ended.succeeded).await
+            assignments::settle_validation(state, ended.id, &ended.uid, ended.succeeded).await
         }
-        RunKind::Grading => grading::settle(state, ended.id, ended.succeeded, ended.stopped).await,
+        RunKind::Grading => {
+            grading::settle(state, ended.id, &ended.uid, ended.succeeded, ended.stopped).await
+        }
     };
     if let Err(e) = settled {
         tracing::warn!(?ended, error = %e, "settling a test run failed; the sweep retries");
@@ -57,7 +62,7 @@ async fn sweep_once(state: &AppState) -> anyhow::Result<()> {
         let Some(ctx) = db::run_context(&state.pool, run.id).await? else {
             continue;
         };
-        let key = JobKey::grading(&job_id(&ctx.course_id, &ctx.slug), run.id);
+        let key = JobKey::grading(&job_id(&ctx.course_id, &ctx.slug), &ctx.run_uid);
         if let Some(succeeded) = finished(state, &key).await? {
             let stopped = if succeeded {
                 None
@@ -69,6 +74,7 @@ async fn sweep_once(state: &AppState) -> anyhow::Result<()> {
                 RunEnded {
                     kind: RunKind::Grading,
                     id: run.id,
+                    uid: ctx.run_uid.clone(),
                     succeeded,
                     stopped,
                 },
@@ -80,13 +86,14 @@ async fn sweep_once(state: &AppState) -> anyhow::Result<()> {
         if build.validation_status != ValidationStatus::Running {
             continue;
         }
-        let key = JobKey::validation(&job_id(&build.course_id, &build.slug), build.id);
+        let key = JobKey::validation(&job_id(&build.course_id, &build.slug), &build.uid);
         if let Some(succeeded) = finished(state, &key).await? {
             settle(
                 state,
                 RunEnded {
                     kind: RunKind::Validation,
                     id: build.id,
+                    uid: build.uid.clone(),
                     succeeded,
                     stopped: None,
                 },

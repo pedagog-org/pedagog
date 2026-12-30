@@ -86,7 +86,7 @@ pub async fn put(
     let mut record = TerminalRecord::default();
     record.append(body.record, limit);
     let json = serde_json::to_vec(&record).map_err(|e| internal("writing the record", e))?;
-    let key = terminal_record_key(c.attempt.id, body.finished);
+    let key = terminal_record_key(&c.attempt.uid, body.finished);
     let finished = db::get(&state.pool, c.attempt.id)
         .await
         .map_err(|e| internal("reading the terminal record", e))?

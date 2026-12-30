@@ -85,6 +85,8 @@ pub enum Grant {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttemptRow {
     pub id: i64,
+    /// Never reused, unlike the id: what its volume and objects are named by.
+    pub uid: String,
     pub assignment_id: i64,
     pub user_id: i64,
     pub number: i32,
@@ -171,6 +173,7 @@ impl Context {
 
 struct ContextRow {
     id: i64,
+    uid: String,
     assignment_id: i64,
     user_id: i64,
     number: i32,
@@ -227,6 +230,7 @@ impl ContextRow {
         Ok(Context {
             attempt: AttemptRow {
                 id: self.id,
+                uid: self.uid,
                 assignment_id: self.assignment_id,
                 user_id: self.user_id,
                 number: self.number,
@@ -259,7 +263,7 @@ macro_rules! select_contexts {
     ($join:literal, $tail:literal $(, $arg:expr)* $(,)?) => {
         sqlx::query_as!(
             ContextRow,
-            r#"SELECT a.id, a.assignment_id, a.user_id, a.number, a.build_id, a.state,
+            r#"SELECT a.id, a.uid, a.assignment_id, a.user_id, a.number, a.build_id, a.state,
                       (extract(epoch FROM a.ready_at) * 1000)::int8 AS ready_ms,
                       a.added_minutes,
                       (extract(epoch FROM a.end_override) * 1000)::int8 AS end_override_ms,

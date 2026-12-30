@@ -35,6 +35,10 @@ pub const NETWORK_LABEL: &str = "pedagog.io/network";
 pub const TEST_RUN_LABEL: &str = "pedagog.io/test-run";
 /// On every test-run pod: the build (validation) or grading run it belongs to.
 pub const RUN_ID_LABEL: &str = "pedagog.io/run-id";
+/// On every test-run pod: that build's or run's uid. Ids are handed out again
+/// after a database reset or restore; uids aren't, so a pod is its row's only
+/// if the uids match.
+pub const RUN_UID_LABEL: &str = "pedagog.io/run-uid";
 const CODE_VOLUME: &str = "code";
 const ROLE: &str = "validate";
 const APP_LABEL: &str = "pedagog-assignment-validate";
@@ -82,6 +86,7 @@ impl Egress {
 pub struct ValidationRequest {
     /// The build being validated.
     pub build_id: i64,
+    pub build_uid: String,
     pub image: String,
     /// Runs the `await-egress` initContainer (`pedagog/jobs-init`).
     pub init_image: String,
@@ -102,6 +107,7 @@ pub(crate) fn validation_job(name: &str, req: &ValidationRequest) -> Job {
             app: APP_LABEL,
             role: ROLE,
             run_id: req.build_id,
+            run_uid: &req.build_uid,
             container: "validate",
             image: &req.image,
             init_image: &req.init_image,
@@ -123,6 +129,7 @@ pub(crate) struct TestRun<'a> {
     pub app: &'a str,
     pub role: &'a str,
     pub run_id: i64,
+    pub run_uid: &'a str,
     pub container: &'a str,
     pub image: &'a str,
     pub init_image: &'a str,
@@ -147,6 +154,7 @@ pub(crate) fn test_run_job(name: &str, run: &TestRun<'_>) -> Job {
         (ROLE_LABEL.to_string(), run.role.to_string()),
         (NETWORK_LABEL.to_string(), run.egress.label().to_string()),
         (RUN_ID_LABEL.to_string(), run.run_id.to_string()),
+        (RUN_UID_LABEL.to_string(), run.run_uid.to_string()),
     ]);
     let limits = BTreeMap::from([
         ("cpu".to_string(), Quantity(run.cpu.to_string())),
@@ -538,6 +546,7 @@ mod tests {
     fn request(egress: Egress) -> ValidationRequest {
         ValidationRequest {
             build_id: 7,
+            build_uid: "u7".into(),
             image: "reg:5000/pedagog/assignments/ll:abc".into(),
             init_image: "localhost/pedagog/jobs-init:dev".into(),
             results_url: "http://garage/results?sig".into(),

@@ -61,13 +61,15 @@ pub async fn run(state: AppState) {
 
 /// Of the attempts due a final copy, those to start a Job for: their last
 /// session's pod is gone (its volume is free) and they have no Job yet.
+/// Jobs are known by their attempt's uid: one left from before a database
+/// reset or restore isn't this attempt's.
 fn to_start<'a>(
     due: &'a [FinalDue],
     pods: &HashSet<i64>,
-    jobs: &HashSet<i64>,
+    jobs: &HashSet<String>,
 ) -> Vec<&'a FinalDue> {
     due.iter()
-        .filter(|d| !pods.contains(&d.session) && !jobs.contains(&d.attempt))
+        .filter(|d| !pods.contains(&d.session) && !jobs.contains(&d.uid))
         .collect()
 }
 
@@ -76,10 +78,10 @@ fn to_start<'a>(
 fn to_free<'a>(
     done: &'a [DoneVolume],
     pods: &HashSet<i64>,
-    jobs: &HashSet<i64>,
+    jobs: &HashSet<String>,
 ) -> Vec<&'a DoneVolume> {
     done.iter()
-        .filter(|d| !d.session.is_some_and(|s| pods.contains(&s)) && !jobs.contains(&d.attempt))
+        .filter(|d| !d.session.is_some_and(|s| pods.contains(&s)) && !jobs.contains(&d.uid))
         .collect()
 }
 
@@ -94,7 +96,7 @@ async fn tick(pool: &PgPool, sessions: &Sessions, config: &SessionsConfig) -> an
         return Ok(());
     }
     let pods: HashSet<i64> = sessions.pods().await?.iter().map(|p| p.session).collect();
-    let jobs: HashSet<i64> = sessions.final_jobs().await?.into_iter().collect();
+    let jobs: HashSet<String> = sessions.final_jobs().await?.into_iter().collect();
     // Retention: an ended attempt's volume goes once its final copy is
     // stored, and its checkpoint with it.
     for d in to_free(&done, &pods, &jobs) {
@@ -124,6 +126,7 @@ async fn tick(pool: &PgPool, sessions: &Sessions, config: &SessionsConfig) -> an
         }
         let copy = FinalCopy {
             attempt: d.attempt,
+            uid: d.uid.clone(),
             volume: d.volume.clone(),
             daemon_image: config.daemon_image.clone(),
             api: api.clone().unwrap_or_default(),
@@ -147,8 +150,9 @@ mod tests {
     fn due(attempt: i64, session: i64) -> FinalDue {
         FinalDue {
             attempt,
+            uid: format!("u{attempt}"),
             session,
-            volume: format!("ws-attempt-{attempt}"),
+            volume: format!("ws-attempt-u{attempt}"),
             snapshot_exclude: None,
         }
     }
@@ -157,7 +161,8 @@ mod tests {
     fn a_volume_goes_once_no_pod_or_job_uses_it() {
         let done = |attempt: i64, session: Option<i64>| DoneVolume {
             attempt,
-            volume: format!("ws-attempt-{attempt}"),
+            uid: format!("u{attempt}"),
+            volume: format!("ws-attempt-u{attempt}"),
             session,
         };
         let all = [
@@ -167,7 +172,7 @@ mod tests {
             done(4, None),
         ];
         let pods = HashSet::from([20]);
-        let jobs = HashSet::from([3]);
+        let jobs = HashSet::from(["u3".to_owned()]);
         let freed: Vec<i64> = to_free(&all, &pods, &jobs)
             .iter()
             .map(|d| d.attempt)
@@ -183,7 +188,7 @@ mod tests {
     fn a_job_starts_once_the_pod_is_gone_and_none_runs() {
         let all = [due(1, 10), due(2, 20), due(3, 30)];
         let pods = HashSet::from([20]);
-        let jobs = HashSet::from([3]);
+        let jobs = HashSet::from(["u3".to_owned()]);
         let started: Vec<i64> = to_start(&all, &pods, &jobs)
             .iter()
             .map(|d| d.attempt)
@@ -192,6 +197,12 @@ mod tests {
             started,
             [1],
             "2's pod still holds its volume; 3 has a Job already"
+        );
+        let stale = HashSet::from(["u1-before-a-reset".to_owned()]);
+        assert_eq!(
+            to_start(&all[..1], &HashSet::new(), &stale).len(),
+            1,
+            "another attempt's Job, though it had the same id"
         );
     }
 }
