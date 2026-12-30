@@ -8,7 +8,7 @@ use k8s_openapi::api::core::v1::Pod;
 use kube::runtime::{WatchStreamExt, watcher};
 
 use crate::build::Builder;
-use crate::validate::{ROLE_LABEL, RUN_ID_LABEL};
+use crate::validate::{ROLE_LABEL, RUN_ID_LABEL, RUN_UID_LABEL};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunKind {
@@ -18,10 +18,13 @@ pub enum RunKind {
     Grading,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunEnded {
     pub kind: RunKind,
     pub id: i64,
+    /// The uid of the build or run its pod was made for: only that row's if it
+    /// matches (an id may be another row's after a database reset or restore).
+    pub uid: String,
     pub succeeded: bool,
     /// Why Kubernetes stopped it, when it did.
     pub stopped: Option<Stopped>,
@@ -109,7 +112,12 @@ fn ended(pod: &Pod) -> Option<RunEnded> {
         "grade" => RunKind::Grading,
         _ => return None,
     };
-    let id = labels.get(RUN_ID_LABEL)?.parse().ok()?;
+    let id: i64 = labels.get(RUN_ID_LABEL)?.parse().ok()?;
+    // A pod from before uids was its row's whose uid is its id.
+    let uid = labels
+        .get(RUN_UID_LABEL)
+        .cloned()
+        .unwrap_or_else(|| id.to_string());
     let status = pod.status.as_ref()?;
     let succeeded = match status.phase.as_deref() {
         Some("Succeeded") => true,
@@ -123,6 +131,7 @@ fn ended(pod: &Pod) -> Option<RunEnded> {
     Some(RunEnded {
         kind,
         id,
+        uid,
         succeeded,
         stopped: if succeeded { None } else { stopped_pod(pod) },
     })
@@ -145,6 +154,7 @@ mod tests {
                 labels: Some(BTreeMap::from([
                     (ROLE_LABEL.to_string(), role.to_string()),
                     (RUN_ID_LABEL.to_string(), "42".to_string()),
+                    (RUN_UID_LABEL.to_string(), "u42".to_string()),
                 ])),
                 ..Default::default()
             },
@@ -220,6 +230,7 @@ mod tests {
             Some(RunEnded {
                 kind,
                 id: 42,
+                uid: "u42".into(),
                 succeeded,
                 stopped: None,
             })
@@ -240,6 +251,17 @@ mod tests {
             ended(&pod("grade", "Failed", None)),
             done(RunKind::Grading, false),
             "e.g. await-egress gave up"
+        );
+    }
+
+    #[test]
+    fn a_run_ends_with_its_pod_s_uid() {
+        let mut old = pod("grade", "Succeeded", None);
+        old.metadata.labels.as_mut().unwrap().remove(RUN_UID_LABEL);
+        assert_eq!(
+            ended(&old).unwrap().uid,
+            "42",
+            "a pod from before uids: its row's uid is its id"
         );
     }
 

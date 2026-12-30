@@ -120,21 +120,22 @@ impl JobKey {
         }
     }
 
-    /// One validation run per build attempt.
-    pub fn validation(id: &str, build_id: i64) -> Self {
+    /// One validation run per build attempt, named by the build's uid (its
+    /// id is handed out again after a database reset or restore).
+    pub fn validation(id: &str, build_uid: &str) -> Self {
         Self {
             kind: JobKind::AssignmentValidate,
             id: id.into(),
-            hash: build_id.to_string(),
+            hash: build_uid.into(),
         }
     }
 
-    /// One grading Job per grading run.
-    pub fn grading(id: &str, run_id: i64) -> Self {
+    /// One grading Job per grading run, named by the run's uid.
+    pub fn grading(id: &str, run_uid: &str) -> Self {
         Self {
             kind: JobKind::Grading,
             id: id.into(),
-            hash: run_id.to_string(),
+            hash: run_uid.into(),
         }
     }
 
@@ -829,6 +830,20 @@ mod tests {
         let long = JobKey::assignment(&"x".repeat(80), "0123456789abcdef").name();
         assert!(long.len() <= 63, "{long}");
         assert!(long.ends_with("-0123456789ab"), "{long}");
+    }
+
+    #[test]
+    fn test_run_jobs_are_named_by_uid() {
+        assert_eq!(
+            JobKey::grading("c-ll", "u0123456789abcde").name(),
+            "grade-c-ll-u0123456789a",
+            "a reused id gets a Job of its own"
+        );
+        assert_eq!(
+            JobKey::validation("c-ll", "7").name(),
+            "assignment-validate-c-ll-7",
+            "a row from before uids (its uid is its id) keeps its name"
+        );
     }
 
     #[test]
