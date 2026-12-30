@@ -629,6 +629,78 @@ fn test_problems(t: &TestResult) -> Vec<String> {
     problems
 }
 
+/// What a validation run's results say about the assignment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Judgement {
+    /// The reference solution agrees with the tests.
+    Passed,
+    /// The results are consistent, but the solution disagrees with the tests.
+    Failed,
+    /// No results, or results that fail the format checks (untrusted).
+    Invalid,
+}
+
+/// A validation run's verdict: the judgement, the results as JSON when they
+/// can be trusted, and what's wrong.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Verdict {
+    pub judgement: Judgement,
+    pub results: Option<String>,
+    pub problems: Vec<String>,
+}
+
+/// Judges a validation run's `results.yaml` (`None`: none was written).
+/// Missing, unparseable or inconsistent results are invalid (untrusted, not
+/// kept); consistent results where the solution disagrees with the tests have
+/// failed (kept, with the mismatches); otherwise the assignment passed. jobs
+/// and `cargo xtask validate` both judge with this.
+pub fn judge(uploaded: Option<&[u8]>) -> Verdict {
+    let invalid = |problems: Vec<String>| Verdict {
+        judgement: Judgement::Invalid,
+        results: None,
+        problems,
+    };
+    let Some(bytes) = uploaded else {
+        return invalid(vec![
+            "no results.yaml was uploaded (the run crashed or timed out)".into(),
+        ]);
+    };
+    let results: Results = match serde_yaml::from_slice(bytes) {
+        Ok(r) => r,
+        Err(e) => return invalid(vec![format!("results.yaml didn't parse: {e}")]),
+    };
+    let problems = results.problems();
+    if !problems.is_empty() {
+        return invalid(problems);
+    }
+    let json = serde_json::to_string(&results).ok();
+    // The reference solution must load: a run that couldn't run its tests
+    // would otherwise validate with whatever ran.
+    if let Some(output) = results.run_error() {
+        return Verdict {
+            judgement: Judgement::Failed,
+            results: json,
+            problems: vec![format!(
+                "the tests couldn't all run with the reference solution:\n{output}"
+            )],
+        };
+    }
+    let mismatches: Vec<String> = results
+        .solution_mismatches()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    Verdict {
+        judgement: if mismatches.is_empty() {
+            Judgement::Passed
+        } else {
+            Judgement::Failed
+        },
+        results: json,
+        problems: mismatches,
+    }
+}
+
 fn number_or_string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
@@ -647,6 +719,67 @@ fn number_or_string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const JUDGE_FIXTURE: &[u8] = include_bytes!("../testdata/pedagog-pytest-results.json");
+
+    #[test]
+    fn real_results_pass_judgement() {
+        let v = judge(Some(JUDGE_FIXTURE));
+        assert_eq!(v.judgement, Judgement::Passed, "{:?}", v.problems);
+        assert!(v.problems.is_empty());
+        assert!(v.results.unwrap().contains("\"pop-front\""));
+    }
+
+    #[test]
+    fn mismatches_fail_judgement_and_keep_the_results() {
+        // The stretch goal is declared to fail; make the solution pass it.
+        let text = std::str::from_utf8(JUDGE_FIXTURE).unwrap().replacen(
+            "\"status\": \"fail\"",
+            "\"status\": \"pass\"",
+            1,
+        );
+        let v = judge(Some(text.as_bytes()));
+        assert_eq!(v.judgement, Judgement::Failed);
+        assert!(v.results.is_some());
+        assert_eq!(
+            v.problems,
+            ["reverse: expected the solution to fail, but it passed"]
+        );
+    }
+
+    #[test]
+    fn a_solution_whose_tests_cant_run_fails_judgement() {
+        let text = std::str::from_utf8(JUDGE_FIXTURE).unwrap().replacen(
+            "{",
+            r#"{"run": {"status": "error", "output": "solution.py: SyntaxError"},"#,
+            1,
+        );
+        let v = judge(Some(text.as_bytes()));
+        assert_eq!(v.judgement, Judgement::Failed);
+        assert!(v.problems[0].contains("SyntaxError"), "{:?}", v.problems);
+    }
+
+    #[test]
+    fn untrustworthy_results_are_judged_invalid_and_not_kept() {
+        for (bytes, needle) in [
+            (None, "no results.yaml"),
+            (Some(&b"{not yaml"[..]), "didn't parse"),
+        ] {
+            let v = judge(bytes);
+            assert_eq!(v.judgement, Judgement::Invalid);
+            assert!(v.results.is_none());
+            assert!(v.problems[0].contains(needle), "{:?}", v.problems);
+        }
+        // Consistent shape, inconsistent numbers: the summary doesn't add up.
+        let text = std::str::from_utf8(JUDGE_FIXTURE).unwrap().replacen(
+            "\"total\": 10.0",
+            "\"total\": 99.0",
+            1,
+        );
+        let v = judge(Some(text.as_bytes()));
+        assert_eq!(v.judgement, Judgement::Invalid);
+        assert!(v.problems[0].contains("summary"), "{:?}", v.problems);
+    }
 
     /// What pedagog-pytest 2 writes.
     const V2: &str = r#"{
