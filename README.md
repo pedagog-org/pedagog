@@ -65,6 +65,7 @@ scripts): `cargo xtask --help` lists them. The main ones:
 | `kind-add-admin EMAIL`, `kind-login EMAIL`, `kind-as NAME ARGS…` | Personas on kind |
 | `e2e [--reuse] [--web-dev] [FILTER…]` | The end-to-end tests on kind. `--reuse` keeps the last run's course and counts the checks it passed as done (unless a filter names them), so only what changed runs again; `--web-dev` opens the browser checks on `web-dev` (http://localhost:3000), so a web change needs no `kind-load` |
 | `plan`, `describe`, `vend`, `build-base`, `build`, `squash`, `run`, `dev` | Build and run assignment images locally |
+| `examples`, `validate [--since REF \| --all \| DIR…]` | Fetch `examples/` at the pinned commit; build examples with podman and run their reference solutions as jobs validates an upload (`--since` takes a ref of the examples repo; validate uses `examples/` as checked out) |
 | `registry-dev ID` | Build and test `registries/ID` (a registry interface submodule) against this checkout's contract crate, then restore its `Cargo.lock` |
 | `seed-target [--refresh]` | Start a worktree's `target/` as a clone of a warm build of origin/main (`target/seed/` in the main checkout), so only our crates rebuild; `--refresh` rebuilds the seed. Agents run it in their worktree before their first build |
 
