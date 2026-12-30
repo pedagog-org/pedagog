@@ -1692,7 +1692,8 @@ mod tests {
 
         // Flat examples (*.yaml) and archive-style ones
         // (<name>/assignment.yml with starter/tests/solution beside it).
-        for entry in std::fs::read_dir(examples).unwrap() {
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&examples).unwrap() {
             let path = entry.unwrap().path();
             let file = if path.is_dir() {
                 path.join("assignment.yml")
@@ -1718,7 +1719,16 @@ mod tests {
                     panic!("{} failed to resolve for {target}: {e}", file.display())
                 });
             }
+            seen += 1;
         }
+        // A fetch that failed part-way leaves only `.git` behind.
+        assert!(
+            seen > 0,
+            "examples/ holds no examples\n --> {}\n\
+             it has a .git but no commit checked out, as a failed fetch leaves it\n\
+             help: run `cargo xtask examples`",
+            examples.display()
+        );
     }
 
     #[test]
