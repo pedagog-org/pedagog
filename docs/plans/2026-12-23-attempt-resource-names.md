@@ -1,6 +1,7 @@
 # Names a database reset or restore can't hand to someone else (#261)
 
-- **Status:** proposed, for review. Nothing here is implemented.
+- **Status:** approved; every question is answered (Q1–Q6 on 2026-12-25, Q7 and Q8 on
+  2026-12-29). Implementation has started.
 - **Issue:** #261. On kind, after `cargo xtask review` started the database over, a new
   attempt mounted an earlier attempt's volume `ws-attempt-{id}` and showed its file.
 - **Related:**
@@ -158,20 +159,21 @@ an object made by row N before the backup from one made by row N after.
 
 ## Open questions
 
-Each is worded so "yes" accepts.
+All answered. Each was worded so "yes" accepts.
 
 1. Option A: a random uid on attempts, builds and grading runs, used in every volume, Job and
-   object key made from them?
-2. Existing rows keep their names (uid = their id), and no data moves?
-3. Delete grading and validation results objects once their run is settled?
-4. Serve a build's stored log only when its row says one is stored?
+   object key made from them? **Yes** (2026-12-25).
+2. Existing rows keep their names (uid = their id), and no data moves? **Yes** (2026-12-25).
+3. Delete grading and validation results objects once their run is settled? **Yes**
+   (2026-12-25).
+4. Serve a build's stored log only when its row says one is stored? **Yes** (2026-12-25).
 5. Clean orphaned session volumes and uid-keyed objects in #246's sweep (unknown to the
-   database and over a day old), rather than in the restore?
+   database and over a day old), rather than in the restore? **Yes** (2026-12-25).
 6. Have `cargo xtask review` also delete session volumes and test-run Jobs when it starts the
-   database over?
-7. Leave session pods named `ws-{session}`?
-8. Add `terminal_records.object` to #249's `referenced-keys.sql` now? It's a gap whatever
-   this plan decides.
+   database over? **Yes** (2026-12-25).
+7. Leave session pods named `ws-{session}`? **Yes** (2026-12-29): they don't outlive their
+   session, so only the storage needs ids that are never reused.
+8. Add `terminal_records.object` to #249's `referenced-keys.sql` now? **Yes** (2026-12-29).
 
 ## Rollback
 
