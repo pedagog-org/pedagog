@@ -447,6 +447,7 @@ fn run_policy(cmd: PolicyCmd) -> Result<()> {
             let set = api
                 .put(&format!("{a}/policy/students/{}", segment(&email)), &body)
                 .map_err(|e| miette!("{e}"))?;
+            warn_saved(&set);
             manage::student_policies(&serde_json::json!([set]))
         }
         PolicyCmd::Set {
@@ -464,10 +465,11 @@ fn run_policy(cmd: PolicyCmd) -> Result<()> {
             for (k, v) in limits.given() {
                 body[k] = v.into();
             }
-            manage::policy(
-                &api.put(&format!("{a}/policy"), &body)
-                    .map_err(|e| miette!("{e}"))?,
-            )
+            let set = api
+                .put(&format!("{a}/policy"), &body)
+                .map_err(|e| miette!("{e}"))?;
+            warn_saved(&set);
+            manage::policy(&set)
         }
         PolicyCmd::Clear {
             assignment,
@@ -525,13 +527,21 @@ fn run_policy(cmd: PolicyCmd) -> Result<()> {
                 .chain(limits.named())
                 .collect();
             let q = manage::query(&[("fields", (!fields.is_empty()).then(|| fields.join(",")))]);
-            manage::policy(
-                &api.delete(&format!("{a}/policy{q}"))
-                    .map_err(|e| miette!("{e}"))?,
-            )
+            let cleared = api
+                .delete(&format!("{a}/policy{q}"))
+                .map_err(|e| miette!("{e}"))?;
+            warn_saved(&cleared);
+            manage::policy(&cleared)
         }
     };
     print_lines(lines)
+}
+
+/// A policy save's warnings (the web_preview one), on stderr.
+fn warn_saved(saved: &serde_json::Value) {
+    for (message, help) in manage::saved_warnings(saved) {
+        emit_warning(&message, &help, false);
+    }
 }
 
 fn run_download(args: cli::DownloadArgs) -> Result<()> {
@@ -1453,7 +1463,8 @@ fn run_upload(args: UploadArgs) -> Result<()> {
         println!("{note}");
     }
     for warning in &uploaded.warnings {
-        emit_warning(warning, "", args.quiet);
+        let (message, help) = manage::split_help(warning);
+        emit_warning(&message, &help, args.quiet);
     }
     if !args.wait {
         return Ok(());
