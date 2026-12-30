@@ -7,3 +7,7 @@
 [submodule "registries/open-vsx"]
 	path = registries/open-vsx
 	url = https://github.com/pedagog-org/registry-open-vsx.git
+[submodule "examples"]
+	path = examples
+	url = https://github.com/pedagog-org/examples.git
+	update = none
