@@ -19,6 +19,8 @@ miette = { workspace = true }
 pedagog-core = { path = "../core" }
 # Registry calls: through the instance, or the interface's image run here.
 pedagog-registry = { path = "../registry" }
+# The checks an upload shares with a local validation.
+pedagog-validate = { path = "../validate" }
 reqwest = { workspace = true, features = ["multipart"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
