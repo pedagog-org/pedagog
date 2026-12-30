@@ -10,4 +10,5 @@ UNION SELECT 'pedagog/logs/builds/' || id || '/validation.log.gz'
 UNION SELECT 'pedagog-workspaces/' || manifest
         FROM workspace_snapshots WHERE deleted_at IS NULL
 UNION SELECT 'pedagog-workspaces/files/sha256/' || sha256 FROM workspace_blobs
+UNION SELECT 'pedagog-workspaces/' || object FROM terminal_records
 ORDER BY 1;

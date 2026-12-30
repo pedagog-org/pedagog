@@ -822,7 +822,8 @@ pub(crate) mod tests {
     async fn the_backups_sql_names_every_object_recorded(pool: PgPool) -> sqlx::Result<()> {
         use crate::db::assignments::{LogPhase, log_stored, record_upload, start_build};
         use crate::objects::{
-            archive_key, build_log_key, workspace_file_key, workspace_manifest_key,
+            archive_key, build_log_key, terminal_record_key, workspace_file_key,
+            workspace_manifest_key,
         };
         let (_, _, attempt, _) = running(&pool, "alice", "aaaa").await?;
         let a = crate::db::test_assignment(&pool, "ll").await?;
@@ -835,6 +836,21 @@ pub(crate) mod tests {
         record(&pool, &copy(attempt, "final", &manifest))
             .await?
             .unwrap();
+        let terminals = terminal_record_key(attempt, true);
+        crate::db::terminals::save(
+            &pool,
+            &crate::db::terminals::NewRecord {
+                attempt,
+                object: &terminals,
+                terminals: 1,
+                commands: 1,
+                outside: 0,
+                output_bytes: 5,
+                finished: true,
+            },
+        )
+        .await?
+        .unwrap();
 
         let named: Vec<String> = sqlx::query_scalar(include_str!(
             "../../../../deploy/base/backup/referenced-keys.sql"
@@ -846,6 +862,7 @@ pub(crate) mod tests {
             format!("pedagog/{}", build_log_key(build, "build")),
             format!("pedagog-workspaces/{}", workspace_file_key(&blob)),
             format!("pedagog-workspaces/{manifest}"),
+            format!("pedagog-workspaces/{terminals}"),
         ] {
             assert!(named.contains(&key), "{key} isn't in {named:?}");
         }
