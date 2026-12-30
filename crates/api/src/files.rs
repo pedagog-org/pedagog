@@ -1679,6 +1679,7 @@ pub(crate) mod tests {
     fn a_submit_counts_now_or_when_made_just_before_the_end() {
         let a = |state, ended_ms| AttemptRow {
             id: 1,
+            uid: "u1".into(),
             assignment_id: 1,
             user_id: 1,
             number: 1,

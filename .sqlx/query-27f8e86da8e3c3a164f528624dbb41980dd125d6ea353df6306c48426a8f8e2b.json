@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT g.id AS run_id, s.id AS submission_id, s.assignment_id, a.course_id, a.slug,\n                s.staff, b.id AS build_id, b.image_ref, b.upload_id, s.object_key, s.tree_hash,\n                g.regrade_batch_id\n           FROM grading_runs g\n           JOIN submissions s ON s.id = g.submission_id\n           JOIN assignments a ON a.id = s.assignment_id\n           JOIN assignment_builds b ON b.id = g.build_id\n          WHERE g.id = $1",
+  "query": "SELECT g.id AS run_id, g.uid AS run_uid, s.id AS submission_id, s.assignment_id, a.course_id, a.slug,\n                s.staff, b.id AS build_id, b.image_ref, b.upload_id, s.object_key, s.tree_hash,\n                g.regrade_batch_id\n           FROM grading_runs g\n           JOIN submissions s ON s.id = g.submission_id\n           JOIN assignments a ON a.id = s.assignment_id\n           JOIN assignment_builds b ON b.id = g.build_id\n          WHERE g.id = $1",
   "describe": {
     "columns": [
       {
@@ -16,6 +16,17 @@
       },
       {
         "ordinal": 1,
+        "name": "run_uid",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "grading_runs",
+            "name": "uid"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
         "name": "submission_id",
         "type_info": "Int8",
         "origin": {
@@ -26,7 +37,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
         "name": "assignment_id",
         "type_info": "Int8",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "course_id",
         "type_info": "Text",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "slug",
         "type_info": "Text",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "staff",
         "type_info": "Bool",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "build_id",
         "type_info": "Int8",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "image_ref",
         "type_info": "Text",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "upload_id",
         "type_info": "Int8",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "object_key",
         "type_info": "Text",
         "origin": {
@@ -114,7 +125,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "tree_hash",
         "type_info": "Text",
         "origin": {
@@ -125,7 +136,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "regrade_batch_id",
         "type_info": "Int8",
         "origin": {
@@ -153,8 +164,9 @@
       false,
       false,
       false,
+      false,
       true
     ]
   },
-  "hash": "ffaa760d22e172c3a5a9a866e91d1a1b86f9c905adc9d55d76000f65041ca23d"
+  "hash": "27f8e86da8e3c3a164f528624dbb41980dd125d6ea353df6306c48426a8f8e2b"
 }

@@ -94,6 +94,8 @@ pub struct AssignmentUpload {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssignmentBuild {
     pub id: i64,
+    /// Never reused, unlike the id: what its Jobs and objects are named by.
+    pub uid: String,
     pub assignment_id: i64,
     /// The assignment's course and slug (for names in the cluster).
     pub course_id: String,

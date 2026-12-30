@@ -245,6 +245,8 @@ pub async fn of_submission(pool: &PgPool, submission: i64) -> sqlx::Result<Optio
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DoneVolume {
     pub attempt: i64,
+    /// The attempt's uid (its final-copy Job's name).
+    pub uid: String,
     pub volume: String,
     /// Its latest session, whose pod may still be going.
     pub session: Option<i64>,
@@ -256,7 +258,7 @@ pub struct DoneVolume {
 pub async fn done_volumes<'e>(db: impl sqlx::PgExecutor<'e>) -> sqlx::Result<Vec<DoneVolume>> {
     sqlx::query_as!(
         DoneVolume,
-        r#"SELECT a.id AS attempt, a.volume AS "volume!",
+        r#"SELECT a.id AS attempt, a.uid, a.volume AS "volume!",
                   (SELECT max(s.id) FROM workspace_sessions s WHERE s.attempt_id = a.id)
                     AS session
              FROM attempts a
@@ -421,6 +423,8 @@ pub async fn awaiting_checkpoint<'e>(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FinalDue {
     pub attempt: i64,
+    /// The attempt's uid (its final-copy Job's name).
+    pub uid: String,
     /// Its latest session, whose token the Job sends it with.
     pub session: i64,
     pub volume: String,
@@ -438,7 +442,7 @@ pub async fn finals_due(
 ) -> sqlx::Result<Vec<FinalDue>> {
     sqlx::query_as!(
         FinalDue,
-        r#"SELECT a.id AS attempt, s.id AS session, a.volume AS "volume!",
+        r#"SELECT a.id AS attempt, a.uid, s.id AS session, a.volume AS "volume!",
                   b.snapshot_exclude::text AS "snapshot_exclude?"
              FROM attempts a
              JOIN workspace_sessions s
@@ -619,6 +623,7 @@ pub(crate) mod tests {
             done_volumes(&pool).await?,
             [DoneVolume {
                 attempt,
+                uid: sessions::session(&pool, s).await?.unwrap().attempt.uid,
                 volume: volume.clone(),
                 session: Some(s),
             }]
@@ -720,6 +725,7 @@ pub(crate) mod tests {
             finals_due(&pool, -1, 86_400).await?,
             [FinalDue {
                 attempt,
+                uid: c.attempt.uid.clone(),
                 session: s,
                 volume: format!("ws-attempt-{s}"),
                 snapshot_exclude: None,

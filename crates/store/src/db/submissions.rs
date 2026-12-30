@@ -1033,6 +1033,8 @@ pub async fn latest_runs(pool: &PgPool, submissions: &[i64]) -> sqlx::Result<Vec
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunContext {
     pub run_id: i64,
+    /// Never reused, unlike the id: what its Job and results are named by.
+    pub run_uid: String,
     pub submission_id: i64,
     pub assignment_id: i64,
     /// The assignment's course and slug (for names in the cluster).
@@ -1056,7 +1058,7 @@ pub async fn run_context<'e>(
 ) -> sqlx::Result<Option<RunContext>> {
     sqlx::query_as!(
         RunContext,
-        "SELECT g.id AS run_id, s.id AS submission_id, s.assignment_id, a.course_id, a.slug,
+        "SELECT g.id AS run_id, g.uid AS run_uid, s.id AS submission_id, s.assignment_id, a.course_id, a.slug,
                 s.staff, b.id AS build_id, b.image_ref, b.upload_id, s.object_key, s.tree_hash,
                 g.regrade_batch_id
            FROM grading_runs g

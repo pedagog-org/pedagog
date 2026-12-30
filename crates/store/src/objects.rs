@@ -221,26 +221,32 @@ pub fn workspace_manifest_key(sha256: &str) -> String {
     format!("files/manifests/{sha256}.json")
 }
 
-/// Where an attempt's terminal record is kept: its latest checkpoint's, or
-/// its final one (never replaced).
-pub fn terminal_record_key(attempt: i64, finished: bool) -> String {
+// The keys below are made from a row's uid, not its id: ids are handed out
+// again after a database reset or restore, and a key made from one would
+// read (or serve) another row's object (#261).
+
+/// Where an attempt's terminal record is kept (by the attempt's uid): its
+/// latest checkpoint's, or its final one (never replaced).
+pub fn terminal_record_key(attempt_uid: &str, finished: bool) -> String {
     let which = if finished { "final" } else { "checkpoint" };
-    format!("terminal-records/{attempt}/{which}.json")
+    format!("terminal-records/{attempt_uid}/{which}.json")
 }
 
-/// Object key for one phase's log of a build attempt (`build` or `validation`), gzipped.
-pub fn build_log_key(build: i64, phase: &str) -> String {
-    format!("logs/builds/{build}/{phase}.log.gz")
+/// Object key for one phase's log of a build attempt (`build` or
+/// `validation`), gzipped, by the build's uid.
+pub fn build_log_key(build_uid: &str, phase: &str) -> String {
+    format!("logs/builds/{build_uid}/{phase}.log.gz")
 }
 
-/// Object key a grading run uploads its `results.yaml` to.
-pub fn grading_results_key(run_id: i64) -> String {
-    format!("results/grading/{run_id}/results.yaml")
+/// Object key a grading run uploads its `results.yaml` to, by the run's uid.
+pub fn grading_results_key(run_uid: &str) -> String {
+    format!("results/grading/{run_uid}/results.yaml")
 }
 
-/// Object key a validation run (by build id) uploads its `results.yaml` to.
-pub fn results_key(run_id: i64) -> String {
-    format!("results/{run_id}/results.yaml")
+/// Object key a validation run uploads its `results.yaml` to, by its build's
+/// uid.
+pub fn results_key(build_uid: &str) -> String {
+    format!("results/{build_uid}/results.yaml")
 }
 
 #[cfg(test)]
@@ -253,8 +259,30 @@ mod tests {
             archive_key("cop3502-f26", "pointers", "ab12"),
             "assignments/cop3502-f26/pointers/ab12.tgz"
         );
-        assert_eq!(results_key(42), "results/42/results.yaml");
-        assert_eq!(build_log_key(7, "build"), "logs/builds/7/build.log.gz");
+        assert_eq!(results_key("42"), "results/42/results.yaml");
+        assert_eq!(build_log_key("7", "build"), "logs/builds/7/build.log.gz");
+    }
+
+    #[test]
+    fn keys_made_from_rows_are_by_uid() {
+        let uid = "u0123456789abcde";
+        assert_eq!(
+            terminal_record_key(uid, false),
+            "terminal-records/u0123456789abcde/checkpoint.json"
+        );
+        assert_eq!(
+            terminal_record_key(uid, true),
+            "terminal-records/u0123456789abcde/final.json"
+        );
+        assert_eq!(
+            build_log_key(uid, "validation"),
+            "logs/builds/u0123456789abcde/validation.log.gz"
+        );
+        assert_eq!(
+            grading_results_key(uid),
+            "results/grading/u0123456789abcde/results.yaml"
+        );
+        assert_eq!(results_key(uid), "results/u0123456789abcde/results.yaml");
     }
 
     #[tokio::test]
