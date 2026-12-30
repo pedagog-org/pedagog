@@ -986,6 +986,19 @@ mod tests {
                 .is_empty(),
             "nothing to get around"
         );
+        let shell = warned(
+            "web_preview: true, file_uploads: true, file_downloads: true, record_terminals: false, terminal: false",
+        );
+        assert_eq!(shell.len(), 1, "{shell:?}");
+        assert!(
+            shell[0].contains("Terminal off (`terminal`)"),
+            "{}",
+            shell[0]
+        );
+        assert!(
+            !all[0].contains("`terminal`"),
+            "the terminal is on by default"
+        );
     }
 
     /// jobs' recipes plus a registry with namespace `vscode`, in a fresh folder.

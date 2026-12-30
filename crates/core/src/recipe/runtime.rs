@@ -205,7 +205,7 @@ pub const WEB_PREVIEW: &str = "web_preview";
 
 /// The workspace's limits a page served through the port proxy gets around:
 /// each param, the value that's the limit, and how.
-const PREVIEW_BYPASSES: [(&str, bool, &str); 3] = [
+const PREVIEW_BYPASSES: [(&str, bool, &str); 4] = [
     (
         "file_downloads",
         false,
@@ -218,6 +218,12 @@ const PREVIEW_BYPASSES: [(&str, bool, &str); 3] = [
         "a page with an upload form saves whatever their browser sends, even files \
          it fetched from the internet, so files get in when the workspace has no \
          internet access",
+    ),
+    (
+        "terminal",
+        false,
+        "a program they run some other way, from a notebook or in the debug \
+         console, can serve a terminal as a web page, which gives them a shell",
     ),
     (
         "record_terminals",
@@ -687,11 +693,12 @@ record_terminals: {type: bool, default: true, runtime: true, label: Terminal rec
 
     #[test]
     fn web_preview_off_never_notes() {
-        for bits in 0..8u8 {
-            let [down, up, rec] = [bits & 1 != 0, bits & 2 != 0, bits & 4 != 0];
+        for bits in 0..16u8 {
+            let [down, up, term, rec] = [1, 2, 4, 8].map(|b| bits & b != 0);
             let set = [
                 ("file_downloads", down),
                 ("file_uploads", up),
+                ("terminal", term),
                 ("record_terminals", rec),
             ];
             assert_eq!(preview_note(&set), None, "{set:?}");
@@ -706,14 +713,15 @@ record_terminals: {type: bool, default: true, runtime: true, label: Terminal rec
         let limits = [
             ("file_downloads", false, "Downloads off (`file_downloads`)"),
             ("file_uploads", false, "Uploads off (`file_uploads`)"),
+            ("terminal", false, "Terminal off (`terminal`)"),
             (
                 "record_terminals",
                 true,
                 "Terminal records on (`record_terminals`)",
             ),
         ];
-        for bits in 0..8u8 {
-            let on: Vec<bool> = (0..3).map(|i| bits & (1 << i) != 0).collect();
+        for bits in 0..16u8 {
+            let on: Vec<bool> = (0..4).map(|i| bits & (1 << i) != 0).collect();
             let mut set = vec![("web_preview", true)];
             for (i, &(name, limit, _)) in limits.iter().enumerate() {
                 set.push((name, if on[i] { limit } else { !limit }));
@@ -752,6 +760,26 @@ record_terminals: {type: bool, default: true, runtime: true, label: Terminal rec
              not what was typed\n  help: leave `web_preview` off for exams and any \
              assignment that relies on these limits",
             "the recipe's defaults: every limit on"
+        );
+    }
+
+    #[test]
+    fn the_web_preview_note_says_a_served_terminal_is_a_shell() {
+        let note = preview_note(&[
+            ("web_preview", true),
+            ("file_downloads", true),
+            ("file_uploads", true),
+            ("terminal", false),
+            ("record_terminals", false),
+        ])
+        .unwrap();
+        assert!(
+            note.contains(
+                "they get around these limits: Terminal off (`terminal`): a program they run \
+                 some other way, from a notebook or in the debug console, can serve a terminal \
+                 as a web page, which gives them a shell\n  help:"
+            ),
+            "{note}"
         );
     }
 
