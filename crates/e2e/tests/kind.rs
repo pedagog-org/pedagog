@@ -33,7 +33,7 @@ const UPLOAD_EXAMPLE: &str = "recipes/examples/linked-list-python-upload";
 const UPLOAD_ID: &str = "linked-list-python-upload";
 const NESTED_EXAMPLE: &str = "recipes/examples/subspaces-python";
 const NESTED_ID: &str = "subspaces-python";
-const STUDENTS: [&str; 17] = [
+const STUDENTS: [&str; 19] = [
     "good",
     "buggy",
     "zipped",
@@ -51,6 +51,8 @@ const STUDENTS: [&str; 17] = [
     "exam",
     "submitter",
     "commander",
+    "reused-id-a",
+    "reused-id-b",
 ];
 
 struct Env {
