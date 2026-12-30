@@ -1485,14 +1485,17 @@ mod tests {
     /// tests skip with a note, or fail when `PEDAGOG_REQUIRE_EXAMPLES` is set (CI
     /// sets it). Present but behind pedagog's pin, they warn once.
     fn examples_dir() -> Option<PathBuf> {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap();
         let dir = root.join("examples");
         let require = std::env::var_os(REQUIRE_EXAMPLES_ENV).is_some();
         let present = examples_presence(&dir, require).unwrap_or_else(|why| panic!("{why}"));
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             let said = if present {
-                behind_the_pin(&root)
+                behind_the_pin(root)
             } else {
                 Some(
                     "note: examples/ isn't checked out, so the examples' tests are skipped\n\
