@@ -200,6 +200,72 @@ pub fn session_env(
         .collect()
 }
 
+/// The workspace param that opens code-server's port proxy.
+pub const WEB_PREVIEW: &str = "web_preview";
+
+/// The workspace's limits a page served through the port proxy gets around:
+/// each param, the value that's the limit, and how.
+const PREVIEW_BYPASSES: [(&str, bool, &str); 3] = [
+    (
+        "file_downloads",
+        false,
+        "a file server the student starts, e.g. `python3 -m http.server 8000`, lets \
+         their browser download any file in the workspace",
+    ),
+    (
+        "file_uploads",
+        false,
+        "a page with an upload form saves whatever their browser sends, even files \
+         it fetched from the internet, so files get in when the workspace has no \
+         internet access",
+    ),
+    (
+        "record_terminals",
+        true,
+        "what they type in a terminal served as a web page isn't recorded; the \
+         programs it starts are still sampled, so staff see what ran but not what \
+         was typed",
+    ),
+];
+
+/// A warning when `web_preview` is on while a limit it gets around is in
+/// effect, naming only those limits. `values` are [`layered`]'s.
+pub fn web_preview_note(values: &[(&RuntimeParam, RuntimeValue, Source)]) -> Option<String> {
+    let find = |name: &str| values.iter().find(|(p, _, _)| p.name == name);
+    let (preview, on, from) = find(WEB_PREVIEW)?;
+    if *on != RuntimeValue::Bool(true) {
+        return None;
+    }
+    let got_around: Vec<String> = PREVIEW_BYPASSES
+        .iter()
+        .filter_map(|&(name, limit, how)| {
+            let (p, v, _) = find(name)?;
+            (*v == RuntimeValue::Bool(limit)).then(|| {
+                let state = if limit { "on" } else { "off" };
+                format!("{} {state} (`{name}`): {how}", p.label)
+            })
+        })
+        .collect();
+    if got_around.is_empty() {
+        return None;
+    }
+    let set = match from {
+        Source::File => {
+            format!("assignment.yml turns `{WEB_PREVIEW}` on (`environment.platform.params`)")
+        }
+        Source::Default => format!("the workspace recipe turns `{WEB_PREVIEW}` on by default"),
+        Source::Course => format!("the course's policy turns {} on", preview.label),
+        Source::Own => format!("this student's own policy turns {} on", preview.label),
+    };
+    Some(format!(
+        "{set}, so students can open web servers they run in the workspace in their \
+         browser (`/proxy/<port>/`). Those pages run outside code-server's controls, so \
+         they get around these limits: {}\n  help: leave `{WEB_PREVIEW}` off for exams \
+         and any assignment that relies on these limits",
+        got_around.join("; ")
+    ))
+}
+
 /// A platform's runtime params, with the assignment file's values
 /// (`environment.platform.params`) checked against their kinds.
 pub fn of_platform(
@@ -601,5 +667,138 @@ port: {type: int, default: 8080}
             ]
         );
         assert!(problems(&ps, true, &[], &[], &[]).is_empty());
+    }
+
+    const WORKSPACE: &str = "\
+file_uploads: {type: bool, default: false, runtime: true, label: Uploads}
+file_downloads: {type: bool, default: false, runtime: true, label: Downloads}
+web_preview: {type: bool, default: false, runtime: true, label: Web preview}
+terminal: {type: bool, default: true, runtime: true, label: Terminal}
+record_terminals: {type: bool, default: true, runtime: true, label: Terminal records}
+";
+
+    /// The note with the file's values (the upload's view).
+    fn preview_note(pairs: &[(&str, bool)]) -> Option<String> {
+        let vals: Vec<(&str, ParamVal)> =
+            pairs.iter().map(|&(n, b)| (n, ParamVal::Bool(b))).collect();
+        let ps = of_platform(&params(WORKSPACE), &file(&vals)).unwrap();
+        web_preview_note(&layered(&ps, &ParamEdits::new(), None))
+    }
+
+    #[test]
+    fn web_preview_off_never_notes() {
+        for bits in 0..8u8 {
+            let [down, up, rec] = [bits & 1 != 0, bits & 2 != 0, bits & 4 != 0];
+            let set = [
+                ("file_downloads", down),
+                ("file_uploads", up),
+                ("record_terminals", rec),
+            ];
+            assert_eq!(preview_note(&set), None, "{set:?}");
+            let mut off = set.to_vec();
+            off.push(("web_preview", false));
+            assert_eq!(preview_note(&off), None, "{off:?}");
+        }
+    }
+
+    #[test]
+    fn web_preview_on_names_exactly_the_limits_in_effect() {
+        let limits = [
+            ("file_downloads", false, "Downloads off (`file_downloads`)"),
+            ("file_uploads", false, "Uploads off (`file_uploads`)"),
+            (
+                "record_terminals",
+                true,
+                "Terminal records on (`record_terminals`)",
+            ),
+        ];
+        for bits in 0..8u8 {
+            let on: Vec<bool> = (0..3).map(|i| bits & (1 << i) != 0).collect();
+            let mut set = vec![("web_preview", true)];
+            for (i, &(name, limit, _)) in limits.iter().enumerate() {
+                set.push((name, if on[i] { limit } else { !limit }));
+            }
+            let note = preview_note(&set);
+            if bits == 0 {
+                assert_eq!(note, None, "no limit to get around");
+                continue;
+            }
+            let note = note.unwrap();
+            for (i, &(_, _, said)) in limits.iter().enumerate() {
+                assert_eq!(note.contains(said), on[i], "{said} in {note}");
+            }
+            assert!(
+                note.starts_with("assignment.yml turns `web_preview` on"),
+                "{note}"
+            );
+            assert!(note.ends_with("\n  help: leave `web_preview` off for exams and any assignment that relies on these limits"), "{note}");
+        }
+    }
+
+    #[test]
+    fn the_web_preview_note_says_how_each_limit_is_got_around() {
+        assert_eq!(
+            preview_note(&[("web_preview", true)]).unwrap(),
+            "assignment.yml turns `web_preview` on (`environment.platform.params`), so \
+             students can open web servers they run in the workspace in their browser \
+             (`/proxy/<port>/`). Those pages run outside code-server's controls, so they get \
+             around these limits: Downloads off (`file_downloads`): a file server the student \
+             starts, e.g. `python3 -m http.server 8000`, lets their browser download any file \
+             in the workspace; Uploads off (`file_uploads`): a page with an upload form saves \
+             whatever their browser sends, even files it fetched from the internet, so files \
+             get in when the workspace has no internet access; Terminal records on \
+             (`record_terminals`): what they type in a terminal served as a web page isn't \
+             recorded; the programs it starts are still sampled, so staff see what ran but \
+             not what was typed\n  help: leave `web_preview` off for exams and any \
+             assignment that relies on these limits",
+            "the recipe's defaults: every limit on"
+        );
+    }
+
+    #[test]
+    fn the_web_preview_note_says_where_it_was_turned_on() {
+        let ps = of_platform(&params(WORKSPACE), &HashMap::new()).unwrap();
+        let on = edits(&[("web_preview", RuntimeValue::Bool(true))]);
+        let course = web_preview_note(&layered(&ps, &on, None)).unwrap();
+        assert!(
+            course.starts_with("the course's policy turns Web preview on,"),
+            "{course}"
+        );
+        let own = web_preview_note(&layered(&ps, &ParamEdits::new(), Some(&on))).unwrap();
+        assert!(
+            own.starts_with("this student's own policy turns Web preview on,"),
+            "{own}"
+        );
+        let by_default = of_platform(
+            &params(&WORKSPACE.replace(
+                "default: false, runtime: true, label: Web",
+                "default: true, runtime: true, label: Web",
+            )),
+            &HashMap::new(),
+        )
+        .unwrap();
+        let recipe = web_preview_note(&layered(&by_default, &ParamEdits::new(), None)).unwrap();
+        assert!(
+            recipe.starts_with("the workspace recipe turns `web_preview` on by default,"),
+            "{recipe}"
+        );
+    }
+
+    #[test]
+    fn a_platform_without_web_preview_or_its_limits_never_notes() {
+        let ps = of_platform(&params(TRANSFER), &HashMap::new()).unwrap();
+        assert_eq!(
+            web_preview_note(&layered(&ps, &ParamEdits::new(), None)),
+            None
+        );
+        let only = of_platform(
+            &params("web_preview: {type: bool, default: true, runtime: true, label: Web preview}"),
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            web_preview_note(&layered(&only, &ParamEdits::new(), None)),
+            None
+        );
     }
 }

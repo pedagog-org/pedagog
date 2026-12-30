@@ -18,7 +18,7 @@ use pedagog_core::recipe::assignment::{AssignmentYaml, Isolation};
 use pedagog_core::recipe::render::containerfile::Containerfile;
 use pedagog_core::recipe::render::{AssignmentFiles, FromSource, Needed, Render, RenderOptions};
 use pedagog_core::recipe::resolve::{packages_report, packages_warning, resolve, resolve_packages};
-use pedagog_core::recipe::runtime::RuntimeParam;
+use pedagog_core::recipe::runtime::{ParamEdits, RuntimeParam, layered, web_preview_note};
 use pedagog_core::recipe::store::RecipeStore;
 use pedagog_core::text::tail;
 use pedagog_store::db::assignments as db;
@@ -268,6 +268,11 @@ fn check(
         );
     }
     warnings.extend(name_warnings(&assignment, &files, &inspected.files));
+    warnings.extend(web_preview_note(&layered(
+        &runtime_params,
+        &ParamEdits::new(),
+        None,
+    )));
     Ok(Checked {
         assignment,
         tree_hash: inspected.tree_hash,
@@ -944,6 +949,43 @@ mod tests {
         assert_eq!(checked.warnings.len(), 2, "{:?}", checked.warnings);
         assert!(checked.warnings[0].contains("pypi.org:443"));
         assert!(checked.warnings[1].contains("validation will be skipped"));
+    }
+
+    #[test]
+    fn web_preview_is_a_warning_naming_the_limits_it_gets_around() {
+        let yml = |params: &str| {
+            format!(
+                "id: x\nname: X\nenvironment:\n  os: ubuntu-22\n  platform:\n    kind: workspace\n    params: {{{params}}}\n"
+            )
+        };
+        let warned = |params: &str| {
+            check_upload(
+                &example(&[], Some(&yml(params))),
+                &LIMITS,
+                &recipes(),
+                REGISTRY,
+            )
+            .unwrap()
+            .warnings
+            .into_iter()
+            .filter(|w| w.contains("web_preview"))
+            .collect::<Vec<_>>()
+        };
+        assert!(warned("").is_empty(), "off by default");
+        let all = warned("web_preview: true");
+        assert_eq!(all.len(), 1, "{all:?}");
+        for limit in ["`file_downloads`", "`file_uploads`", "`record_terminals`"] {
+            assert!(all[0].contains(limit), "{limit} in {}", all[0]);
+        }
+        let some = warned("web_preview: true, file_uploads: true, record_terminals: false");
+        assert_eq!(some.len(), 1, "{some:?}");
+        assert!(some[0].contains("Downloads off (`file_downloads`)"));
+        assert!(!some[0].contains("`file_uploads`") && !some[0].contains("`record_terminals`"));
+        assert!(
+            warned("web_preview: true, file_uploads: true, file_downloads: true, record_terminals: false")
+                .is_empty(),
+            "nothing to get around"
+        );
     }
 
     /// jobs' recipes plus a registry with namespace `vscode`, in a fresh folder.
