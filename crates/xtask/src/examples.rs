@@ -4,7 +4,12 @@
 use std::path::Path;
 use std::process::Command;
 
-use pedagog_e2e::Result;
+use pedagog_core::recipe::store::RecipeStore;
+use pedagog_e2e::{Result, root};
+use pedagog_validate::check::check;
+use pedagog_validate::engine::{Engine, Validator, VendFilter};
+use pedagog_validate::report::{self, Outcome, Status};
+use pedagog_validate::select::{Selection, select};
 
 /// `--checkout` also moves a checkout that a plain `git submodule update` left
 /// behind pedagog's pin.
@@ -67,6 +72,82 @@ fn failure(where_: &Path, stderr: &str) -> String {
         where_.display(),
         stderr.trim()
     )
+}
+
+/// `cargo xtask validate`: each selected example checked, built and
+/// validated with the pinned recipes, a line each as it finishes, then a
+/// summary (also to `$GITHUB_STEP_SUMMARY` in CI). Fails if any did.
+pub(crate) fn validate(selection: &Selection) -> Result<()> {
+    let root = root();
+    let recipes = root.join("recipes");
+    let store = RecipeStore::load(std::slice::from_ref(&recipes))
+        .map_err(|errs| format!("the recipes in {} didn't load: {errs:?}", recipes.display()))?;
+    let selection = match selection {
+        Selection::Paths(paths) => Selection::Paths(
+            paths
+                .iter()
+                .map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone()))
+                .collect(),
+        ),
+        other => other.clone(),
+    };
+    let chosen = select(&root.join("examples"), &selection)?;
+    if chosen.is_empty() {
+        println!("no examples changed: nothing to validate");
+        return Ok(());
+    }
+    let scratch = root.join("target/validate");
+    let mut validator = Validator::new(Engine::from_env(), &store, recipes.clone(), scratch)?;
+    let mut vend = |filters: &[VendFilter]| -> Result<()> {
+        for f in filters {
+            crate::shown(
+                crate::here(
+                    "cargo",
+                    &["run", "-q", "-p", "hammer", "--", "vend", f.flag, &f.value],
+                )
+                .env("HAMMER_RECIPES", &recipes),
+            )?;
+        }
+        Ok(())
+    };
+    let mut outcomes: Vec<Outcome> = Vec::new();
+    for path in &chosen {
+        let outcome = match check(path, &store) {
+            Ok(checked) => validator.validate(&checked, &mut vend),
+            Err(problem) => Outcome {
+                name: path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                status: Status::Failed,
+                problems: vec![problem],
+                warnings: Vec::new(),
+                took: std::time::Duration::ZERO,
+            },
+        };
+        println!("{}", report::line(&outcome));
+        outcomes.push(outcome);
+    }
+    if let Ok(file) = std::env::var("GITHUB_STEP_SUMMARY") {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&file)
+            .map_err(|e| format!("{file}: {e}"))?;
+        writeln!(f, "{}", report::summary(&outcomes)).map_err(|e| format!("{file}: {e}"))?;
+    }
+    let bad: Vec<&str> = outcomes
+        .iter()
+        .filter(|o| o.status.is_bad())
+        .map(|o| o.name.as_str())
+        .collect();
+    println!("\n{} validated, {} failed", outcomes.len(), bad.len());
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{} didn't validate: {}", bad.len(), bad.join(", ")))
+    }
 }
 
 #[cfg(test)]

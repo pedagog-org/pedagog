@@ -82,6 +82,18 @@ enum Task {
     },
     /// Fetch the examples (an opt-in submodule) at the commit pedagog pins.
     Examples,
+    /// Build examples with podman and run their reference solutions, as jobs
+    /// validates an upload: those named, those changed since REF (a ref of the
+    /// examples repo), or all. Uses examples/ as it is checked out.
+    Validate {
+        /// The examples changed on this side since REF (`REF...HEAD`).
+        #[arg(long, value_name = "REF", conflicts_with_all = ["all", "paths"])]
+        since: Option<String>,
+        /// Every example.
+        #[arg(long, conflicts_with = "paths")]
+        all: bool,
+        paths: Vec<PathBuf>,
+    },
     /// The end-to-end tests on kind (all, or those whose names contain FILTER);
     /// fetches the examples first.
     E2e {
@@ -581,6 +593,22 @@ fn run(task: Task) -> Result<()> {
             stats,
         } => seed::seed_target(into.as_deref(), force, refresh, stats),
         Task::Examples => examples::fetch(&root()),
+        Task::Validate { since, all, paths } => {
+            let selection = match (since, all) {
+                (Some(r), _) => pedagog_validate::select::Selection::Since(r),
+                (None, true) => pedagog_validate::select::Selection::All,
+                (None, false) if !paths.is_empty() => {
+                    pedagog_validate::select::Selection::Paths(paths)
+                }
+                (None, false) => {
+                    return Err("nothing to validate\n\
+                         help: name examples (e.g. examples/linked-list-python), or pass \
+                         --since <ref> or --all"
+                        .into());
+                }
+            };
+            examples::validate(&selection)
+        }
         Task::E2e {
             reuse,
             web_dev,
