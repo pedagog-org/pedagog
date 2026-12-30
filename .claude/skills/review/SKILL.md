@@ -8,6 +8,8 @@ description: Present a pull request or change to the user for review in pedagog:
 ## Set up
 
 - Run `cargo xtask review <PR>` from the main checkout (add `--assignment <path>` when the check needs one; `--fresh` only if the cluster is broken or gone).
+  - `--assignment examples/<name>` uploads the example the PR pins: review fetches `examples/` into the PR's worktree.
+  - pedagog-org/examples is public, so a pushed branch is published. A port from the course archive is never pushed (no branch, no draft PR) until Claude has checked the whole port for student data and current-course material, listed what it checked, and the user has looked over the diff and said to push.
   - It leaves kind on the PR's build; it stays there until the next review.
   - Its last lines are the Where block: paste it into section 3.
 - If the Where block says to start something, start it in the background before presenting:
