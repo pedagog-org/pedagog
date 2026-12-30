@@ -13,7 +13,7 @@ use pedagog_k8s::grade::GradingRequest;
 use pedagog_k8s::runs::Stopped;
 use pedagog_store::db::assignments as builds_db;
 use pedagog_store::db::submissions::{self as db, RunOutcome};
-use pedagog_store::objects::grading_results_key;
+use pedagog_store::objects::{Error as ObjectError, Objects, grading_results_key};
 use pedagog_store::{ErrorKind, RunStatus};
 use sqlx::PgConnection;
 
@@ -43,7 +43,7 @@ pub async fn launch(state: &AppState, conn: &mut PgConnection, run: i64) -> Resu
     let settings = settings_of(state, &mut *conn, &build)
         .await
         .map_err(Launch::permanent)?;
-    let key = JobKey::grading(&job_id(&ctx.course_id, &ctx.slug), run);
+    let key = JobKey::grading(&job_id(&ctx.course_id, &ctx.slug), &ctx.run_uid);
     let limits = &state.config.grading;
     let submission_url = state
         .objects
@@ -52,7 +52,10 @@ pub async fn launch(state: &AppState, conn: &mut PgConnection, run: i64) -> Resu
         .map_err(Launch::transient)?;
     let results_url = state
         .objects
-        .presign_put(&grading_results_key(run), limits.deadline + URL_MARGIN)
+        .presign_put(
+            &grading_results_key(&ctx.run_uid),
+            limits.deadline + URL_MARGIN,
+        )
         .await
         .map_err(Launch::transient)?;
     if !db::start_grading(&mut *conn, run, &key.name(), settings.isolation)
@@ -63,6 +66,7 @@ pub async fn launch(state: &AppState, conn: &mut PgConnection, run: i64) -> Resu
     }
     let request = GradingRequest {
         run_id: run,
+        run_uid: ctx.run_uid.clone(),
         image: ctx.image_ref,
         init_image: state.config.init_image.clone(),
         submission_url: submission_url.to_string(),
@@ -84,25 +88,29 @@ pub async fn launch(state: &AppState, conn: &mut PgConnection, run: i64) -> Resu
     Ok(())
 }
 
-/// Record the outcome of a grading run whose pod ended (or whose Job is
-/// gone), from the results it uploaded. Does nothing if the run isn't grading
-/// (already settled), so reports of the same pod can repeat.
+/// Record the outcome of a grading run whose pod (made for the run `uid`)
+/// ended, or whose Job is gone, from the results it uploaded. Does nothing if
+/// the run isn't grading (already settled), so reports of the same pod can
+/// repeat, or if the pod was another run's with the same id (from before a
+/// database reset or restore).
 pub async fn settle(
     state: &AppState,
     run: i64,
+    uid: &str,
     succeeded: bool,
     stopped: Option<Stopped>,
 ) -> anyhow::Result<()> {
     let Some(current) = db::get_run(&state.pool, run).await? else {
         return Ok(());
     };
-    if current.status != RunStatus::Grading {
-        return Ok(());
-    }
     let ctx = db::run_context(&state.pool, run)
         .await?
         .ok_or_else(|| anyhow::anyhow!("grading run {run} is missing"))?;
-    let mut verdict = match fetch_results(state, &grading_results_key(run)).await {
+    if !settles(current.status == RunStatus::Grading, &ctx.run_uid, uid) {
+        return Ok(());
+    }
+    let results_key = grading_results_key(&ctx.run_uid);
+    let mut verdict = match fetch_results(&state.objects, &results_key).await {
         Ok(bytes) => judge(bytes.as_deref()),
         Err(size) => Verdict {
             results: None,
@@ -116,7 +124,10 @@ pub async fn settle(
     if verdict.results.is_none() && !succeeded {
         let logs = state
             .builder
-            .logs(&JobKey::grading(&job_id(&ctx.course_id, &ctx.slug), run))
+            .logs(&JobKey::grading(
+                &job_id(&ctx.course_id, &ctx.slug),
+                &ctx.run_uid,
+            ))
             .await;
         log_tail = Some(tail(&logs, LOG_TAIL).to_owned());
         let (kind, error) = match stopped {
@@ -153,6 +164,7 @@ pub async fn settle(
         notify,
     };
     db::finish_run(&state.pool, run, &outcome).await?;
+    forget_results(&state.objects, &results_key).await;
     match verdict.score {
         Some((score, total)) => tracing::info!(run, score, total, "graded"),
         None => tracing::warn!(run, problems = ?verdict.problems, "grading run errored"),
@@ -206,12 +218,34 @@ pub struct Verdict {
 /// results stay far below; the helper caps each text at 20 000 characters).
 pub const MAX_RESULTS_BYTES: u64 = 4 << 20;
 
+/// Whether a test run's pod, made for the row `pod_uid`, settles the row
+/// `row_uid`: only while it's in flight, and only if it's that row's.
+pub(crate) fn settles(in_flight: bool, row_uid: &str, pod_uid: &str) -> bool {
+    if in_flight && row_uid != pod_uid {
+        tracing::warn!(
+            row_uid,
+            pod_uid,
+            "a test run's pod ended, but it was made for another row with the same id; ignored"
+        );
+    }
+    in_flight && row_uid == pod_uid
+}
+
+/// Delete a settled run's results.yaml: what it says is in the row now, and
+/// nothing reads it again (best effort; a leftover is only clutter).
+pub(crate) async fn forget_results(objects: &Objects, key: &str) {
+    match objects.delete(key).await {
+        Ok(()) | Err(ObjectError::NotFound { .. }) => {}
+        Err(e) => tracing::warn!(key, error = %e, "deleting a settled run's results failed"),
+    }
+}
+
 /// What a run uploaded: its results.yaml (`None` when there's none), or its
 /// size when it's over [`MAX_RESULTS_BYTES`].
-pub(crate) async fn fetch_results(state: &AppState, key: &str) -> Result<Option<Vec<u8>>, u64> {
-    match state.objects.size(key).await {
+pub(crate) async fn fetch_results(objects: &Objects, key: &str) -> Result<Option<Vec<u8>>, u64> {
+    match objects.size(key).await {
         Ok(Some(size)) if size > MAX_RESULTS_BYTES => Err(size),
-        Ok(Some(_)) => Ok(state.objects.get(key).await.ok()),
+        Ok(Some(_)) => Ok(objects.get(key).await.ok()),
         _ => Ok(None),
     }
 }
@@ -285,6 +319,35 @@ fn tail_lines(text: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_its_own_pod_settles_a_run() {
+        assert!(settles(true, "u0123456789abcde", "u0123456789abcde"));
+        assert!(
+            !settles(true, "u0123456789abcde", "uffffffffffffff0"),
+            "a stale pod of another run with the same id"
+        );
+        assert!(
+            !settles(false, "u0123456789abcde", "u0123456789abcde"),
+            "settled already"
+        );
+        assert!(settles(true, "42", "42"), "a run from before uids");
+    }
+
+    #[tokio::test]
+    async fn a_settled_run_s_results_are_deleted() {
+        let objects = Objects::in_memory();
+        let key = grading_results_key("u1");
+        objects.put(&key, b"score: 1".to_vec()).await.unwrap();
+        forget_results(&objects, &key).await;
+        assert!(!objects.exists(&key).await.unwrap());
+        forget_results(&objects, &key).await; // gone already: fine
+        assert_eq!(
+            fetch_results(&objects, &key).await,
+            Ok(None),
+            "a run that reuses the id finds nothing to read"
+        );
+    }
 
     #[test]
     fn oversized_results_are_said_plainly() {

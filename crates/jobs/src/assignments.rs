@@ -177,7 +177,7 @@ async fn stop_jobs(state: &AppState, running: &AssignmentBuild) {
     let id = job_id(&running.course_id, &running.slug);
     for key in [
         JobKey::assignment(&id, &running.image_hash),
-        JobKey::validation(&id, running.id),
+        JobKey::validation(&id, &running.uid),
     ] {
         if let Err(e) = state.builder.remove(&key).await {
             tracing::warn!(build = running.id, error = %e, "deleting a superseded Job failed");
@@ -323,15 +323,14 @@ async fn run(state: &AppState, build_id: i64, plan: &Plan, from: Resume) -> anyh
         let waited = state.builder.wait(&build_key, Some(deadline)).await?;
         // The log is kept before the build ends, so a page that hears it end
         // finds it (a superseded attempt's isn't: its Job was deleted).
-        let still_running = matches!(
-            db::build_by_id(&state.pool, build_id).await?,
-            Some(b) if b.build_status == AssignmentBuildStatus::Running
-        );
+        let still_running = db::build_by_id(&state.pool, build_id)
+            .await?
+            .filter(|b| b.build_status == AssignmentBuildStatus::Running);
         match waited {
             Waited::Succeeded => {
-                if still_running {
+                if let Some(b) = &still_running {
                     let log = state.builder.logs(&build_key).await;
-                    build_logs::keep(state, build_id, LogPhase::Build, &log).await;
+                    build_logs::keep(state, b, LogPhase::Build, &log).await;
                 }
                 if !db::finish_build(&state.pool, build_id, true, None).await? {
                     return Ok(()); // superseded meanwhile
@@ -340,8 +339,8 @@ async fn run(state: &AppState, build_id: i64, plan: &Plan, from: Resume) -> anyh
             }
             Waited::Failed { logs } => {
                 let reason = build_logs::reason(&logs);
-                if still_running {
-                    build_logs::keep(state, build_id, LogPhase::Build, &logs).await;
+                if let Some(b) = &still_running {
+                    build_logs::keep(state, b, LogPhase::Build, &logs).await;
                 }
                 if db::finish_build(&state.pool, build_id, false, Some(&reason)).await? {
                     tracing::warn!(build = build_id, %reason, "image build failed");
@@ -365,40 +364,44 @@ async fn run(state: &AppState, build_id: i64, plan: &Plan, from: Resume) -> anyh
     Ok(())
 }
 
-/// Judge a validation whose pod ended (or whose Job is gone) from the results
-/// it uploaded, and end the attempt. Does nothing if it isn't running (already
-/// settled, or superseded), so reports of the same pod can repeat.
+/// Judge a validation whose pod (made for the build `uid`) ended, or whose
+/// Job is gone, from the results it uploaded, and end the attempt. Does
+/// nothing if it isn't running (already settled, or superseded), so reports
+/// of the same pod can repeat, or if the pod was another build's with the
+/// same id (from before a database reset or restore).
 pub async fn settle_validation(
     state: &AppState,
     build_id: i64,
+    uid: &str,
     succeeded: bool,
 ) -> anyhow::Result<()> {
     let Some(build) = db::build_by_id(&state.pool, build_id).await? else {
         return Ok(());
     };
-    if build.finished || build.validation_status != ValidationStatus::Running {
+    let running = !build.finished && build.validation_status == ValidationStatus::Running;
+    if !crate::grading::settles(running, &build.uid, uid) {
         return Ok(());
     }
-    let (uploaded, mut verdict) =
-        match crate::grading::fetch_results(state, &results_key(build_id)).await {
-            Ok(bytes) => {
-                let verdict = judge(bytes.as_deref());
-                (bytes, verdict)
-            }
-            Err(size) => (
-                None,
-                Verdict {
-                    status: ValidationStatus::Invalid,
-                    results: None,
-                    problems: vec![crate::grading::too_large(size)],
-                },
-            ),
-        };
+    let key = results_key(&build.uid);
+    let (uploaded, mut verdict) = match crate::grading::fetch_results(&state.objects, &key).await {
+        Ok(bytes) => {
+            let verdict = judge(bytes.as_deref());
+            (bytes, verdict)
+        }
+        Err(size) => (
+            None,
+            Verdict {
+                status: ValidationStatus::Invalid,
+                results: None,
+                problems: vec![crate::grading::too_large(size)],
+            },
+        ),
+    };
     let log = state
         .builder
         .logs(&JobKey::validation(
             &job_id(&build.course_id, &build.slug),
-            build_id,
+            &build.uid,
         ))
         .await;
     if uploaded.is_none() && !succeeded {
@@ -407,7 +410,7 @@ pub async fn settle_validation(
             build_logs::reason(&log)
         ));
     }
-    build_logs::keep(state, build_id, LogPhase::Validation, &log).await;
+    build_logs::keep(state, &build, LogPhase::Validation, &log).await;
     if db::finish_validation(
         &state.pool,
         build_id,
@@ -419,6 +422,7 @@ pub async fn settle_validation(
     {
         tracing::info!(build = build_id, status = %verdict.status, "validated");
     }
+    crate::grading::forget_results(&state.objects, &key).await;
     Ok(())
 }
 
@@ -439,7 +443,7 @@ pub async fn launch_validation(
     let deadline = state.config.validation.deadline;
     let results_url = state
         .objects
-        .presign_put(&results_key(build_id), deadline + URL_MARGIN)
+        .presign_put(&results_key(&build.uid), deadline + URL_MARGIN)
         .await
         .map_err(Launch::transient)?;
     if !db::start_validation(&mut *conn, build_id)
@@ -450,6 +454,7 @@ pub async fn launch_validation(
     }
     let request = ValidationRequest {
         build_id,
+        build_uid: build.uid.clone(),
         image: build.image_ref.clone(),
         init_image: state.config.init_image.clone(),
         results_url: results_url.to_string(),
@@ -460,7 +465,7 @@ pub async fn launch_validation(
         memory: state.config.validation.memory.clone(),
         disk: state.config.validation.disk.clone(),
     };
-    let key = JobKey::validation(&job_id(&build.course_id, &build.slug), build_id);
+    let key = JobKey::validation(&job_id(&build.course_id, &build.slug), &build.uid);
     let outcome = state
         .builder
         .ensure_validation(&key, &request)

@@ -361,7 +361,7 @@ fn session_pod(next: &Admitted, config: &SessionsConfig, api: &str) -> Result<Se
         volume: next
             .volume
             .clone()
-            .unwrap_or_else(|| volume_name(c.attempt.id)),
+            .unwrap_or_else(|| volume_name(&c.attempt.uid)),
         host: format!("{}-{}.{}", c.slug, session.host, config.domain),
         env,
         size: size_of(c.policies.file.as_deref()),
@@ -403,6 +403,7 @@ mod tests {
         Context {
             attempt: AttemptRow {
                 id: 3,
+                uid: "u0123456789abcde".into(),
                 assignment_id: 1,
                 user_id: 2,
                 number: 1,
@@ -552,7 +553,10 @@ mod tests {
         };
         let pod = session_pod(&next, &config, "http://10.96.0.9:8080").unwrap();
         assert_eq!(pod.host, "ll-a1b2.ws.localhost");
-        assert_eq!(pod.volume, "ws-attempt-3");
+        assert_eq!(
+            pod.volume, "ws-attempt-u0123456789abcde",
+            "by uid: a reused attempt id doesn't get an old volume"
+        );
         assert_eq!(pod.image, "reg/ll:1-session");
         assert!(
             pod.env

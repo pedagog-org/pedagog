@@ -1,6 +1,6 @@
 //! Each phase's pod log of a build attempt, whole, in Garage
-//! (`logs/builds/{id}/{build,validation}.log.gz`) for the staff build page; the
-//! attempt's row keeps only a failure's short reason and the log's length.
+//! (`logs/builds/{uid}/{build,validation}.log.gz`) for the staff build page;
+//! the attempt's row keeps only a failure's short reason and the log's length.
 //! The nightly cleanup deletes logs [`KEEP_DAYS`] after their attempt ended.
 //! While a phase runs, staff follow its pod's log ([`frames`]): each viewer
 //! gets their own Kubernetes stream from the first line, nothing kept here.
@@ -44,7 +44,7 @@ fn gzip(text: &str) -> std::io::Result<Vec<u8>> {
 }
 
 /// Store a phase's log (best effort: a build never fails over its log).
-pub async fn keep(state: &AppState, build: i64, phase: LogPhase, log: &str) {
+pub async fn keep(state: &AppState, build: &AssignmentBuild, phase: LogPhase, log: &str) {
     if log.is_empty() {
         return;
     }
@@ -52,13 +52,13 @@ pub async fn keep(state: &AppState, build: i64, phase: LogPhase, log: &str) {
     let stored = async {
         state
             .objects
-            .put(&build_log_key(build, phase.as_str()), gzip(log)?)
+            .put(&build_log_key(&build.uid, phase.as_str()), gzip(log)?)
             .await?;
-        db::log_stored(&state.pool, build, phase, lines).await?;
+        db::log_stored(&state.pool, build.id, phase, lines).await?;
         anyhow::Ok(())
     };
     if let Err(e) = stored.await {
-        tracing::warn!(build, phase = phase.as_str(), error = %e, "keeping a build log failed");
+        tracing::warn!(build = build.id, phase = phase.as_str(), error = %e, "keeping a build log failed");
     }
 }
 
@@ -93,7 +93,7 @@ fn job_of(build: &AssignmentBuild, phase: LogPhase) -> JobKey {
     let id = crate::assignments::job_id(&build.course_id, &build.slug);
     match phase {
         LogPhase::Build => JobKey::assignment(&id, &build.image_hash),
-        LogPhase::Validation => JobKey::validation(&id, build.id),
+        LogPhase::Validation => JobKey::validation(&id, &build.uid),
     }
 }
 
@@ -118,12 +118,11 @@ pub async fn serve(
     let Some(phase) = phase_named(&phase) else {
         return Err(refused(StatusCode::NOT_FOUND, format!("no {phase} log")));
     };
-    let row = db::build_by_id(&state.pool, build);
+    let row = db::build_by_id(&state.pool, build)
+        .await
+        .map_err(|e| internal("reading the build", e))?;
     if q.follow.is_some() {
-        let b = row
-            .await
-            .map_err(|e| internal("reading the build", e))?
-            .ok_or_else(|| refused(StatusCode::NOT_FOUND, format!("no build {build}")))?;
+        let b = row.ok_or_else(|| refused(StatusCode::NOT_FOUND, format!("no build {build}")))?;
         let lines = running(&b, phase).then(|| {
             state
                 .builder
@@ -131,12 +130,18 @@ pub async fn serve(
         });
         return Ok(sse(frames(lines)).into_response());
     }
-    let text = match stored(&state, build, phase).await? {
-        Some(text) => text,
-        None => match row.await.map_err(|e| internal("reading the build", e))? {
-            Some(b) => state.builder.logs(&job_of(&b, phase)).await,
-            None => String::new(),
-        },
+    let text = match &row {
+        None => String::new(),
+        Some(b) => {
+            let kept = match stored_key(b, phase) {
+                Some(key) => stored(&state, &key).await?,
+                None => None,
+            };
+            match kept {
+                Some(text) => text,
+                None => state.builder.logs(&job_of(b, phase)).await,
+            }
+        }
     };
     if text.is_empty() {
         return Err(refused(
@@ -154,15 +159,21 @@ pub async fn serve(
         .into_response())
 }
 
-/// A phase's log from Garage, if it was kept.
-async fn stored(state: &AppState, build: i64, phase: LogPhase) -> Result<Option<String>, Refused> {
+/// Where a phase's log is kept, if its row says one is: an object under a
+/// key the row doesn't vouch for may be another build's.
+fn stored_key(build: &AssignmentBuild, phase: LogPhase) -> Option<String> {
+    let lines = match phase {
+        LogPhase::Build => build.build_log_lines,
+        LogPhase::Validation => build.validation_log_lines,
+    };
+    lines.map(|_| build_log_key(&build.uid, phase.as_str()))
+}
+
+/// A phase's log from Garage, if it's there.
+async fn stored(state: &AppState, key: &str) -> Result<Option<String>, Refused> {
     use std::io::Read;
 
-    let Ok(gz) = state
-        .objects
-        .get(&build_log_key(build, phase.as_str()))
-        .await
-    else {
+    let Ok(gz) = state.objects.get(key).await else {
         return Ok(None);
     };
     tokio::task::spawn_blocking(move || {
@@ -224,15 +235,15 @@ pub fn sse(
 /// Delete the logs of attempts that ended more than [`KEEP_DAYS`] ago.
 pub async fn expire(state: &AppState) -> anyhow::Result<usize> {
     let builds = db::expired_logs(&state.pool, KEEP_DAYS).await?;
-    for &build in &builds {
+    for (build, uid) in &builds {
         for phase in [LogPhase::Build, LogPhase::Validation] {
             // Absent already (a phase that never ran) is fine.
             let _ = state
                 .objects
-                .delete(&build_log_key(build, phase.as_str()))
+                .delete(&build_log_key(uid, phase.as_str()))
                 .await;
         }
-        db::logs_forgotten(&state.pool, build).await?;
+        db::logs_forgotten(&state.pool, *build).await?;
     }
     Ok(builds.len())
 }
@@ -262,6 +273,53 @@ mod tests {
         assert_eq!(last_lines(log, None), log);
         assert_eq!(last_lines(log, Some(0)), "");
         assert_eq!(last_lines("a\nb", Some(1)), "b");
+    }
+
+    fn build(build_log_lines: Option<i32>) -> AssignmentBuild {
+        AssignmentBuild {
+            id: 7,
+            uid: "u0123456789abcde".into(),
+            assignment_id: 1,
+            course_id: "c".into(),
+            slug: "ll".into(),
+            upload_id: 1,
+            image_hash: "h".into(),
+            image_ref: "reg/ll:h".into(),
+            session_image_ref: None,
+            build_status: AssignmentBuildStatus::Running,
+            validation_status: ValidationStatus::Pending,
+            results: None,
+            validation_problems: vec![],
+            error: None,
+            finished: false,
+            settings: None,
+            policy: None,
+            runtime_params: None,
+            uploaded_by: None,
+            uploaded_by_email: None,
+            rebuild_of: None,
+            started_at: "2026-12-29T00:00:00Z".into(),
+            build_ms: None,
+            validation_ms: None,
+            image_deleted: false,
+            build_log_lines,
+            validation_log_lines: None,
+            upload_warnings: vec![],
+        }
+    }
+
+    #[test]
+    fn a_stored_log_is_read_only_when_its_row_says_one_is_kept() {
+        assert_eq!(
+            stored_key(&build(None), LogPhase::Build),
+            None,
+            "a log under its key may be another build's: the pod's is served"
+        );
+        assert_eq!(
+            stored_key(&build(Some(12)), LogPhase::Build).as_deref(),
+            Some("logs/builds/u0123456789abcde/build.log.gz")
+        );
+        assert_eq!(stored_key(&build(Some(12)), LogPhase::Validation), None);
     }
 
     #[test]
