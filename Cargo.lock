@@ -3280,6 +3280,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pedagog-validate"
+version = "0.0.0"
+dependencies = [
+ "pedagog-core",
+]
+
+[[package]]
 name = "pedagog-web"
 version = "0.0.0"
 dependencies = [
