@@ -699,8 +699,9 @@ host, `<assignment>-<code>.ws.<hostname>`, through Traefik.
 
 1. **DNS:** a wildcard record, `*.ws.<hostname>`, to the same address as `<hostname>`
    (Traefik's load balancer IP, `kubectl get svc traefik-service -n pedagog-system`).
-2. **Certificate:** in `deploy/base/sessions/certificate.yaml`, replace
-   `REPLACE-WITH-HOSTNAME`. cert-manager's `letsencrypt` issuer gets one wildcard
+2. **Certificate and routes:** in `deploy/base/sessions/certificate.yaml`, and in the
+   catch-all route (`session-hosts`) in `deploy/base/sessions/forward-auth.yaml`, replace
+   `REPLACE-WITH-HOSTNAME` (the route's dots needn't be escaped). cert-manager's `letsencrypt` issuer gets one wildcard
    certificate (`ws-tls` in `pedagog-sessions`) over DNS-01, so the Cloudflare token
    (Phase 1) must cover that zone.
 3. **Capacity:** the `pedagog-sessions` quota (`deploy/base/sessions/resource-quota.yaml`)
