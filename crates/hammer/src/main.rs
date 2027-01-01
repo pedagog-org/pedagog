@@ -28,9 +28,7 @@ use pedagog_core::recipe::problem::ParseError;
 use pedagog_core::recipe::render::containerfile::Containerfile;
 use pedagog_core::recipe::render::describe::Describe;
 use pedagog_core::recipe::render::{AssignmentFiles, FromSource, Render, RenderOptions};
-use pedagog_core::recipe::resolve::{
-    ResolveError, packages_report, packages_warning, resolve, resolve_base, resolve_packages,
-};
+use pedagog_core::recipe::resolve::{ResolveError, resolve, resolve_base};
 use pedagog_core::recipe::store::RecipeStore;
 
 fn main() -> Result<()> {
@@ -168,29 +166,13 @@ fn check_every_target(
     assignment: &AssignmentYaml,
     store: &RecipeStore,
 ) -> std::result::Result<Vec<String>, Box<ResolveError>> {
-    let mut missing = Vec::new();
-    for target in Target::ALL {
-        match resolve(assignment, store, target) {
-            Ok(_) => {}
-            Err(e @ ResolveError::MissingTarget { .. }) => missing.push((target, e)),
-            Err(e) => return Err(Box::new(e)),
-        }
-    }
-    if missing.len() == Target::ALL.len() {
-        return Err(Box::new(missing.remove(0).1));
-    }
-    Ok(missing
-        .iter()
-        .map(|(target, e)| format!("it can't build on {target}: {e}"))
-        .collect())
+    pedagog_validate::check::every_target(assignment, store)
 }
 
 /// The assignment's packages checked against the recipes: every problem with
 /// its help, or the warning for a valid list.
 fn check_packages(assignment: &AssignmentYaml, store: &RecipeStore) -> Result<Option<String>> {
-    let packages = resolve_packages(assignment, store)
-        .map_err(|errs| miette!("{}", packages_report(&errs)))?;
-    Ok(packages_warning(&packages))
+    pedagog_validate::check::packages(assignment, store).map_err(|e| miette!("{e}"))
 }
 
 fn parse_report(err: &ParseError, path: &Path) -> Report {

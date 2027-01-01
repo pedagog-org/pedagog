@@ -1538,6 +1538,7 @@ dependencies = [
  "miette",
  "pedagog-core",
  "pedagog-registry",
+ "pedagog-validate",
  "reqwest",
  "serde",
  "serde_json",
@@ -3277,6 +3278,13 @@ dependencies = [
  "sentry",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "pedagog-validate"
+version = "0.0.0"
+dependencies = [
+ "pedagog-core",
 ]
 
 [[package]]
@@ -5700,7 +5708,9 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "pedagog-core",
  "pedagog-e2e",
+ "pedagog-validate",
  "reqwest",
  "serde_json",
 ]

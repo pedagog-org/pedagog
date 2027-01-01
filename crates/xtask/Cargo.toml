@@ -9,7 +9,10 @@ publish.workspace = true
 # pre-commit checks.
 [dependencies]
 clap = { workspace = true }
+pedagog-core = { path = "../core" }
 pedagog-e2e = { path = "../e2e" }
+# `cargo xtask validate`.
+pedagog-validate = { path = "../validate" }
 reqwest = { workspace = true }
 serde_json = { workspace = true }
 

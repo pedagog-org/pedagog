@@ -342,6 +342,7 @@ opt-in submodule at `examples/` (`update = none`, full history): clones and
 `git submodule update` skip it, so its judge data stays out of every clone and of the jobs
 image, which never reads it (`.containerignore` leaves it out).
 
+- **Validating:** `cargo xtask validate [--since REF | --all | DIR…]` builds examples with podman (the recipes' steps read `/pedagog/recipes` and `/pedagog/ingredients` while building, which `podman build --volume` mounts as Kaniko does, and `docker build` can't), runs each reference solution with the validation Job's capabilities and no network, and judges the results with core's `judge`, as jobs does. It doesn't check Kaniko, network policies or arm64 unless run there. The examples repo's CI runs it on each PR (`--since`) and weekly (`--all`, x86-64 and arm64).
 - **Who reads it:** the examples' corpus test (`every_example_resolves_to_full` and the two
   containerfile tests in `core`), the kind e2e, and `cargo xtask review --assignment
   examples/<name>`. jobs' intake tests read a frozen copy, `crates/jobs/testdata/`.
@@ -1240,6 +1241,7 @@ crates/
   web/      # Leptos frontend
   k8s/      # the only crate touching kube/k8s-openapi; `build` (Kaniko) + `run` (later)
   registry/ # the registry contract (`pedagog-registry`): types, `serve`, `Client`; serde only
+  validate/ # an assignment validated on this machine as jobs does (`pedagog-validate`): upload checks, podman build, the solution run and judged; `cargo xtask validate`, hammer's upload checks
 ```
 
 The `k8s` crate is the sole holder of `kube`/`k8s-openapi`: its `build` submodule owns Kaniko image builds (used by `jobs` for OS images, and `api` for instructor images later), `sessions` owns workspace sessions' pods, volumes and routes, and `registries` enabled registries' interfaces (Deployments and Services). Persistent build state lives in `store` (feature-gated sqlx), keeping `core` WASM-shareable.
