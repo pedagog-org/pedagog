@@ -691,7 +691,7 @@ mod browser {
     use wasm_bindgen_test::*;
 
     use super::*;
-    use crate::testing::{mount, until};
+    use crate::testing::{framed, mount, until};
 
     wasm_bindgen_test_configure!(run_in_browser);
 
@@ -704,46 +704,6 @@ mod browser {
             reason: Some("returns the sum".into()),
             message: (result == Some(StepResult::Fail)).then(|| "expected 3, got 4".into()),
         }
-    }
-
-    /// `html` in a frame `width` px wide with pedagog.css (its media queries
-    /// use the frame's width).
-    async fn framed(html: &str, width: u32) -> web_sys::Document {
-        let document = web_sys::window()
-            .and_then(|w| w.document())
-            .expect("a document");
-        let frame = document.create_element("iframe").expect("an iframe");
-        frame
-            .set_attribute(
-                "style",
-                &format!("width: {width}px; height: 300px; border: 0"),
-            )
-            .expect("a style");
-        frame
-            .set_attribute(
-                "srcdoc",
-                &format!(
-                    "<style>body {{ margin: 0 }} {}</style>{html}",
-                    include_str!("../../style/pedagog.css")
-                ),
-            )
-            .expect("the page");
-        document
-            .body()
-            .expect("a body")
-            .append_child(&frame)
-            .expect("appended");
-        let inner = || -> web_sys::Document {
-            js_sys::Reflect::get(&frame, &"contentDocument".into())
-                .expect("its document")
-                .unchecked_into()
-        };
-        until("the frame's page", || {
-            inner().ready_state() == "complete"
-                && inner().query_selector(".isteps").ok().flatten().is_some()
-        })
-        .await;
-        inner()
     }
 
     /// A failed check's `0 / 0.5` stays on one line, and every row's points
@@ -759,7 +719,7 @@ mod browser {
         let root = mount(move || steps_view(steps));
         let html = root.inner_html();
         for width in [600, 360] {
-            let page = framed(&html, width).await;
+            let page = framed(&html, width, ".isteps").await;
             let cells = |sel: &str| -> Vec<web_sys::HtmlElement> {
                 let list = page.query_selector_all(sel).expect("a selector");
                 (0..list.length())

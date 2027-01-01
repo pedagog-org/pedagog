@@ -126,6 +126,46 @@ pub async fn until(what: &str, mut ready: impl FnMut() -> bool) {
     }
 }
 
+/// `html` in a frame `width` px wide with pedagog.css (its media queries
+/// use the frame's width), once `ready` matches in it.
+pub async fn framed(html: &str, width: u32, ready: &str) -> web_sys::Document {
+    let document = web_sys::window()
+        .and_then(|w| w.document())
+        .expect("a document");
+    let frame = document.create_element("iframe").expect("an iframe");
+    frame
+        .set_attribute(
+            "style",
+            &format!("width: {width}px; height: 300px; border: 0"),
+        )
+        .expect("a style");
+    frame
+        .set_attribute(
+            "srcdoc",
+            &format!(
+                "<style>body {{ margin: 0 }} {}</style>{html}",
+                include_str!("../style/pedagog.css")
+            ),
+        )
+        .expect("the page");
+    document
+        .body()
+        .expect("a body")
+        .append_child(&frame)
+        .expect("appended");
+    let inner = || -> web_sys::Document {
+        js_sys::Reflect::get(&frame, &"contentDocument".into())
+            .expect("its document")
+            .unchecked_into()
+    };
+    until("the frame's page", || {
+        inner().ready_state() == "complete"
+            && inner().query_selector(ready).ok().flatten().is_some()
+    })
+    .await;
+    inner()
+}
+
 /// Click the tests-head's button twice: it opens all `n` tests and then
 /// says "Close all", and closes them and says "Open all" again.
 pub async fn opens_and_closes_all(root: &web_sys::HtmlElement, n: usize) {
