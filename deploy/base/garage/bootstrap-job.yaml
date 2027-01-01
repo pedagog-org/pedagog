@@ -26,6 +26,8 @@ spec:
               value: pedagog
             - name: WORKSPACES_BUCKET
               value: pedagog-workspaces
+            - name: BACKUPS_BUCKET
+              value: pedagog-backups
             - name: GARAGE_ADMIN_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -50,6 +52,26 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: garage-workspaces-key
+                  key: secret-access-key
+            - name: BACKUPS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: garage-backups-key
+                  key: access-key-id
+            - name: BACKUPS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: garage-backups-key
+                  key: secret-access-key
+            - name: RESTORE_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: garage-restore-key
+                  key: access-key-id
+            - name: RESTORE_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: garage-restore-key
                   key: secret-access-key
           volumeMounts:
             - name: bootstrap

@@ -50,8 +50,13 @@ pub fn ok(cmd: &mut Command) -> Result<String> {
 
 /// `kubectl --context kind-pedagog ARGS`.
 pub fn kubectl(args: &[&str]) -> Command {
+    kubectl_in(CONTEXT, args)
+}
+
+/// `kubectl --context CONTEXT ARGS`: another cluster, such as production.
+pub fn kubectl_in(context: &str, args: &[&str]) -> Command {
     let mut cmd = Command::new("kubectl");
-    cmd.args(["--context", CONTEXT]).args(args);
+    cmd.args(["--context", context]).args(args);
     cmd
 }
 

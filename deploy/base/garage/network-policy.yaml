@@ -24,6 +24,14 @@ spec:
       ports:
         - protocol: TCP
           port: 3900
+    # Backups and restores (deploy/base/backup), in this namespace.
+    - from:
+        - podSelector:
+            matchLabels:
+              app: postgres-backup
+      ports:
+        - protocol: TCP
+          port: 3900
     # Admin API: only the bootstrap Job, in this namespace.
     - from:
         - podSelector:
