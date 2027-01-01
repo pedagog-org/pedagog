@@ -2,7 +2,7 @@
 //! view into its own element and look at the DOM it made.
 
 use leptos::prelude::*;
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue};
 
 /// A fresh element in the page with `view` mounted in it (left mounted).
 pub fn mount<V: IntoView + 'static>(view: impl FnOnce() -> V + 'static) -> web_sys::HtmlElement {
@@ -127,7 +127,8 @@ pub async fn until(what: &str, mut ready: impl FnMut() -> bool) {
 }
 
 /// `html` in a frame `width` px wide with pedagog.css (its media queries
-/// use the frame's width), once `ready` matches in it.
+/// use the frame's width), inside the app's `.pgc` with IBM Plex Sans
+/// loaded, so text measures as it does in the app, once `ready` matches.
 pub async fn framed(html: &str, width: u32, ready: &str) -> web_sys::Document {
     let document = web_sys::window()
         .and_then(|w| w.document())
@@ -143,7 +144,8 @@ pub async fn framed(html: &str, width: u32, ready: &str) -> web_sys::Document {
         .set_attribute(
             "srcdoc",
             &format!(
-                "<style>body {{ margin: 0 }} {}</style>{html}",
+                "<style>{} body {{ margin: 0 }} {}</style><div class=\"pgc\">{html}</div>",
+                plex_sans(),
                 include_str!("../style/pedagog.css")
             ),
         )
@@ -163,7 +165,32 @@ pub async fn framed(html: &str, width: u32, ready: &str) -> web_sys::Document {
             && inner().query_selector(ready).ok().flatten().is_some()
     })
     .await;
+    let fonts = js_sys::Reflect::get(&inner(), &"fonts".into()).expect("its fonts");
+    let call = |name: &str| -> JsValue {
+        let f: js_sys::Function = js_sys::Reflect::get(&fonts, &name.into())
+            .expect("a FontFaceSet method")
+            .unchecked_into();
+        f.call1(&fonts, &PLEX.into()).expect("a call")
+    };
+    call("load");
+    until("IBM Plex Sans", || call("check").as_bool() == Some(true)).await;
     inner()
+}
+
+const PLEX: &str = "500 12px 'IBM Plex Sans'";
+
+/// The app's sans face (its Latin-1 file, 400 to 700) as an `@font-face`
+/// with a data URL: a srcdoc frame can't fetch the app's fonts/.
+fn plex_sans() -> String {
+    let bytes = include_bytes!("../assets/fonts/plex-sans-latin1.woff2");
+    let binary: String = bytes.iter().map(|&b| b as char).collect();
+    let encoded = web_sys::window()
+        .expect("a window")
+        .btoa(&binary)
+        .expect("base64");
+    format!(
+        "@font-face {{ font-family: 'IBM Plex Sans'; font-weight: 400 700; src: url(data:font/woff2;base64,{encoded}) format('woff2'); }}"
+    )
 }
 
 /// Click the tests-head's button twice: it opens all `n` tests and then
