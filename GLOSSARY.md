@@ -40,6 +40,18 @@ _Avoid_: Partially hidden test
 A test whose score students can't see yet. Until it shows, it isn't part of the score they see.
 _Avoid_: Secret test, private test
 
+**Isolated**:
+Said of tests that run in a separate process the student's code can't reach, so it can't read them or change its results. Tests are isolated unless an assignment says otherwise.
+_Avoid_: Process isolation, sandboxed
+
+**In-process**:
+Said of tests that run in the student's own process, so its code could read them and change its results. Staff are warned.
+_Avoid_: Insecure mode, unisolated
+
+**Cross-check**:
+Running the same tests on the same code in-process and isolated, and requiring the same results.
+_Avoid_: Comparison run, double-check
+
 ### Submissions
 
 **Counting submission**:

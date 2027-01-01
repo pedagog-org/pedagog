@@ -7,21 +7,25 @@ It ships before the rewriter-based mode of the
 serves as that mode's **cross-check**: the same tests on the same code, run both ways, must
 give the same results.
 
-- **Status:** draft for review. Nothing here is built.
+- **Status:** Q1–Q16 decided 2027-01-01 (under each question). Q1/Q2, Q11, Q12, Q13 and Q15
+  changed the design; Q17–Q22 are new, each with a recommendation. Nothing here is built.
+- **Renamed (Q1/Q2):** the isolation values are now `isolated` (the default) and
+  `in-process`. `process` stays accepted as an old spelling, so stored builds load.
 - **How it was decided (2026-12-23):** "we should also have an insecure in process mode. if
   anything that would work first and is much easier", then "we can compare in process vs not
   to make sure tests act the same".
 - **Builds on:** python-pytest #19–#23 (pedagog-c-cpp: options, the runner server, the build,
   I/O tests, 1.0.0), recipes #31 (the `pedagog-c-cpp:1` recipe), and the `INSECURE_` /
   `insecure::` spellings (Q159).
-- **Questions** are numbered Q1–Q16 here, under Open questions; each has a recommendation.
+- **Questions** are numbered Q1–Q22 here, under Open questions; each has a recommendation.
   Numbers above 100 (Q134, Q159, Q176, Q191) are the C/C++ plan's decisions.
 
 ## Rationale
 
 - **Unit tests sooner.** The isolated mode needs the rewriter, stand-ins and the link (steps
   10–17 of the C/C++ plan, about 56 agent hours). In-process needs a header and an
-  orchestrator path on top of #19–#23: about 22 hours to graded unit tests.
+  orchestrator path on top of #19–#23: about 30.5 hours to graded unit tests, with the
+  platform's share (Steps).
 - **Most of it isn't throwaway.** The checks, values, test options, scoring calls, the
   report and crash handling are what the isolated mode's validator runs too. Building them
   first, in a plain header, shrinks steps 10, 14, 15 and 16.
@@ -45,7 +49,7 @@ give the same results.
 | A crash fails only its case | yes (a process per case) | yes |
 | Time, memory, output, process, file, stack limits | yes (the runner server, #20) | yes |
 | Sanitizers on the student's code | yes (on the tests too: one binary) | yes |
-| Runs as `runner`, can't read `/pedagog/tests`, `/pedagog/solution`, other test files, I/O expected outputs | yes (Q15) | yes |
+| Runs as `runner`, can't read `/pedagog/tests`, `/pedagog/solution`, other test files or their binaries, I/O expected outputs | yes (Q15: private compile views, binaries grader-only) | yes |
 | Lockstep control-flow checks, corruption detected as "went a different way" | no | yes |
 | Static checks (the insecure rule, pointer rules, refused helpers) | no (no libclang) | yes |
 | Test and student code in separate namespaces of symbols | no: a clash is a link error naming both | yes |
@@ -57,7 +61,7 @@ give the same results.
   file, but it can read and forge that file's checks.
 - **`INSECURE_` spellings are accepted and behave like the plain ones,** so tests port
   unchanged. Plain spellings where the isolated mode needs `INSECURE_` aren't caught
-  (no libclang); switching to `isolation: process` reports them at upload.
+  (no libclang); switching to `isolation: isolated` reports them at upload.
 
 ## Design
 
@@ -65,34 +69,97 @@ give the same results.
 
 - **`testing.isolation: in-process` (Q1),** the field pedagog already passes every framework
   (`run-tests --isolation`), stored on each build and run. No new option.
-- **Before the isolated mode ships (Q2):** `tests/unit/` under `isolation: process` is a run
-  error with help, replacing #22's "doesn't run unit tests yet":
+- **The values are renamed (Q1/Q2):** `isolated` (the default) and `in-process`.
+  - `process` stays accepted as an old spelling (serde and strum aliases), so stored builds
+    and archives load; pedagog writes and shows `isolated`.
+  - On the wire to frameworks, pedagog keeps passing `process` for now (Q17): released
+    pedagog-pytest launchers take only `process` or `in-process`
+    (`choices=("process", "in-process")`), and stored builds bake those releases in.
+  - **Where the rename lands:**
+    - core: `recipe::assignment::Isolation` (`Process` → `Isolated`, aliases), its doc
+      comments and tests; `recipe::problem`'s "expected `isolated` or `in-process`";
+      `render::describe`'s "isolation: isolated";
+    - store: a migration rewrites stored `'process'` to `'isolated'` in
+      `assignment_builds.isolation` and `grading_runs.isolation`, and the `CHECK`s (0004,
+      0005) become `('isolated', 'in-process')`; `.sqlx`;
+    - jobs: intake's in-process warning, `settings.rs`, tests and
+      `testdata/linked-list-python/assignment.yml`'s comment; k8s `grade.rs` and
+      `validate.rs` map `Isolated` to the wire spelling;
+    - api and web: tests that name `Isolation::Process` (mechanical), the staff badge text;
+    - python-pytest: the pytest and c-cpp launchers accept `isolated` too; `plugin.py`'s
+      `== "process"` checks; the README's "Process isolation" section becomes "Isolated";
+      the corpus reports' titles;
+    - docs: ARCHITECTURE (`isolation: isolated  # isolated (default) | in-process`, the
+      `runner` row, Grading), GLOSSARY (Q16), the examples repo's `assignment.yml` files.
+- **Before the isolated mode ships (Q2, changed):** `tests/unit/` under `isolation: isolated`
+  **runs in-process, with a warning to staff**, replacing #22's "doesn't run unit tests yet":
   ```text
-  error: unit tests in `tests/unit/` can only run in-process for now
-    --> assignment.yml: testing.isolation
-    = note: in-process, the student's code could read these tests and change its own results
-    = help: write `isolation: in-process` to run them anyway; the isolated mode comes in pedagog-c-cpp 1.2
+  warning: unit tests in `tests/unit/` ran in-process, not isolated
+    --> assignment.yml: testing.isolation (isolated, the default)
+    = note: pedagog-c-cpp 1.1 can't run unit tests isolated yet, so the student's code could
+      read these tests and change its own results
+    = help: nothing to change: once the recipe moves to pedagog-c-cpp 1.2, a rebuild runs
+      them isolated. To grade in-process on purpose, write `isolation: in-process`
   ```
+  - **Where staff see it:** the framework reports the mode it actually ran in
+    (`results.yaml`, Q21). pedagog records it on the run and the build, and shows the
+    warning with the build's upload warnings (the staff build page, and `hammer upload`'s
+    output once validation reports) and the badge below. Intake alone can't know what a
+    framework can isolate.
 - **Instructors see it (Q4):**
   - the upload warning pedagog already gives (`jobs` intake), kept with the build;
   - a staff-only line in each run's `run.output`: "unit tests ran in-process: results could
     have been changed by the student's code";
   - an "In-process (insecure)" badge on the staff build page and on a run's details, from
-    the isolation every run already records (a generic platform change).
+    the isolation each run **actually ran in** (Q21; a generic platform change).
 - **Students see nothing (Q3):** no run note, no per-check mark. Telling them advertises
   that results are forgeable.
 - **Per-check ◐ marks** (Q191) are for single forgeable checks in the isolated mode; here
   everything is, so there are none.
 
+### Orchestrated by environment variables (Q11)
+
+- **pedagog sets, on every test container** (validation and grading), what the framework
+  should do; frameworks don't work out the purpose (no `/pedagog/solution` sniffing):
+  - `PEDAGOG_ISOLATION`: the mode for this run (the wire spelling, Q17). pedagog-pytest's
+    launcher already reads it as its default. It overrides the assignment's setting, so
+    the same image can be run either way (the cross-check, or an author trying a mode
+    locally);
+  - `PEDAGOG_CROSS_CHECK`: `on` or `off` (Q18).
+- **Who decides what:** jobs, per run:
+  - validation of the solution and of the starter (Q13): `on`, unless
+    `testing.cross_check.validation: false` (Q19);
+  - grading: `on` by default (Q12), unless `testing.cross_check.grading: false`;
+  - the framework cross-checks only what it can (unit tests with both modes available); for
+    anything else `on` does nothing.
+- **`--isolation`** is still passed, for frameworks that predate the variables.
+- **Platform change:** k8s `grade.rs` and `validate.rs` add the two variables; jobs picks
+  them per run; core gains `testing.cross_check` (Q19), stored with the build's settings;
+  tests. About 3 h (step P3).
+
 ### A run
 
 1. **Start:** the launcher passes `--isolation` to the plugin (today it prints a note and
    drops it). Options, the build and I/O tests are #19–#22's.
-2. **Each test file, one at a time (Q15):** `put` the test file and the shipped header into
-   the runner's folder; compile it (as `runner`, the student's language rules and flags, the
-   sanitized or optimized variant) and link it with the student's objects, minus the object
-   that defines `main` (the header provides `main`). Remove the source after compiling, and
-   the binary after its cases.
+2. **Compile the test files in parallel, each in a private view (Q15, changed):**
+   - **Why private:** a student header is compiled into every test's translation unit, so
+     it could `#include` or `#embed` another, hidden test file if the compiler could read
+     it.
+   - **How (Q22):** the root launcher starts a small pool of **compile servers** (4 on a
+     Pi), each the runner server (#20) as **its own uid**, with its own 0700 folder. Test
+     pods already have `SETUID`/`SETGID`; mount namespaces would need `CAP_SYS_ADMIN`,
+     which they don't.
+   - Each compile gets a slot: the grader `put`s only that test file, the shipped header,
+     and the student's headers and objects into the slot's folder; the slot compiles it
+     (the student's language rules and flags, the sanitized or optimized variant) and links
+     it with the student's objects, minus the object that defines `main` (the header
+     provides `main`).
+   - **The binary goes to the grader:** a new `take` request hands it back by file
+     descriptor (`SCM_RIGHTS`, as stdin already is); the grader keeps it in a grader-only
+     folder (0700), and the slot's folder is emptied.
+   - **Handed to the runner only while its cases run:** `put` into the runner's folder
+     before the file's first case, `remove` after its last.
+   - The student's own objects are compiled once, as `runner`, before the pool starts.
    - A missing student function is #21's friendly link error.
    - A name both define is a link error naming both ("your code defines `is_avl`, which the
      tests also define").
@@ -171,24 +238,38 @@ give the same results.
   | Where | When | A difference |
   | --- | --- | --- |
   | python-pytest CI: a corpus of test files × submissions (correct, wrong, crashing, throwing, timing out, forging) | every PR touching `c-cpp/` | fails CI; forging submissions are marked `differs` and must differ (the isolated mode catches them) |
-  | validation, on the solution (Q10, Q11) | every build with unit tests under `isolation: process` | a run error: the build isn't usable |
+  | validation, on the solution and the starter (Q10, Q13) | every build whose unit tests run isolated; pedagog sets `PEDAGOG_CROSS_CHECK=on` (Q11) | a run error: the build isn't usable |
   | hammer and `run-tests --cross-check` locally | when an author asks, e.g. over last term's submissions | printed |
-  | examples repo CI (plan #259) | changed examples, and weekly | through validation; plus the starter via hammer (Q13) |
-  | grading, sampled (Q12) | opt-in: `cross_check: { grading: 0.1 }`, default 0 | staff-only `run.output`; the student's result is the isolated one |
+  | examples repo CI (plan #259) | changed examples, and weekly | through validation, which now runs the starter too (Q13) |
+  | grading (Q12) | **every graded run, by default**; opt out with `testing.cross_check: { grading: false }` (Q19) | staff-only `run.output`; the student's result is the isolated one |
 
-- **Grading samples run after the graded run,** in a swept runner folder, and their results
-  never reach the student: in-process puts the whole test file in the runner's reach, so it
-  must not run before a run that counts.
+- **Grading's cross-check runs after the graded run,** in a swept runner folder, and its
+  results never reach the student: in-process puts the whole test file in the runner's
+  reach, so it must not run before a run that counts.
+- **Its cost (Q12):** each graded unit-test run also runs in-process, so grading takes about
+  twice as long on the Pis, from 1.2. The opt-out is the escape hatch (see Risks).
+- **The starter at validation (Q13, changed):** a platform change.
+  - After the solution's run, validation runs `run-tests --code /pedagog/starter` (the image
+    already has the starter) with `PEDAGOG_CROSS_CHECK=on`, uploading to its own key
+    (`results/<build uid>/starter.yaml`).
+  - **Its results aren't expected to pass.** They're kept on the build (a `starter_results`
+    column) and shown to staff on the build page ("the starter scores 0 / 40").
+  - **Only a cross-check difference fails validation** (Q10). A starter run that can't run
+    at all (exit 2) is a staff warning on the build page, not a failure (Q20).
+  - Every build with a starter gets the run, whatever the framework (Q20). About 5 h
+    (step P4).
 
 ### Interaction with pedagog and its docs
 
-- **pedagog stays framework-agnostic:** isolation is already a generic field; the badge reads
-  it. Nothing in the renderer, platforms or OS layers changes.
+- **pedagog stays framework-agnostic:** isolation is already a generic field; the two
+  environment variables (Q11), the starter's validation run (Q13) and the reported mode
+  (Q21) are generic too. Nothing in the renderer, platforms or OS layers changes.
 - **ARCHITECTURE:** the frameworks table says what `in-process` means per framework (Python:
   student modules in pytest's process, as `grader`; C/C++: tests compiled into the student's
   program, as `runner`); `c-cpp:1`'s row lists unit tests in-process from 1.1 and isolated
   from 1.2; the badge goes under results. The upload warning's text stays true.
-- **GLOSSARY (Q16):** add **In-process** and **Cross-check**.
+- **GLOSSARY (Q16):** add **Isolated**, **In-process** and **Cross-check** (done on this
+  branch).
 - **The C/C++ plan stays as written** (plans are a record); a pointer at its top names this
   plan, and its steps' new estimates live here.
 
@@ -198,8 +279,19 @@ give the same results.
   the platform's field already means, and the platform's warning and records would miss it.
 - **Per test file (an `insecure/` folder, or an option listing files):** finer, but a mix
   makes "is this assignment's grading trustworthy" harder to answer. Later, if asked.
-- **Run in-process silently under `isolation: process` until the isolated mode exists:**
-  an instructor who asked for isolation would get none.
+- **Run in-process silently under `isolation: isolated` until the isolated mode exists:**
+  an instructor who asked for isolation would get none without knowing. Q2 runs it with a
+  warning instead.
+- **Refuse unit tests under `isolated` until 1.2** (the first recommendation for Q2): honest,
+  but every unit-test assignment needs `in-process` written, then removed at 1.2.
+- **Keep the names `process` / `in-process`** (the first recommendation for Q1):
+  `process` reads as "a process" rather than "kept apart"; renamed to `isolated`.
+- **The framework works out the purpose** (`/pedagog/solution` as the code under test, the
+  first recommendation for Q11), or a `--purpose` flag: the framework would have to know
+  pedagog's stages. Environment variables let pedagog decide (Q11).
+- **Compile one test file at a time in the runner's folder** (the first recommendation for
+  Q15): simple, but slow on a Pi, and a student header still sees whatever the runner can.
+- **Mount namespaces per compile:** need `CAP_SYS_ADMIN`, which test pods don't have.
 - **One process for all cases:** a crash ends the run. **Fork per case inside one
   process:** saves an exec per case, but static state is shared and limits are per fork,
   not the runner server's.
@@ -210,8 +302,9 @@ give the same results.
 - **Ship the isolated mode only (the plan as written):** unit tests wait for the rewriter,
   and the rewriter has no oracle.
 - **Ship both together:** no earlier unit tests; same total work.
-- **Cross-check every graded submission:** doubles grading time, and undefined behaviour in
-  students' code makes false alarms.
+- **Cross-check graded runs only by opt-in sampling** (the first recommendation for Q12):
+  half the cost, but a rewriter bug reaches students unseen. The user chose on by default;
+  undefined behaviour in students' code can still make false alarms, which only staff see.
 - **A nonce on the report to make forging harder:** student code can read it from memory.
   It would look like security without being any.
 
@@ -221,64 +314,140 @@ Recommendations are worded so "yes" accepts.
 
 - **Q1. Selection:** select it with `testing.isolation: in-process`, the existing field?
   (Alternatives: a c-cpp option; per test file.) Recommended: yes.
+  - **Decided (2027-01-01), changed:** yes, `testing.isolation`, with the values renamed:
+    `isolated` (default) / `in-process`; `process` stays accepted as an old spelling. See
+    "Selection and visibility".
 - **Q2. `isolation: process` with unit tests, before the isolated mode ships:** a run error
   whose help says to write `isolation: in-process`? (Alternative: run in-process anyway, with
   a warning.) Recommended: yes, the error.
+  - **Decided (2027-01-01), changed:** warn and run in-process, not refuse. Staff are warned
+    at upload (with the upload's validation) and on the staff build page.
 - **Q3. Students:** students see nothing about in-process (no run note, no marks)?
   Tradeoff: honesty to students against advertising that results can be forged; Python's
   in-process tells them nothing either. Recommended: yes.
+  - **Decided (2027-01-01):** yes, students see nothing.
 - **Q4. Staff:** the existing upload warning, a staff-only `run.output` line, and an
   "In-process (insecure)" badge on the staff build page and run details? (Alternative: the
   warning only; the badge is about 1.5 h of web work.) Recommended: yes.
+  - **Decided (2027-01-01):** yes: the upload warning, the staff-only `run.output` line, and
+    the "In-process (insecure)" badge.
 - **Q5. Test names, points and visibility:** read them from the student's own binary
   (`--list`)? Its student code could change them, like everything else here. (Alternative:
   list from a build against the solution, as `grader`, so max points and visibility can't
   be forged; costs a compile of the solution and one more per test file, every run.)
   Recommended: yes, from the student's binary.
+  - **Decided (2027-01-01):** yes, from the student's binary. The user's reason a comparison
+    against a solution build isn't worth it: fields are dynamic anyway (`EACH` cases from
+    data, a max decided at run time, `AWARD`/`SET`), so the list can't be pinned before the
+    run; the test run itself produces it.
 - **Q6. The test API:** our own `pedagog.hpp`/`pedagog.h`, shared later with the validator?
   (Alternatives: doctest underneath; GoogleTest.) Recommended: yes.
+  - **Decided (2027-01-01):** yes, our own `pedagog.hpp`/`pedagog.h`, the surface already
+    decided in the C/C++ testing plan, shared with the isolated mode's validator.
 - **Q7. Crashes:** a process per case (`binary --case N`, run by the runner server with its
   limits), as the isolated mode does? (Alternatives: fork per case; one process.)
   Recommended: yes.
+  - **Decided (2027-01-01):** yes, a process per case.
 - **Q8. Releases:** keep #23's 1.0.0 as I/O only, release in-process as 1.1.0 and the
   isolated mode as 1.2.0? (Alternatives: fold in-process into 1.0.0, delaying the HSPT
   problems' release; both modes together in 1.1.0.) Recommended: yes.
+  - **Decided (2027-01-01):** yes: 1.0 I/O, 1.1 in-process, 1.2 isolated.
 - **Q9. Measurement helpers in 1.1** (counting, memory, leaks, timing, `EXPECT_SAME`,
   `expect_grows_like`, `guarded_arena`), in-process, so the AVL and allocator examples work
   then? (Alternative: wait for 1.2.) Recommended: yes.
+  - **Decided (2027-01-01):** yes, in 1.1.
 - **Q10. Validation:** cross-check every build whose unit tests run isolated, and fail
   validation on a difference? (Alternatives: a warning only, so a rewriter bug grades
   students wrongly but quietly; off.) Recommended: yes, fail.
+  - **Decided (2027-01-01):** yes, fail validation on any difference.
 - **Q11. Knowing it's validation:** the framework cross-checks when the code under test is
   `/pedagog/solution`? (Alternative: a generic `--purpose validation` flag from pedagog, a
   platform change of about 1 h.) Recommended: yes.
+  - **Decided (2027-01-01), changed:** pedagog orchestrates through **environment variables**
+    it sets per run (the isolation mode, as an override, and whether to cross-check);
+    frameworks don't detect purpose. See "Orchestrated by environment variables"; names in
+    Q18.
 - **Q12. Grading:** an opt-in option, `cross_check: { grading: <fraction> }`, default 0,
   run after the graded run and never shown to students? (Alternatives: always on during the
   beta; never.) Recommended: yes.
+  - **Decided (2027-01-01), changed:** **on by default**, with an opt-out. The cost (about 2×
+    grading time on the Pis, from 1.2) is a risk; the opt-out is the escape hatch. Where the
+    opt-out lives: Q19.
 - **Q13. The starter:** cross-check the starter only in hammer and the examples repo's CI,
   not in validation (which runs only the solution)? (Alternative: validation also runs the
   starter, a platform change.) Recommended: yes.
+  - **Decided (2027-01-01), changed:** validation **also runs the starter** and cross-checks
+    it (a platform change). See "The starter at validation" and Q20.
 - **Q14. After 1.2:** keep in-process as a supported mode for tests the rewriter refuses?
   (Alternative: deprecate it once the isolated mode covers enough.) Recommended: yes.
+  - **Decided (2027-01-01):** yes, keep in-process supported.
 - **Q15. Exposure:** compile and run one test file at a time in the runner's folder,
   removing its source and binary afterwards, so a case can read only its own file?
   (Alternative: compile all in parallel first, faster on a Pi, but any case can read every
   test file's binary, hidden tests included.) Recommended: yes; parallel compiles only if a
   Pi measurement says it's too slow (Q176).
+  - **Decided (2027-01-01), changed:** compile **in parallel**, each in a private folder that
+    sees only its own test file, the header and the student's headers; binaries go to a
+    grader-only folder and reach the runner only while their cases run. How: Q22.
 - **Q16. Glossary:** add **In-process** ("tests that run in the student's own process, so its
   code could read them and change its results; staff are warned") and **Cross-check**
   ("running the same tests on the same code in-process and isolated, and requiring the same
   results")? Recommended: yes.
+  - **Decided (2027-01-01):** yes, all three (**Isolated** too, for the rename); added to
+    GLOSSARY.md on this branch.
+- **Q17. The wire spelling:** keep passing `process` to frameworks (`--isolation` and
+  `PEDAGOG_ISOLATION`) while `isolated` is what authors write and staff see? Released
+  pedagog-pytest launchers take only `process`/`in-process`, and stored builds bake them
+  in; frameworks accept `isolated` too from their next releases. (Alternative: pass
+  `isolated` only to framework releases whose recipe says they take it.) Recommended: yes.
+- **Q18. The variables' names:** `PEDAGOG_ISOLATION` (`process` or `in-process`; pedagog-pytest
+  already reads it) and `PEDAGOG_CROSS_CHECK` (`on` or `off`), set on every test container,
+  winning over the framework's own options? Recommended: yes.
+- **Q19. Where the opt-outs live:** in pedagog, as `testing.cross_check: { grading: false }`
+  (and `validation: false`, for a misfiring rewriter), beside `isolation` and stored with the
+  build, since pedagog now decides and the framework only reads the variable? (Alternative:
+  a framework option, which pedagog can't read.) Recommended: yes.
+- **Q20. The starter's validation run:** for every build with a starter, whatever the
+  framework; its results are kept and shown to staff but never expected to pass; only a
+  cross-check difference fails validation, and a starter run that can't run at all (exit 2)
+  is a staff warning? Recommended: yes.
+- **Q21. The mode a run actually used:** the framework reports it in `results.yaml`
+  (`run.isolation`, with a reason when it isn't what was asked), and pedagog records it per
+  run and build and warns and badges from it, since intake can't know what a framework can
+  isolate? Recommended: yes.
+- **Q22. Private compile views:** a pool of compile servers (4 on a Pi), each the runner server
+  as its own uid in its own 0700 folder, started by the root launcher, with a new `take`
+  request returning the binary by file descriptor? (Alternative: mount namespaces, which
+  need `CAP_SYS_ADMIN`; test pods have only `SETUID`, `SETGID`, `CHOWN`, `FOWNER`,
+  `DAC_OVERRIDE` and `KILL`.) Recommended: yes.
+
+## Risks
+
+- **Grading takes about twice as long** from 1.2, with the cross-check on by default (Q12):
+  every graded unit-test run also runs in-process. On the Pis that doubles the queue at a
+  deadline. The opt-out (`testing.cross_check: { grading: false }`) is the escape hatch;
+  measure in the burn-in (#166).
+- **False alarms in grading:** undefined behaviour in a student's code can make the modes
+  differ. Only staff see it; the student's result is the isolated one.
+- **The starter's validation run** adds a run per build (Q13, Q20).
+- **In-process under `isolated` (Q2):** until 1.2, an author who leaves the default gets
+  in-process grading. The warning and the badge say so.
+- **The rename** touches stored rows (a migration) and the wire to frameworks (Q17).
 
 ## Rollback
 
-- **Opt-in:** only assignments that write `isolation: in-process` and have `tests/unit/`
-  use it. Reverting the in-process PRs brings back #22's refusal.
+- **In-process:** assignments that write `isolation: in-process`, or (until 1.2) leave the
+  default and have `tests/unit/` (Q2), use it. Reverting the in-process PRs brings back
+  #22's refusal.
 - **Releases:** 1.1.0 can't be unpublished; the recipe goes back to 1.0.0, and assignments
   using unit tests get the refusal at their next build.
-- **The cross-check:** `run-tests` takes `--no-cross-check`, and the framework option
-  `cross_check: { validation: false }` turns it off for one assignment if it misfires; a
+- **The cross-check:** `testing.cross_check: { validation: false, grading: false }` turns it
+  off for one assignment if it misfires (pedagog then sets `PEDAGOG_CROSS_CHECK=off`); a
   revert removes it without touching either mode.
+- **The rename:** the down migration writes `'process'` back and restores the old `CHECK`s;
+  the aliases mean either spelling parses.
+- **The starter's run:** reverting P4 stops it; the `starter_results` column is dropped by the
+  down migration.
 - **The badge:** a web-only revert.
 
 ## Steps (PRs)
@@ -291,15 +460,20 @@ python-pytest #19–#23 and 8 is recipes #31, all open, and unchanged here.
 | # | Repo, branch | What | Hours |
 | --- | --- | --- | --- |
 | A1 | python-pytest `feat/c-cpp-unit-header` | `pedagog.hpp`: registration, test, rubric, part and `EACH` macros, options, checks and values, floats, predicates, exceptions, scoring calls, `INSECURE_` spellings, seeded `rand`/`time`, the report, `--list`, `--case N`; tests of the header itself | 5 |
-| A2 | python-pytest `feat/c-cpp-in-process` | isolation to the plugin; Q2's error; per file put, compile, link (no `main` object), list, items; a process per case; report → `scoring.py`; missing `end`; crashes in tests vs student code; name clashes; staff `run.output` line; one file at a time | 4 |
+| A2 | python-pytest `feat/c-cpp-in-process` | isolation to the plugin (from `PEDAGOG_ISOLATION` too); Q2's warn-and-run-in-process; the mode it ran in, in `results.yaml` (Q21); compile slots as their own uids, `take`, parallel compiles, grader-only binaries handed over per file (Q15, Q22), with a test that one slot can't read another's folder and that a student header's `#embed` of another test fails; link (no `main` object), list, items; a process per case; report → `scoring.py`; missing `end`; crashes in tests vs student code; name clashes; staff `run.output` line | 7 |
 | A3 | python-pytest `feat/c-cpp-in-process-c` | `pedagog.h`: `_Generic` values, constructor registration, `EXPECT_EQ_N`, `EXPECT_ABORTS`/`EXITS` by fork, `REQUIRE_` by `longjmp` | 3 |
 | A4 | python-pytest `feat/c-cpp-measure` | the C/C++ plan's step 16, in-process: counting, memory, leaks, timing, `expect_grows_like`, `guarded_arena`, the reference run and `EXPECT_SAME`, valgrind | 4 |
 | A5 | python-pytest `chore/c-cpp-1.1.0` | README's unit-test sections from the draft, with "In-process (insecure)"; release 1.1.0 | 1 |
 | A6 | recipes | `pedagog-c-cpp:1` at 1.1.0 | 0.5 |
 | A7 | examples (plan #259) | `avl-cpp` and `allocator-c`, with `isolation: in-process` | 2 |
-| A8 | pedagog `feat/in-process-badge` | the staff badge; ARCHITECTURE and GLOSSARY; a pointer atop the C/C++ plan; submodule bumps; the kind e2e grades `avl-cpp` in-process (passing, crashing, non-compiling, and a forging submission that passes, as documented) | 3 |
+| A8 | pedagog `test/in-process-e2e` | ARCHITECTURE; a pointer atop the C/C++ plan; submodule bumps; the kind e2e grades `avl-cpp` in-process (passing, crashing, non-compiling, and a forging submission that passes, as documented), and the same assignment under the default `isolated` with the warning | 1.5 |
+| P1 | pedagog `refactor/isolated` | the rename (Q1/Q2): core's `Isolation` and aliases, problem messages, describe, the store migration and `.sqlx`, jobs' texts and testdata, k8s's wire spelling (Q17), tests; ARCHITECTURE, GLOSSARY | 3 |
+| P2 | python-pytest `feat/isolated-spelling` | both launchers accept `isolated`; `plugin.py`; README "Isolated"; corpus titles; a patch release of each | 1 |
+| P5 | pedagog `feat/ran-in-process` | `run.isolation` read from `results.yaml` (Q21), recorded per run and build (migration), the warning with the build's upload warnings and in `hammer upload`, and the "In-process (insecure)" badge on the staff build page and run details | 2.5 |
 
-About **22.5 hours** to graded unit tests, after the open stack merges.
+About **30.5 hours** to graded unit tests, after the open stack merges (was 22.5: +3 A2's
+parallel private compiles, the fallback and the reported mode; +6.5 the platform's P1, P2
+and P5; −1.5 A8, whose badge moved to P5).
 
 ### Isolated mode and the cross-check (pedagog-c-cpp 1.2.0)
 
@@ -314,18 +488,22 @@ The C/C++ plan's steps, re-estimated:
 | 14 | `feat/c-cpp-orchestrate` | report → `scoring.py`, crashes and stdout exist (A2); left: per-case pairs, CPU pinning, validator compiles | 3 (5) |
 | 15 | `feat/c-cpp-c` | the C header exists (A3); left: remote pointers, `goto` events, structs | 3 (5) |
 | 16 | `feat/c-cpp-measure` | done in A4; left: the runner side's `insecure` message and `EXPECT_SAME` through the validator | 1.5 (4) |
-| B1 | new: `feat/c-cpp-cross-check` | both modes, pairing, the allowed differences, the repeat for nondeterminism, the error, `--cross-check`, validation by default, the grading option and its ordering | 4 |
+| B1 | new: `feat/c-cpp-cross-check` | both modes, pairing, the allowed differences, the repeat for nondeterminism, the error, `PEDAGOG_CROSS_CHECK` (Q11), grading's run after the graded one | 4 |
+| P3 | pedagog `feat/test-env` | `PEDAGOG_ISOLATION` and `PEDAGOG_CROSS_CHECK` on every test container (k8s `grade.rs`, `validate.rs`), chosen by jobs per run; `testing.cross_check` in core with friendly errors, stored with the build's settings (Q19); tests | 3 |
+| P4 | pedagog `feat/validate-starter` | the starter's validation run (Q13, Q20): a second run after the solution's, its own results key, `starter_results` on the build (migration), settling it, the staff build page's line and warning; tests; the kind e2e's validation shows a starter | 5 |
 | B2 | new: `test/c-cpp-corpus` | the corpus and its CI job, with `differs` for forging submissions; steps 11–16 add their cases within their own hours | 3 |
 | 17 | `feat/c-cpp-release` | 1.2.0 | 3 |
 | 18 | recipes | libclang 18; the examples exist (A7): drop their `isolation: in-process` | 1.5 (3) |
 | 19 | pedagog `test/c-cpp-e2e` | the e2e exists (A8); add the isolated mode, with the forging submission failing | 2.5 (3) |
 
-About **51.5 hours** for the isolated mode and the cross-check.
+About **59.5 hours** for the isolated mode and the cross-check (was 51.5: +3 P3, +5 P4; B1
+trades the grading option, now P3's, for reading the variable).
 
 ### Totals
 
-- **About 74 agent hours** after the open stack, against 56 for steps 10–19 as planned:
-  +18 for the in-process mode (22.5), the cross-check (7) and the shared work moved earlier
-  (−11.5).
-- **Graded unit tests after about 22.5 hours** instead of about 56.
+- **About 90 agent hours** after the open stack (was 74): 30.5 to graded unit tests (A1–A8,
+  P1, P2, P5) and 59.5 for the isolated mode and the cross-check (steps 10–19, B1, B2, P3,
+  P4), against 56 for steps 10–19 as planned. The platform's changes (P1–P5) are 14.5 of
+  it.
+- **Graded unit tests after about 30.5 hours** instead of about 56.
 - The HSPT problems (I/O only) are unaffected.
