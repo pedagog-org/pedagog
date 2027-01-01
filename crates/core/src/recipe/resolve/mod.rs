@@ -1629,7 +1629,7 @@ mod tests {
         for present in [
             "# ----- Platform: workspace -----",
             "# Install code-server",
-            "# ----- Toolchain: python:3.12 -----",
+            "# ----- Toolchain: python:3.12 (required by pedagog-pytest:2) -----",
             "# Install pedagog-pytest 2",
             "COPY starter/ /pedagog/starter/",
             "ENTRYPOINT [\"/usr/local/bin/pedagog-start\"",
