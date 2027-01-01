@@ -422,6 +422,12 @@ works before the push.
   - (c) (a) on PRs and (b) weekly: about 5.5 agent hours;
   - any of them can add a weekly arm64 run on GitHub's free arm64 runners for public repos
     (step 2 checks they're offered to the org), about 0.5 h more.
+  - Answered 2026-12-23 (PR comment): (a), docker on a standard runner through
+    `cargo xtask validate`, with a weekly arm64 run.
+  - Changed 2026-12-30 (the user): podman, not docker. `docker build` can't mount
+    `/pedagog/recipes` and `/pedagog/ingredients` during the build, as Kaniko and
+    `podman build --volume` do. The step 2 spike found podman on the x86-64 (5.7.0) and arm64
+    (4.9.3) runners, and both built and validated an example. The rest of (a) stands.
 - **Q18. Which pedagog examples CI builds against:**
   - pedagog `main` by default, and a `pedagog-ref` dispatch input for a PR that needs an
     unmerged pedagog branch, such as a breaking schema change (recommended);
