@@ -2,7 +2,7 @@
 
 Step 10 of [workspace sessions](2026-12-15-workspace-sessions.md), rechecked against main on 2026-12-29 and replanned here. The old step 10 points to this plan.
 
-- **Status:** Q1–Q13 decided 2027-01-01 (under each question). Q6, Q9 and Q12 changed the design; Q14–Q17 are new, each with a recommended answer. Nothing here is implemented.
+- **Status:** decided, ready to implement. Q1–Q17 decided 2027-01-01 (under each question); Q6, Q9 and Q12 changed the design. Nothing here is implemented.
 - **Covers:**
   - the old step 10 (the VS Code extension);
   - #254 (close the older VS Code window) and its comment (move the open tab to the assignment page when the session ends);
@@ -88,13 +88,15 @@ Step 10 of [workspace sessions](2026-12-15-workspace-sessions.md), rechecked aga
 - **Saving first (Q6):** at every session end, before that stop's copy:
   - the attempt ending (`pedagog end`, the time, staff's End): before the final copy;
   - Stop for later: before its last checkpoint (Q14);
-  - the idle stop: before its last checkpoint.
+  - the idle stop: before its last checkpoint;
+  - staff's Restart: before the old pod is deleted (Q16). No checkpoint: the files stay on the volume for the new pod.
   - The keeper raises `save` on every live window (stream open), waits for each ack, up to 5 s, then takes the copy.
   - The end's save comes up to about 2 s after the end (the controller's tick; the stream adds no wait). It saves what was typed by then.
-  - **Submits never save.** A submit takes the files as they are on disk (Q15 asks whether the extension says so).
+  - **Submits never save.** A submit takes the files as they are on disk. The extension warns about unsaved editors at a submit, without saving (Q15).
   - **The idle stop with the tab closed** (the usual case) has no page to save from: an extension host whose tab has gone can't reach the editors, so the 5 s wait runs out and the checkpoint goes on. It matters after an unanswered "Still working?", where the tab is open.
-  - Staff's Restart and a lost pod aren't covered: see Q16.
+  - A lost or failed pod isn't covered: nothing is left to save from.
 - **Stop for later's last checkpoint (Q14):** the controller holds a staff-stopped pod for a last checkpoint as it does an idle one (`awaiting_checkpoint` takes `stop_reason IN ('idle', 'stopped')`), and the keeper takes it on either.
+- **Restart's save (Q16):** when a session stops as `restarted`, the keeper raises `save` and the controller waits for the acks (up to 5 s) before deleting the old pod.
 - **"Still working?" (Q7):** in an untimed session, the daemon asks every hour since the last answer. Until one comes, it stops passing code-server's heartbeat on. The controller's existing 10-minute idle stop then stops the session, with its last checkpoint.
 - **What's submitted (Q8):**
   - The controller passes the build's `submission:` rules to the daemon (`PEDAGOG_SUBMISSION_RULES`, JSON, beside `PEDAGOG_SUBMISSION_DIR`).
@@ -127,6 +129,12 @@ Step 10 of [workspace sessions](2026-12-15-workspace-sessions.md), rechecked aga
     - the receipt after a submit.
   - **Explorer marks:** a file decoration for each file: submitted, saved only, or not saved. It's refreshed on save, debounced, from `/v1/submit/preview`.
   - **The submit quick pick:** the preview's counts, then Submit or Submit and end.
+  - **Unsaved editors at a submit (Q15):** the quick pick and the sidebar's Submit add a line when open editors have unsaved changes, without saving:
+
+    ```text
+    2 files have unsaved changes: main.c, list.h
+      The submission takes them as last saved. Save them first (Ctrl+S) to include your changes.
+    ```
 - **Restore (Q10):** it runs `/opt/pedagog/bin/pedagog restore … --yes` after its own confirm, reusing step 9's tested apply.
 - **Delivery (Q1):**
   - The `pedagog/daemon` image builds the VSIX's folder. Its build stage adds `wasm32-unknown-unknown` and the wasm-bindgen CLI pinned to `Cargo.lock`'s version.
@@ -215,6 +223,7 @@ Each has a recommended answer.
 - **Q14. Does staff's Stop for later get a last checkpoint, as the idle stop does?** (New, from Q6.)
   - **Recommended:** yes. The controller holds the pod for it, as for idle (`awaiting_checkpoint` takes `stopped` too), so the save lands in a checkpoint as well as on the volume.
   - **Or:** hold the pod only for the save (up to 5 s), no checkpoint. The volume keeps the files for Continue, but a lost volume loses what changed since the last checkpoint.
+  - **Decided (2027-01-01):** yes, hold the pod for a last checkpoint, as for idle (`awaiting_checkpoint` takes `stopped` too).
 - **Q15. With submits never saving, should the extension say when open editors have unsaved changes?** (New, from Q6.)
   - **Recommended:** yes. The quick pick and the sidebar's Submit add a line, without saving:
 
@@ -224,12 +233,15 @@ Each has a recommended answer.
     ```
 
   - **Or:** say nothing, as `pedagog submit` in a terminal can't either.
+  - **Decided (2027-01-01):** yes, warn without saving, with the wording above (see Design, "The extension").
 - **Q16. Should staff's Restart save editors too, before the old pod goes?** (New, from Q6: a restart also ends a session. A lost or failed pod can't: nothing is left to save from.)
   - **Recommended:** yes. The keeper raises `save` when its session stops as `restarted`, and the controller waits for it (up to 5 s) before deleting the pod. The files stay on the volume for the new pod, so no checkpoint is needed.
   - **Or:** no. A restart loses unsaved editors, as a reload would.
+  - **Decided (2027-01-01):** yes. The controller waits up to 5 s for the save before deleting the old pod.
 - **Q17. May the daemon add `futures` (already a workspace dependency; the api's SSE routes use it) for its SSE route's `Stream`?** (New, from Q9.)
   - **Recommended:** yes. axum's `Sse` takes a `futures` `Stream`, and the daemon has no crate that names one today.
   - **Or:** `tokio-stream`, a new workspace dependency, for the same.
+  - **Decided (2027-01-01):** yes, `futures`.
 
 ## Rollback
 
@@ -239,6 +251,7 @@ Each has a recommended answer.
 - **The daemon and api:**
   - the new local routes and stream fields are additive;
   - Stop for later's last checkpoint (Q14) is a wider `WHERE` in `awaiting_checkpoint`; reverting it deletes a stopped pod at once again;
+  - Restart's wait for the save (Q16) is a hold of up to 5 s before the delete; reverting it deletes the old pod at once again;
   - an older extension ignores fields it doesn't know;
   - reverting the PR removes them, and the extension then shows its "close this tab" fallback.
 - **The extension:**
@@ -258,15 +271,15 @@ Estimates are agent hours. Each PR has its tests, and each updates `docs/ARCHITE
    - release `v4.151.0-pedagog.2` per `PEDAGOG-RELEASING.md` (audit, CodeQL, Trivy);
    - recipes: the new sha256s and `CS_VER`, merged by merge commit. Q13's check is done in this pod;
    - pedagog: bump `recipes`.
-2. **10b. The daemon and api for the extension** (`feat/session-windows`), **10.5 h** (was 8; +1.5 SSE, +1.5 the saves at each end and Stop for later's checkpoint, −0.5 no save before submits):
+2. **10b. The daemon and api for the extension** (`feat/session-windows`), **11 h** (was 8; +1.5 SSE, +1.5 the saves at each end and Stop for later's checkpoint, +0.5 Restart's save, −0.5 no save before submits):
    - **core:** the SSE `Parser` moves from `crates/daemon/src/stream.rs` to core, for the daemon and the extension;
-   - **daemon:** `futures` for the SSE `Stream` (Q17); windows (register, the SSE events route, ack, forget 30 s after the stream closes; the newest wins; a pending directive resent on reconnect); `save` before the final copy and each last checkpoint (5 s at most); "Still working?" withholding the heartbeat; `GET /v1/submit/preview`;
-   - **jobs and store:** Stop for later held for a last checkpoint (Q14); Restart waits for the save (Q16; +0.5 h if accepted);
+   - **daemon:** `futures` for the SSE `Stream` (Q17); windows (register, the SSE events route, ack, forget 30 s after the stream closes; the newest wins; a pending directive resent on reconnect); `save` before the final copy, each last checkpoint and a restart's delete (5 s at most); "Still working?" withholding the heartbeat; `GET /v1/submit/preview`;
+   - **jobs and store:** Stop for later held for a last checkpoint (Q14); Restart waits up to 5 s for the save before deleting the old pod (Q16);
    - **api:** `page` and `warnings` in the stream's `state`;
    - **jobs and k8s:** `PEDAGOG_SUBMISSION_RULES` for the daemon;
    - **tests:**
-     - daemon unit tests: a newer window tells the older to close; a reload re-registers; a forgotten window; a reconnect gets `state` and the pending directive again; a save waits for acks, then times out; each end (ended, stopped, idle) saves before its copy, and a submit doesn't; "Still working?" withholds then resumes the heartbeat; the preview's three classes and a missing required file;
-     - store and jobs tests: a staff-stopped pod is held for its last checkpoint;
+     - daemon unit tests: a newer window tells the older to close; a reload re-registers; a forgotten window; a reconnect gets `state` and the pending directive again; a save waits for acks, then times out; each end (ended, stopped, idle) saves before its copy, a restart saves before the delete, and a submit doesn't; "Still working?" withholds then resumes the heartbeat; the preview's three classes and a missing required file;
+     - store and jobs tests: a staff-stopped pod is held for its last checkpoint; a restarted pod is held for the save, then deleted after 5 s at most;
      - api tests: `page`, including a restart's `?launch=open`;
      - a k8s test for the env var.
 3. **10c. The extension, its delivery, and leaving** (`feat/vscode-extension`), **13.25 h** (was 10; +1.5 the SSE client, +0.25 `isBuiltin`, +1.5 Q12's e2e checks):
@@ -282,10 +295,10 @@ Estimates are agent hours. Each PR has its tests, and each updates `docs/ARCHITE
        - a second `?launch=open` tab closes, or moves, the first;
        - a staff restart reopens VS Code;
        - Q12: the Extensions view shows no Disable and no Uninstall for Pedagog; Disable All leaves it running; a tab opened with `?payload=[["disableExtensions","true"]]` still runs it; and the e2e records whether it can still disable it by any means it has (the docs say what it finds).
-4. **10d. The student's UI in VS Code** (`feat/vscode-sidebar`), **14 h** (+0.5 if Q15's unsaved line is accepted):
-   - **pieces:** the status bar clock and logo; the sidebar (clock, Submit, Submit and end, results, submissions, Restore, What's submitted, terminal records' disclosure); notifications for notices, warnings and "Still working?"; the receipt; Explorer marks; the submit quick pick;
+4. **10d. The student's UI in VS Code** (`feat/vscode-sidebar`), **14.5 h** (+0.5 for Q15's unsaved line):
+   - **pieces:** the status bar clock and logo; the sidebar (clock, Submit, Submit and end, results, submissions, Restore, What's submitted, terminal records' disclosure); notifications for notices, warnings and "Still working?"; the receipt; Explorer marks; the submit quick pick, with the unsaved-editors line (Q15);
    - **tests:**
-     - Rust unit tests for the clock's text, warning times and marks;
+     - Rust unit tests for the clock's text, warning times, marks and the unsaved-editors line;
      - wasm tests for the sidebar's states;
      - kind e2e: Submit from the sidebar gives a receipt and a graded result; + time from the api shows a notice; a policy-locked setting (the terminal profile) can't be changed in a real session (Q22, decided with 8c).
 5. **10e. Docs** (`docs/sessions-extension`), **4 h:**
@@ -293,4 +306,4 @@ Estimates are agent hours. Each PR has its tests, and each updates `docs/ARCHITE
    - `docs/notes/code-server.md`, which still shows the old flags, the old `editor.extensions` keys and the nologin terminal;
    - the student docs on what the sidebar's marks mean.
 
-**Total: about 48.75 agent hours** (was 42; +0.5 each if Q15 and Q16 are accepted). 10a and 10b can run in parallel. 10c needs both; 10d needs 10c; 10e is last.
+**Total: about 49.75 agent hours** (was 42; includes +0.5 each for Q15 and Q16). 10a and 10b can run in parallel. 10c needs both; 10d needs 10c; 10e is last.
