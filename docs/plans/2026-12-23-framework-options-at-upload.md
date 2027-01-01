@@ -1,6 +1,13 @@
 # Refuse unknown framework options at upload (#260)
 
-- **Status:** draft, for review. Nothing here is implemented.
+- **Status:** superseded by #278 (instructor authoring,
+  `docs/plans/2026-12-29-instructor-authoring.md`); its remaining work is #278's step 5.
+  Questions decided 2027-01-01 (below). Kept as a historical record; nothing here is
+  implemented.
+- **What replaces option A:** each framework's `options.schema.json`, found through its
+  helper recipe's `schemas:`, checked by a small walker in core for names and `enum`s only,
+  with this plan's friendly messages (#278, "Framework schemas: written once, by the
+  framework"). This plan's `options:` recipe syntax is dropped.
 - **Issue:** #260. Found while releasing pedagog-pytest 3.2.0 (recipes#49).
 - **Changes an earlier decision:** Q179 in `2026-12-21-cpp-testing.md` says the platform
   "doesn't interpret" options. Here the platform still writes them unread to
@@ -22,7 +29,11 @@
   unknown toolchain or a framework no toolchain offers, with `help:` lines (CLAUDE.md's
   friendly-error rule), in all three places at once.
 
-## Recommendation (option A)
+## Recommendation (option A, superseded by #278)
+
+- **Superseded:** the `options:` recipe syntax below is dropped. #278 reads the framework's
+  own `options.schema.json` instead; the checks (names, fixed choices) and the messages below
+  carry over.
 
 The helper's recipe declares its options' **names**, and the **allowed values** where an
 option is a fixed choice. `resolve` checks `testing.framework.options` against them. Types,
@@ -82,7 +93,7 @@ options:
 | A+. A plus types, ranges, `auto`-or-list, nullable | Catches nearly everything at upload | Copies the checker's rules into a pedagog vocabulary (+3–4 h); disagreements refuse valid uploads |
 | B. Each release ships a JSON Schema, pinned in the recipe and checked by core | One source of truth | New dependency (a JSON Schema crate); generic messages that break the friendly-error rule; intake doesn't have release assets (they're fetched at build) |
 | C. `hammer` runs the framework's checker locally | Exactly the framework's answer | Needs Python and the package, or a built image (slow); web uploads still unchecked |
-| D. A build step runs the framework's checker (`run-tests --check-options`) after writing `framework.yaml` | Exactly the framework's answer; no list to keep in step; catches types too | After upload, in the build log; not in `hammer plan`; each framework adds the flag. A good follow-up (Q7) |
+| D. A build step runs the framework's checker (`run-tests --check-options`) after writing `framework.yaml` | Exactly the framework's answer; no list to keep in step; catches types too | After upload, in the build log; not in `hammer plan`; each framework adds the flag. A good follow-up (Q7): #283 |
 | E. Do nothing | No work | Assignments without a solution fail at a student's first grading |
 
 ## Open questions
@@ -92,23 +103,44 @@ Each is worded so that "yes" accepts the recommendation.
 - **Q1:** Take option A: the helper's recipe declares its options, and `resolve` checks them,
   so `hammer plan`, `hammer upload` and jobs' intake refuse bad ones? The framework's own
   check stays. This amends Q179 (the platform reads names, still writes the options unread).
+  - **Decided (2027-01-01):** settled by #278: the check happens at upload, as here, but it
+    reads the framework's `options.schema.json` through the helper recipe's `schemas:`, not an
+    `options:` block (#278's "Framework schemas" section; its decisions Q4 and Q5).
 - **Q2:** Check names (nested too) and `one-of` choices only, and leave types, ranges and
   rules between options to the framework at validation?
+  - **Decided (2027-01-01):** settled by #278: the core walker checks names and `enum`s only
+    (#278's "Framework schemas" section, "Read by three things").
 - **Q3:** A helper recipe without `options:` isn't checked (as today), and `options: {}`
   means "takes none"?
+  - **Decided (2027-01-01):** yes. A framework with no options schema isn't checked, as today.
+    (An options schema that takes none does what `options: {}` would have.)
 - **Q4:** Declare `options: {}` on pedagog-pytest 1, 2 and 3? (1 and 2 ignore options; 3.2.0
   refuses them.)
+  - **Decided (2027-01-01):** settled by #278: python-pytest ships an `options.schema.json` for
+    pedagog-pytest that takes none (#278's "Framework schemas" section).
 - **Q5:** Report every problem in one go, as c-cpp's checker does, rather than stop at the
   first?
+  - **Decided (2027-01-01):** settled by #278: the walker uses this plan's friendly messages,
+    every problem at once (#278's "Framework schemas" section; its decision Q5).
 - **Q6:** Guard against drift with a test in python-pytest: a committed `c-cpp/options.yaml`
   (in the recipe's syntax) must match the checker's `NAMES`, `DEFAULT_NAMES` and choices. The
   recipe copies that file's block, and the recipes bump PR is where they're compared.
+  - **Decided (2027-01-01):** settled by #278: a test-only Python `jsonschema` test in
+    python-pytest keeps each schema's names and enums equal to the parser's, plus a corpus
+    of valid and invalid option sets (#278's "Framework schemas" section; its decision Q6).
+    No `c-cpp/options.yaml`.
 - **Q7:** Leave option D (a build step running the framework's checker) for a follow-up issue,
   not this one?
+  - **Decided (2027-01-01):** yes. Filed as #283, "A build step runs the framework's own
+    options checker (--check-options)".
 - **Q8:** Don't re-check assignments already uploaded (no sweep). They're checked again on
   their next upload.
+  - **Decided (2027-01-01):** yes. No sweep of existing builds.
 
 ## Risks
+
+- **Superseded:** the risks below were for option A. Under #278 there's still a second list
+  (the schema beside the parser), guarded by python-pytest's `jsonschema` test.
 
 - **Two lists of names.** A c-cpp release that renames an option without updating the
   recipe would make pedagog refuse the new name. Q6's test and the bump PR catch it.
@@ -124,6 +156,9 @@ Each is worded so that "yes" accepts the recommendation.
 - **No data changes,** so there's nothing to migrate back.
 
 ## Steps
+
+- **Superseded:** these steps aren't done. The upload check is #278's step 5
+  (`feat/instance-schema`); option D is #283. Kept as the original estimate.
 
 | # | Where | What | Agent hours |
 | --- | --- | --- | --- |
