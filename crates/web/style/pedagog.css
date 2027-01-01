@@ -302,10 +302,10 @@ textarea.input { height: auto; min-height: 88px; padding: 10px 12px; line-height
 
 /* ---------- tests ---------- */
 .tests { border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); overflow: hidden; }
-.tests-head { display: grid; grid-template-columns: 20px minmax(0, 1fr) 110px 70px; gap: 12px; padding: 8px 16px; background: var(--surface-2); border-bottom: 1px solid var(--border); font-size: 12.5px; color: var(--text-2); font-weight: 500; }
+.tests-head { display: grid; grid-template-columns: 20px minmax(0, 1fr) 124px 70px; gap: 12px; padding: 8px 16px; background: var(--surface-2); border-bottom: 1px solid var(--border); font-size: 12.5px; color: var(--text-2); font-weight: 500; }
 .test { border-bottom: 1px solid var(--border); }
 .test:last-child { border-bottom: 0; }
-.test > summary { list-style: none; display: grid; grid-template-columns: 20px minmax(0, 1fr) 110px 70px; gap: 12px; align-items: center; padding: 11px 16px; cursor: pointer; }
+.test > summary { list-style: none; display: grid; grid-template-columns: 20px minmax(0, 1fr) 124px 70px; gap: 12px; align-items: center; padding: 11px 16px; cursor: pointer; }
 .test > summary::-webkit-details-marker { display: none; }
 .test > summary:hover { background: var(--row-hover); }
 .test > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
@@ -601,7 +601,7 @@ svg.i-xs { width: 12px; height: 12px; vertical-align: -1px; }
 .pbar > span { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
 .pbar.lg { width: 100%; height: 8px; }
 .pbar.none { background: repeating-linear-gradient(45deg, var(--surface-3) 0 4px, var(--surface-2) 4px 8px); }
-.kv dt { display: inline-flex; align-items: center; gap: 6px; }
+.kv dt { display: inline-flex; align-items: center; align-self: start; gap: 6px; }
 .pk-scores dt.on { color: var(--text); font-weight: 500; }
 .missed { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .missed li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; padding: 6px 8px; background: var(--surface-2); border-radius: var(--r-md); }
@@ -640,7 +640,7 @@ svg.i-xs { width: 12px; height: 12px; vertical-align: -1px; }
 .stg-note { padding: 0 10px 0 36px; display: inline-flex; align-items: center; gap: 2px; }
 .chev-r { display: inline-flex; color: var(--text-3); transition: transform .15s; }
 .chev-r.rot, .staff-card[open] > summary .chev-r { transform: rotate(90deg); }
-.test.flat .tsum { display: grid; grid-template-columns: 20px minmax(0, 1fr) 110px 70px; gap: 12px; align-items: center; padding: 11px 16px; }
+.test.flat .tsum { display: grid; grid-template-columns: 20px minmax(0, 1fr) 124px 70px; gap: 12px; align-items: center; padding: 11px 16px; }
 .test.flat .badge { justify-self: start; }
 .tid { font: 12px var(--font-mono); color: var(--text-3); }
 .hbtn { all: unset; cursor: pointer; width: 20px; height: 20px; display: grid; place-items: center; border-radius: var(--r-sm); color: var(--text-3); }
