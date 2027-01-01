@@ -38,6 +38,17 @@ those tests):
 git submodule update --init recipes
 ```
 
+The example assignments live in their own repo,
+[pedagog-org/examples](https://github.com/pedagog-org/examples), checked out at `examples/`
+as an opt-in submodule: clones, `--recursive` and plain `git submodule update` skip it, so
+its judge data stays out of every clone. Their tests skip with a note until it's fetched
+(CI sets `PEDAGOG_REQUIRE_EXAMPLES=1`, so there they fail instead), and warn when the
+checkout is behind the commit pedagog pins. Fetch it, or move it to the pinned commit:
+
+```sh
+cargo xtask examples   # git submodule update --init --checkout examples
+```
+
 ## Development tasks (`cargo xtask`)
 
 Every development task is a `cargo xtask` subcommand (Rust, in `crates/xtask`; no shell
@@ -77,7 +88,8 @@ mounts a working directory at `/workspace` (`--workdir`, default `.`), exposes a
 
 ```sh
 cargo xtask build-base ubuntu-22 pedagog/ubuntu:22   # once per OS recipe
-cargo xtask plan ../recipes/examples/pointers.yaml   # what it will build
-cargo xtask dev ../recipes/examples/pointers.yaml    # build + run
-cargo xtask squash ../recipes/examples/pointers.yaml # optionally, after a build
+cargo xtask examples                                 # once: fetch examples/
+cargo xtask plan examples/pointers.yaml              # what it will build
+cargo xtask dev examples/pointers.yaml               # build + run
+cargo xtask squash examples/pointers.yaml            # optionally, after a build
 ```

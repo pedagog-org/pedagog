@@ -677,7 +677,7 @@ fn pkg_names(packages: &[PkgName]) -> ParamVal {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use super::*;
     use crate::recipe::network::NetworkSpec;
@@ -1479,6 +1479,88 @@ mod tests {
         );
     }
 
+    const REQUIRE_EXAMPLES_ENV: &str = "PEDAGOG_REQUIRE_EXAMPLES";
+
+    /// The examples submodule, an opt-in checkout (`update = none`): absent, its
+    /// tests skip with a note, or fail when `PEDAGOG_REQUIRE_EXAMPLES` is set (CI
+    /// sets it). Present but behind pedagog's pin, they warn once.
+    fn examples_dir() -> Option<PathBuf> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap();
+        let dir = root.join("examples");
+        let require = std::env::var_os(REQUIRE_EXAMPLES_ENV).is_some();
+        let present = examples_presence(&dir, require).unwrap_or_else(|why| panic!("{why}"));
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let said = if present {
+                behind_the_pin(root)
+            } else {
+                Some(
+                    "note: examples/ isn't checked out, so the examples' tests are skipped\n\
+                     help: run `cargo xtask examples` to fetch them"
+                        .to_owned(),
+                )
+            };
+            if let Some(said) = said {
+                // Straight to stderr, past libtest's capture, so a passing run shows it.
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "{said}");
+            }
+        });
+        present.then_some(dir)
+    }
+
+    /// Whether the examples are checked out at `dir` (a submodule holds `.git`),
+    /// or the error when they must be and aren't.
+    fn examples_presence(dir: &Path, require: bool) -> Result<bool, String> {
+        if dir.join(".git").exists() {
+            return Ok(true);
+        }
+        if !require {
+            return Ok(false);
+        }
+        Err(format!(
+            "examples/ isn't checked out\n --> {}\n\
+             {REQUIRE_EXAMPLES_ENV} is set, so the examples' tests can't be skipped; \
+             the examples are an opt-in submodule, which clones and \
+             `git submodule update` leave out\n\
+             help: run `cargo xtask examples`",
+            dir.display()
+        ))
+    }
+
+    /// A warning when the examples checkout isn't the commit pedagog pins, as
+    /// after a plain `git submodule update`, which never moves an opt-in one.
+    fn behind_the_pin(root: &Path) -> Option<String> {
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(root)
+                .output()
+                .ok()?;
+            out.status
+                .success()
+                .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        let status = git(&["submodule", "status", "examples"])?;
+        let pinned = git(&["ls-files", "--stage", "examples"])?;
+        pin_warning(&status, &pinned)
+    }
+
+    /// The warning for `git submodule status examples` and
+    /// `git ls-files --stage examples` output, if the checkout differs from the pin.
+    fn pin_warning(status: &str, pinned: &str) -> Option<String> {
+        let checked_out = status.strip_prefix('+')?.split_whitespace().next()?;
+        let pinned = pinned.split_whitespace().nth(1)?;
+        Some(format!(
+            "warning: examples/ is at {checked_out}, but pedagog pins {pinned}\n\
+             help: run `cargo xtask examples` to check out the pinned commit, \
+             unless you're testing an examples branch on purpose"
+        ))
+    }
+
     fn load_store() -> Option<RecipeStore> {
         let dir = recipes_dir()?;
         Some(
@@ -1514,8 +1596,8 @@ mod tests {
     /// An archive-style example rendered as jobs renders it, with its files.
     fn example_containerfile(name: &str) -> Option<String> {
         use crate::recipe::render::{Render, RenderOptions, containerfile::Containerfile};
-        let dir = recipes_dir()?.join("examples").join(name);
         let store = load_store()?;
+        let dir = examples_dir()?.join(name);
         let a: AssignmentYaml =
             serde_yaml::from_str(&std::fs::read_to_string(dir.join("assignment.yml")).unwrap())
                 .unwrap();
@@ -1547,7 +1629,7 @@ mod tests {
         for present in [
             "# ----- Platform: workspace -----",
             "# Install code-server",
-            "# ----- Toolchain: python:3.12 -----",
+            "# ----- Toolchain: python:3.12 (required by pedagog-pytest:2) -----",
             "# Install pedagog-pytest 2",
             "COPY starter/ /pedagog/starter/",
             "ENTRYPOINT [\"/usr/local/bin/pedagog-start\"",
@@ -1580,7 +1662,7 @@ mod tests {
     }
 
     #[test]
-    fn every_os_resolves_to_base_and_every_example_to_full() {
+    fn every_os_resolves_to_base() {
         let Some(dir) = recipes_dir() else { return };
         let Some(store) = load_store() else { return };
 
@@ -1599,41 +1681,107 @@ mod tests {
                 }
             }
         }
+    }
 
-        // Flat examples (examples/*.yaml) and archive-style ones
-        // (examples/<name>/assignment.yml with starter/tests/solution beside it).
-        let examples = dir.join("examples");
-        if examples.exists() {
-            for entry in std::fs::read_dir(examples).unwrap() {
-                let path = entry.unwrap().path();
-                let file = if path.is_dir() {
-                    path.join("assignment.yml")
-                } else {
-                    path.clone()
-                };
-                if !(path.is_dir() || path.extension().is_some_and(|e| e == "yaml"))
-                    || !file.exists()
-                {
-                    continue;
-                }
-                let a: AssignmentYaml =
-                    serde_yaml::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-                let base = file.parent().unwrap();
-                let present = |src: &str| base.join(src).is_dir().then(|| src.to_owned());
-                let files = AssignmentFiles {
-                    starter: present(a.files.starter.as_str()),
-                    tests: present(a.files.tests.as_str()),
-                    solution: present(a.files.solution.as_str()),
-                };
-                let problems = files.problems(&a);
-                assert!(problems.is_empty(), "{}: {problems:?}", file.display());
-                for target in Target::ALL {
-                    resolve(&a, &store, target).unwrap_or_else(|e| {
-                        panic!("{} failed to resolve for {target}: {e}", file.display())
-                    });
-                }
+    #[test]
+    fn every_example_resolves_to_full() {
+        let Some(store) = load_store() else { return };
+        let Some(examples) = examples_dir() else {
+            return;
+        };
+
+        // Flat examples (*.yaml) and archive-style ones
+        // (<name>/assignment.yml with starter/tests/solution beside it).
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&examples).unwrap() {
+            let path = entry.unwrap().path();
+            let file = if path.is_dir() {
+                path.join("assignment.yml")
+            } else {
+                path.clone()
+            };
+            if !(path.is_dir() || path.extension().is_some_and(|e| e == "yaml")) || !file.exists() {
+                continue;
             }
+            let a: AssignmentYaml =
+                serde_yaml::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            let base = file.parent().unwrap();
+            let present = |src: &str| base.join(src).is_dir().then(|| src.to_owned());
+            let files = AssignmentFiles {
+                starter: present(a.files.starter.as_str()),
+                tests: present(a.files.tests.as_str()),
+                solution: present(a.files.solution.as_str()),
+            };
+            let problems = files.problems(&a);
+            assert!(problems.is_empty(), "{}: {problems:?}", file.display());
+            for target in Target::ALL {
+                resolve(&a, &store, target).unwrap_or_else(|e| {
+                    panic!("{} failed to resolve for {target}: {e}", file.display())
+                });
+            }
+            seen += 1;
         }
+        // A fetch that failed part-way leaves only `.git` behind.
+        assert!(
+            seen > 0,
+            "examples/ holds no examples\n --> {}\n\
+             it has a .git but no commit checked out, as a failed fetch leaves it\n\
+             help: run `cargo xtask examples`",
+            examples.display()
+        );
+    }
+
+    #[test]
+    fn examples_are_present_when_they_hold_git() {
+        let dir = std::env::temp_dir().join(format!("pedagog-examples-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(examples_presence(&dir, false), Ok(false));
+        let missing = examples_presence(&dir, true).unwrap_err();
+        assert!(
+            missing.starts_with("examples/ isn't checked out\n --> "),
+            "{missing}"
+        );
+        assert!(
+            missing.ends_with("\nhelp: run `cargo xtask examples`"),
+            "{missing}"
+        );
+        // A submodule's .git is a file pointing into the superproject's modules.
+        std::fs::write(dir.join(".git"), "gitdir: ../.git/modules/examples\n").unwrap();
+        assert_eq!(examples_presence(&dir, true), Ok(true));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_checkout_off_the_pin_warns_with_both_commits() {
+        let pinned = "160000 1111111111111111111111111111111111111111 0\texamples\n";
+        assert_eq!(
+            pin_warning(
+                " 1111111111111111111111111111111111111111 examples (heads/main)\n",
+                pinned
+            ),
+            None
+        );
+        // Not checked out (`-`) is examples_presence's business, not a warning.
+        assert_eq!(
+            pin_warning(
+                "-1111111111111111111111111111111111111111 examples\n",
+                pinned
+            ),
+            None
+        );
+        let warning = pin_warning(
+            "+2222222222222222222222222222222222222222 examples (heads/main)\n",
+            pinned,
+        )
+        .unwrap();
+        assert!(
+            warning.starts_with(
+                "warning: examples/ is at 2222222222222222222222222222222222222222, \
+                 but pedagog pins 1111111111111111111111111111111111111111\nhelp: "
+            ),
+            "{warning}"
+        );
     }
 
     // ---- The workspace platform's start-up script (real recipe) -------------

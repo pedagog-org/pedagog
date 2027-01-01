@@ -5,6 +5,9 @@ target/
 recipes/ingredients/
 # Registry interfaces build their own images; registry-dev leaves a target/ in each.
 registries/
+# The examples (an opt-in submodule): no image reads them, and a checkout
+# would only bloat the context and invalidate the build layer.
+examples/
 **/.DS_Store
 # Agent worktrees and local tool state.
 .claude/

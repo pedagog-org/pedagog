@@ -28,6 +28,11 @@ jobs:
         with:
           submodules: true
 
+      # An opt-in submodule (update = none), which `submodules: true` skips.
+      # `cargo xtask e2e` fetches it too; this keeps the failure in its own step.
+      - name: Fetch the examples
+        run: git submodule update --init --checkout examples
+
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
 

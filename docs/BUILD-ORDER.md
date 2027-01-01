@@ -143,8 +143,8 @@ Which coexisting version is the default on `PATH` is up to the recipes, not hamm
 The convention in the bundled recipes: install versioned binaries (`gcc-12`,
 `python3.11`) and register them with `update-alternatives` at a priority derived from
 the version, so the newest installed version is the default and the others stay
-available by name. See `examples/compiler-comparison.yaml` and
-`examples/python-versions.yaml` in the recipes repo.
+available by name. See `compiler-comparison.yaml` and `python-versions.yaml` in the
+examples repo (`examples/`, fetched by `cargo xtask examples`).
 
 When versions conflict, hammer lists each version, where it was requested, the versions
 each parent allows and their overlap, and how to fix it:

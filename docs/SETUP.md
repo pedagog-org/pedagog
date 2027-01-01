@@ -62,6 +62,9 @@ cargo xtask seed-target             # in a new worktree, before its first build
 cargo xtask seed-target --stats     # checkouts per seed commit, bytes each worktree has written since
 ```
 
+A new worktree has no `examples/` either (an opt-in submodule): `cargo xtask examples`
+fetches it into that worktree, when a test or an upload needs it.
+
 Without a seed, it warns and the worktree builds cold. Each seeding is logged in
 `target/seed/uses.log`. `--stats` counts files written after the clone, not `du`, which counts
 the shared clone blocks again in every worktree.
@@ -146,8 +149,8 @@ mode: no build at startup, Kaniko reads the recipes mounted into the node, and
 Assignments: build the OS image first (`cargo xtask kind-rebuild`), make yourself admin and
 staff and create a course (`cargo xtask kind-add-admin you@kind.local`, `cargo xtask kind-login
 you@kind.local me`, `cargo xtask kind-as me users role you@kind.local staff`, `cargo xtask kind-as me
-courses create demo "Demo"`), then `cargo xtask kind-as me upload
-recipes/examples/linked-list-python -c demo --wait` checks, packs and uploads the
+courses create demo "Demo"`), then, after `cargo xtask examples` (once), `cargo xtask
+kind-as me upload examples/linked-list-python -c demo --wait` checks, packs and uploads the
 example; `jobs` stores it in Garage, builds it with Kaniko, validates the reference
 solution, and `--wait` prints the verdict. `kind-deploy` also configures containerd so
 the node pulls images from the in-cluster registry (validation pods run the

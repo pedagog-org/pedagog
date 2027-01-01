@@ -18,6 +18,8 @@ env:
   PEDAGOG_S3_BUCKET: pedagog
   PEDAGOG_S3_ACCESS_KEY_ID: GK000000000000000000000001
   PEDAGOG_S3_SECRET_ACCESS_KEY: "0000000000000000000000000000000000000000000000000000000000000002"
+  # The examples' corpus tests fail rather than skip when examples/ is missing.
+  PEDAGOG_REQUIRE_EXAMPLES: "1"
 
 jobs:
   check:
@@ -41,6 +43,10 @@ jobs:
         with:
           # Corpus tests resolve the real recipes and fail without them.
           submodules: true
+
+      # An opt-in submodule (update = none), which `submodules: true` skips.
+      - name: Fetch the examples
+        run: git submodule update --init --checkout examples
 
       # Installs the toolchain and components pinned in rust-toolchain.toml.
       - run: rustup show

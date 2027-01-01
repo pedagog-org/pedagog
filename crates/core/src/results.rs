@@ -1072,7 +1072,7 @@ visibility:
         assert_eq!(serde_json::from_str::<Results>(&json).unwrap(), r);
     }
 
-    /// Real output of the pedagog-pytest helper (examples/linked-list-python
+    /// Real output of the pedagog-pytest helper (pedagog-org/examples' linked-list-python
     /// run against its solution), so the Python and Rust sides of the
     /// pedagog-pytest 3's output (nested parts, worth=, per-part visibility).
     fn format_3() -> Results {
