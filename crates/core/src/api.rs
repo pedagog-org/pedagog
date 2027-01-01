@@ -1097,6 +1097,10 @@ pub struct StudentPolicyView {
     /// Their time limit doesn't fit their window.
     #[serde(default)]
     pub fit: Option<FitWarning>,
+    /// After saving it: what staff should know about the values then in
+    /// effect for them (`web_preview` getting around their limits).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// `POST …/policy/students/import`: whose policies were (or would be) set.
@@ -1199,6 +1203,10 @@ pub struct PolicyShown {
     /// Staff only: the students whose time limit won't fit their window.
     #[serde(default)]
     pub fit: Vec<FitWarning>,
+    /// After a save: what staff should know about the values then in effect
+    /// (`web_preview` getting around the workspace's limits).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl PolicyShown {

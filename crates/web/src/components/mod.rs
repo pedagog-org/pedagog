@@ -26,6 +26,25 @@ pub fn Coded(text: String) -> impl IntoView {
         .collect_view()
 }
 
+/// A warning: its text, its `- ` lines as a list, and its `help:` line (if
+/// any) below it.
+#[component]
+pub fn Warned(text: String) -> impl IntoView {
+    use crate::describe::{Block, warning_parts};
+    let parts = warning_parts(&text);
+    view! {
+        {parts.blocks.into_iter().map(|b| match b {
+            Block::Text(t) => view! { <span class="small"><Coded text=t/></span> }.into_any(),
+            Block::List(items) => view! {
+                <ul class="small warned-list">
+                    {items.into_iter().map(|i| view! { <li><Coded text=i/></li> }).collect_view()}
+                </ul>
+            }.into_any(),
+        }).collect_view()}
+        {parts.help.map(|h| view! { <span class="small muted">"help: "<Coded text=h/></span> })}
+    }
+}
+
 /// A badge: glyph and words in the badge's colour.
 #[component]
 pub fn Badge(words: Words, #[prop(optional)] style: &'static str) -> impl IntoView {

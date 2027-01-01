@@ -616,6 +616,26 @@ const STAGES: [&str; 4] = ["visible", "after deadline", "after release", "hidden
 /// Students' own policies, one per line: who, the dates and limits set, the
 /// note, and marks when a deadline is now earlier than the course's or their
 /// time limit won't fit their window.
+/// A policy save's `warnings`, each as its message and its help (after
+/// `help: `), for miette.
+pub fn saved_warnings(v: &serde_json::Value) -> Vec<(String, String)> {
+    v["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| w.as_str())
+        .map(split_help)
+        .collect()
+}
+
+/// A warning's message and its help (after `\n  help: `, else empty).
+pub fn split_help(w: &str) -> (String, String) {
+    match w.split_once("\n  help: ") {
+        Some((message, help)) => (message.to_owned(), help.to_owned()),
+        None => (w.to_owned(), String::new()),
+    }
+}
+
 pub fn student_policies(list: &serde_json::Value) -> Vec<String> {
     let rows = list.as_array().cloned().unwrap_or_default();
     if rows.is_empty() {
@@ -1549,6 +1569,25 @@ mod tests {
             ]
         );
         assert_eq!(submissions(&json!([])), ["no submissions"]);
+    }
+
+    #[test]
+    fn a_saves_warnings_split_off_their_help() {
+        let v = serde_json::json!({"warnings": [
+            "the course's policy turns Web preview on, so …\n  help: leave `web_preview` off for exams",
+            "no help here",
+        ]});
+        assert_eq!(
+            saved_warnings(&v),
+            [
+                (
+                    "the course's policy turns Web preview on, so …".to_owned(),
+                    "leave `web_preview` off for exams".to_owned()
+                ),
+                ("no help here".to_owned(), String::new()),
+            ]
+        );
+        assert!(saved_warnings(&serde_json::json!({"due": null})).is_empty());
     }
 
     #[test]

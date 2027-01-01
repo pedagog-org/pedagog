@@ -368,6 +368,7 @@ code.inline { font-family: var(--font-mono); font-size: .9em; background: var(--
 .code .err { color: var(--fail); }
 /* An error's own text inside an alert: its lines kept, wrapped when long. */
 .keep-lines li { white-space: pre-wrap; overflow-wrap: anywhere; }
+.alert .warned-list { padding-left: 18px; }
 .alert .err-box { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; color: var(--text); }
 .code .dim { color: var(--text-3); }
 /* Terminal colours in tool output (components/ansi.rs): the 16 named colours

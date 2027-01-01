@@ -447,6 +447,7 @@ fn run_policy(cmd: PolicyCmd) -> Result<()> {
             let set = api
                 .put(&format!("{a}/policy/students/{}", segment(&email)), &body)
                 .map_err(|e| miette!("{e}"))?;
+            warn_saved(&set);
             manage::student_policies(&serde_json::json!([set]))
         }
         PolicyCmd::Set {
@@ -464,10 +465,11 @@ fn run_policy(cmd: PolicyCmd) -> Result<()> {
             for (k, v) in limits.given() {
                 body[k] = v.into();
             }
-            manage::policy(
-                &api.put(&format!("{a}/policy"), &body)
-                    .map_err(|e| miette!("{e}"))?,
-            )
+            let set = api
+                .put(&format!("{a}/policy"), &body)
+                .map_err(|e| miette!("{e}"))?;
+            warn_saved(&set);
+            manage::policy(&set)
         }
         PolicyCmd::Clear {
             assignment,
@@ -525,13 +527,21 @@ fn run_policy(cmd: PolicyCmd) -> Result<()> {
                 .chain(limits.named())
                 .collect();
             let q = manage::query(&[("fields", (!fields.is_empty()).then(|| fields.join(",")))]);
-            manage::policy(
-                &api.delete(&format!("{a}/policy{q}"))
-                    .map_err(|e| miette!("{e}"))?,
-            )
+            let cleared = api
+                .delete(&format!("{a}/policy{q}"))
+                .map_err(|e| miette!("{e}"))?;
+            warn_saved(&cleared);
+            manage::policy(&cleared)
         }
     };
     print_lines(lines)
+}
+
+/// A policy save's warnings (the web_preview one), on stderr.
+fn warn_saved(saved: &serde_json::Value) {
+    for (message, help) in manage::saved_warnings(saved) {
+        emit_warning(&message, &help, false);
+    }
 }
 
 fn run_download(args: cli::DownloadArgs) -> Result<()> {
@@ -1447,7 +1457,8 @@ fn run_upload(args: UploadArgs) -> Result<()> {
         println!("{note}");
     }
     for warning in &uploaded.warnings {
-        emit_warning(warning, "", args.quiet);
+        let (message, help) = manage::split_help(warning);
+        emit_warning(&message, &help, args.quiet);
     }
     if !args.wait {
         return Ok(());
@@ -1530,21 +1541,48 @@ fn emit_warning(message: &str, help: &str, quiet: bool) {
     if quiet {
         return;
     }
+    // Trailing newline separates consecutive warnings or a warning from an error.
+    eprintln!(
+        "{}",
+        warning_text(message, help, GraphicalReportHandler::new())
+    );
+}
+
+/// A warning as miette draws it.
+fn warning_text(message: &str, help: &str, handler: GraphicalReportHandler) -> String {
     let mut diag = MietteDiagnostic::new(message).with_severity(Severity::Warning);
     if !help.is_empty() {
         diag = diag.with_help(help.to_string());
     }
     let report = Report::from(diag);
-    let handler = GraphicalReportHandler::new();
     let mut buf = String::new();
     let _ = handler.render_report(&mut buf, report.as_ref());
-    // Trailing newline separates consecutive warnings or a warning from an error.
-    eprintln!("{buf}");
+    buf
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_warnings_bullets_each_get_a_line() {
+        let (message, help) = manage::split_help(
+            "web_preview is on, so they get around these limits:\n- Downloads off (`file_downloads`): a file server the student starts lets their browser download any file in the workspace\n- Uploads off (`file_uploads`): a form\n  help: leave `web_preview` off for exams",
+        );
+        let handler = GraphicalReportHandler::new_themed(miette::GraphicalTheme::unicode_nocolor())
+            .with_width(80);
+        let drawn = warning_text(&message, &help, handler);
+        assert_eq!(
+            drawn.lines().collect::<Vec<_>>(),
+            [
+                "  ⚠ web_preview is on, so they get around these limits:",
+                "  │ - Downloads off (`file_downloads`): a file server the student starts lets",
+                "  │ their browser download any file in the workspace",
+                "  │ - Uploads off (`file_uploads`): a form",
+                "  help: leave `web_preview` off for exams",
+            ]
+        );
+    }
 
     #[test]
     fn a_follow_that_printed_nothing_falls_back_to_the_stored_log() {

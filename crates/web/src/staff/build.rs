@@ -10,7 +10,7 @@ use pedagog_core::results::Expect;
 
 use crate::cache::{Kind, invalidate, use_cached};
 use crate::components::results::{OpenAll, Test};
-use crate::components::{Badge, Coded, Failed, Loading, When};
+use crate::components::{Badge, Failed, Loading, Warned, When};
 use crate::describe::{Badge as Words, points};
 use crate::session::use_session;
 use crate::shell::Shell;
@@ -246,7 +246,7 @@ fn Warnings(upload: Vec<String>, validation: Vec<String>, notes: Vec<String>) ->
             view! {
                 <div class="stack g-1">
                     <span class="eyebrow">{label}</span>
-                    {warnings.into_iter().map(|w| view! { <span class="small"><Coded text=w/></span> }).collect_view()}
+                    {warnings.into_iter().map(|w| view! { <Warned text=w/> }).collect_view()}
                     {after.map(|a| view! { <span class="small muted">{a}</span> })}
                 </div>
             }
@@ -388,6 +388,7 @@ mod browser {
     use pedagog_core::api::{BuildSummary, ReferenceTest};
     use pedagog_core::results::Status;
     use pedagog_core::view::ShownTest;
+    use wasm_bindgen::JsCast;
     use wasm_bindgen_test::*;
 
     use super::*;
@@ -502,6 +503,141 @@ mod browser {
         let code = all(&root, ".alert-warn code.inline");
         assert_eq!(code.len(), 1, "backticks are code");
         assert_eq!(code[0].text_content().unwrap(), "_golden");
+    }
+
+    #[wasm_bindgen_test]
+    async fn a_warnings_help_is_a_line_of_its_own() {
+        let root = page(
+            &["`web_preview` is on\n  help: leave `web_preview` off for exams"],
+            &[],
+        );
+        until("the warning", || !all(&root, ".alert-warn").is_empty()).await;
+        let lines: Vec<String> = all(&root, ".alert-warn .small")
+            .iter()
+            .filter_map(|e| e.text_content())
+            .collect();
+        assert_eq!(
+            lines,
+            ["web_preview is on", "help: leave web_preview off for exams"]
+        );
+        assert_eq!(text(&root, ".alert-warn .small.muted"), lines[1]);
+    }
+
+    /// The web_preview warning core gives with every limit it names on.
+    fn every_limit_got_around() -> String {
+        use pedagog_core::recipe::runtime::{
+            ParamEdits, RuntimeKind, RuntimeParam, RuntimeValue, layered, web_preview_note,
+        };
+        let p = |name: &str, label: &str, default: bool| RuntimeParam {
+            name: name.into(),
+            kind: RuntimeKind::Bool,
+            label: label.into(),
+            group: None,
+            info: None,
+            default: RuntimeValue::Bool(default),
+            file: None,
+        };
+        let ps = [
+            p("file_uploads", "Uploads", false),
+            p("file_downloads", "Downloads", false),
+            p("web_preview", "Web preview", true),
+            p("terminal", "Terminal", false),
+            p("record_terminals", "Terminal records", true),
+        ];
+        web_preview_note(&layered(&ps, &ParamEdits::new(), None)).expect("a warning")
+    }
+
+    #[wasm_bindgen_test]
+    async fn the_web_preview_warning_lists_each_limit() {
+        let warning = every_limit_got_around();
+        let root = page(&[&warning], &[]);
+        until("the warning", || !all(&root, ".alert-warn").is_empty()).await;
+        let items: Vec<String> = all(&root, ".alert-warn ul li")
+            .iter()
+            .filter_map(|e| e.text_content())
+            .map(|t| t.split_once(':').map(|(l, _)| l.to_owned()).unwrap_or(t))
+            .collect();
+        assert_eq!(
+            items,
+            [
+                "Downloads off (file_downloads)",
+                "Uploads off (file_uploads)",
+                "Terminal off (terminal)",
+                "Terminal records on (record_terminals)",
+            ],
+            "one item per limit"
+        );
+        // Drawn with pedagog.css in a frame of its own, as a reader sees it.
+        let document = web_sys::window()
+            .and_then(|w| w.document())
+            .expect("a document");
+        let frame = document.create_element("iframe").expect("an iframe");
+        let alert = all(&root, ".alert-warn")[0].outer_html();
+        frame
+            .set_attribute(
+                "srcdoc",
+                &format!(
+                    "<style>{}</style><div style=\"width: 900px\">{alert}</div>",
+                    include_str!("../../style/pedagog.css")
+                ),
+            )
+            .expect("the page");
+        document
+            .body()
+            .expect("a body")
+            .append_child(&frame)
+            .expect("appended");
+        let inner = || -> web_sys::Document {
+            js_sys::Reflect::get(&frame, &"contentDocument".into())
+                .expect("its document")
+                .unchecked_into()
+        };
+        until("the frame's page", || {
+            inner().ready_state() == "complete"
+                && inner().query_selector("li").ok().flatten().is_some()
+        })
+        .await;
+        let inner = inner();
+        let li = inner.query_selector("li").ok().flatten().expect("an item");
+        let style = inner
+            .default_view()
+            .and_then(|w| w.get_computed_style(&li).ok().flatten())
+            .expect("a style");
+        assert_eq!(
+            style.get_property_value("list-style-type").ok().as_deref(),
+            Some("disc"),
+            "bullets"
+        );
+        let shown: web_sys::HtmlElement = inner
+            .query_selector(".alert-warn")
+            .ok()
+            .flatten()
+            .expect("the alert")
+            .unchecked_into();
+        assert_eq!(
+            shown.inner_text().lines().collect::<Vec<_>>(),
+            [
+                "!",
+                "1 warning",
+                "From the upload",
+                "the workspace recipe turns web_preview on by default, so students can open web \
+                 servers they run in the workspace in their browser (/proxy/<port>/). Those pages \
+                 run outside code-server's controls, so they get around these limits:",
+                "Downloads off (file_downloads): a file server the student starts, e.g. python3 \
+                 -m http.server 8000, lets their browser download any file in the workspace",
+                "Uploads off (file_uploads): a page with an upload form saves whatever their \
+                 browser sends, even files it fetched from the internet, so files get in when the \
+                 workspace has no internet access",
+                "Terminal off (terminal): a program they run some other way, from a notebook or \
+                 in the debug console, can serve a terminal as a web page, which gives them a shell",
+                "Terminal records on (record_terminals): what they type in a terminal served as a \
+                 web page isn't recorded; the programs it starts are still sampled, so staff see \
+                 what ran but not what was typed",
+                "help: leave web_preview off for exams and any assignment that relies on these \
+                 limits",
+            ],
+            "each on its own line, the limits as bullets"
+        );
     }
 
     #[wasm_bindgen_test]
