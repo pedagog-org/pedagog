@@ -1,9 +1,9 @@
 # Sweeping workspace storage nothing uses (#246)
 
-- **Status:** Q1–Q9 decided 2027-01-01 (under each question). Q2, Q5 and Q9 changed the
-  design: the sweep runs in **jobs**, an admin delete takes the attempt's **terminal records**
-  too, and the **`pedagog` bucket** is swept as well. Q10–Q17 are new, each with a
-  recommended answer. Nothing here is implemented.
+- **Status:** decided, ready to implement. Q1–Q17 decided 2027-01-01 (under each question).
+  Q2, Q5, Q9 and Q17 changed the design: the sweep runs in **jobs**, an admin delete takes
+  the attempt's **terminal records** too, the **`pedagog` bucket** is swept as well, and jobs
+  **shares the api's `garage-workspaces-key`**. Nothing here is implemented.
 - **Follows:** #245 (sessions step 11: submissions, retention, admin delete), which leaves
   contents in Garage after their copies are deleted or replaced.
 - **Related:**
@@ -61,7 +61,7 @@
     recipes do. jobs' `ingredients::sync` already deletes unpinned ones not in flight, every
     10 minutes. The sweep skips the prefix (Q14).
   - **superseded uploads and old submissions:** their rows stay (builds and grades name
-    them), so they're kept. Retention for them is a separate decision (Q13).
+    them), so they're kept. Retention for them is a separate decision (Q13, #285).
   - an attempt's `final_manifest`: #245 keeps it after an admin delete only as the mark that
     the final copy was taken. It is **not** a reference, or admin-deleted contents would
     never go.
@@ -216,15 +216,15 @@ One run, in order. Every step works in batches of at most 100 rows or keys.
 - **Credentials:**
   - `pedagog`: jobs already holds `garage-s3-key` (archives, submissions, logs, results,
     ingredients);
-  - `pedagog-workspaces`: jobs gets **its own key**, `garage-jobs-workspaces-key` (Q17),
-    granted read and write on that bucket only by the Garage bootstrap (`grant` in
-    `deploy/base/garage/configmap.yaml`, a fourth call; the Secret in
-    `bootstrap-job.yaml`, the kind overlay's generator, and SETUP for production);
+  - `pedagog-workspaces`: jobs **shares the api's `garage-workspaces-key`** (Q17, changed):
+    its Deployment references the same Secret, so there's one key to rotate. A second key
+    would have the same Garage permissions (read and write on that bucket only), so it
+    would add a Secret without narrowing anything. No new `grant` and no new Secret;
+    `deploy/base/garage/configmap.yaml`'s note "which only the api holds" becomes "which
+    the api and jobs hold";
   - jobs reads it from `PEDAGOG_WORKSPACES_S3_BUCKET`, `PEDAGOG_WORKSPACES_S3_ACCESS_KEY_ID`
     and `PEDAGOG_WORKSPACES_S3_SECRET_ACCESS_KEY` (the endpoint is shared), through an
-    `ObjectsConfig::from_env_prefixed` beside `from_env`;
-  - the api keeps `garage-workspaces-key` for the daemons' copies. Each key can be revoked
-    alone.
+    `ObjectsConfig::from_env_prefixed` beside `from_env`.
 - **Hourly:** steps 1–4, which are SQL plus a few deletes.
 - **Daily:** steps 5 and 6, the orphan listings, at 05:00 `America/New_York`, after the
   04:00 backup.
@@ -411,8 +411,9 @@ One run, in order. Every step works in batches of at most 100 rows or keys.
   - **a CronJob running `pedagog-jobs storage-sweep`:** its own resources and a Kubernetes
     schedule. **But** restores stop Deployments, not CronJobs, so it would need suspending
     around every restore, which is a step to forget;
-  - **jobs with the api's `garage-workspaces-key`:** no new key. **But** one key in two
-    services can't be revoked from one alone;
+  - **jobs with its own key, `garage-jobs-workspaces-key`** (the first recommendation for
+    Q17): revocable alone. **But** two Secrets to rotate, with identical Garage permissions
+    (Q17, changed);
   - **only an admin command:** "within a day" would depend on someone remembering.
 - **Admin delete leaving terminal records** (the first recommendation for Q5): keeps the
   integrity evidence. **But** a password typed in a terminal would stay (Q5, changed).
@@ -451,8 +452,9 @@ One run, in order. Every step works in batches of at most 100 rows or keys.
 - **The `pedagog` pass deleting a live archive or submission:** Q12's per-key lock and the
   writers' re-put after `HEAD`; an interleaving test for each writer. Backups keep anything
   swept for about 14 nights.
-- **A new key in jobs:** jobs can now delete workspace copies. It's its own key, revocable
-  alone, and jobs already holds `pedagog`'s.
+- **jobs holds the workspaces key:** jobs can now delete workspace copies. The key is the
+  api's (Q17), so revoking it stops the api's copies too; rotating it is one Secret and a
+  restart of both. jobs already holds `pedagog`'s.
 - **Daemon retries:** a 503 during a delete batch fails that copy round. Checkpoints retry
   on the next interval. A final copy that fails falls back to jobs' final-copy Job, as today.
 
@@ -469,7 +471,7 @@ One run, in order. Every step works in batches of at most 100 rows or keys.
     gone), so the old `missing()`, where a row means present, stays true;
   - it then drops the new tables and columns;
   - an older release then runs as before #246.
-  - The jobs key can stay granted (unused), or be removed from the bootstrap and the Secret.
+  - jobs' Deployment drops the workspaces env; the shared Secret and its grant are unchanged.
   - An admin delete's terminal records can't be brought back by a code rollback, only from a
     backup's `gone/`, like its copies.
 
@@ -486,17 +488,17 @@ this plan.
 | 4 | Store: claim, record (`FOR SHARE`, references), mark, doom (two statements), delete, report; `named_pedagog_keys`; tests against Postgres, including interleavings on two connections | 4.5 |
 | 5 | Api writers: `put_blob`, `upload`, `submit` and records claim and record through the store; the 503 and wait; existing tests kept green | 3 |
 | 6 | Admin delete takes terminal records (Q5): `delete_files` under the record lock, History's `records`, `FilesDeleted.records`, the staff page's and `hammer`'s message; tests | 1 |
-| 7 | jobs' key: the bootstrap's fourth `grant`, the Secret (base, kind overlay), jobs' Deployment env, `ObjectsConfig::from_env_prefixed`, SETUP | 1.5 |
+| 7 | jobs reads `garage-workspaces-key`: jobs' Deployment env from the existing Secret, `ObjectsConfig::from_env_prefixed`, the Garage configmap's note ("the api and jobs") | 0.75 |
 | 8 | The sweep in jobs (`storage::run`): hourly and daily passes, the period claims and the advisory lock, batches and limits, `PEDAGOG_STORAGE_SWEEP`, the backfill and its flag; tests against the in-memory object store | 4 |
 | 9 | The `pedagog` pass: archives, submissions, logs, results; skips `ingredients/`; Q12's per-key lock in the sweep and in `intake` and both submission paths, with interleaving tests | 4 |
 | 10 | jobs' `/internal/storage/sweep`; the api's admin routes (report from the database, run-now passed to jobs); `hammer storage sweep`/`report`; friendly errors; tests | 3 |
 | 11 | Checks: the sample `HEAD` check, jobs' staleness alert, `deleting` over a day | 1.5 |
 | 12 | Garage bootstrap: the lifecycle rule on both buckets; #249's referenced-keys query narrowed to present rows (after #249 merges) | 1 |
 | 13 | e2e on kind: delete an attempt's files as admin, sweep with a short grace, check its objects and record are gone and another student's shared file is not; an orphaned submission goes and a named one stays | 2.5 |
-| 14 | ARCHITECTURE (Workspace Sessions: retention and the sweep; Disk; jobs' loops), SETUP (the setting, `report` → `on`, the new key) | 1.25 |
+| 14 | ARCHITECTURE (Workspace Sessions: retention and the sweep; Disk; jobs' loops), SETUP (the setting, `report` → `on`, jobs sharing `garage-workspaces-key`) | 1.25 |
 | 15 | `cargo xtask review` on kind, fixes | 1.5 |
 
-- **About 31.75 agent hours** (was 23.5): +1.5 the jobs key, +1 admin delete's records, +4.5
+- **About 31 agent hours** (was 23.5): +0.75 jobs reading the shared workspaces key, +1 admin delete's records, +4.5
   the `pedagog` bucket (4 the pass and its lock, 0.5 the store function), +0.5 the api-to-jobs
   admin route, +0.5 the e2e, +0.25 docs.
 
@@ -512,7 +514,7 @@ Each is worded so that "yes" accepts the recommendation.
   jobs?
   - **Decided (2027-01-01), changed:** in **jobs**, as a periodic tick like its other loops, with a
     Postgres claim and lock so replicas don't double-run, and its own Garage key for the
-    workspaces bucket. The admin report and dry run stay (the api's admin routes; a run is
+    workspaces bucket (Q17 later changed this: jobs shares the api's key). The admin report and dry run stay (the api's admin routes; a run is
     passed to jobs). See "Where it runs".
 - **Q3:** a 6-hour grace for contents unused or freshly sent, and 7 days for objects no row
   names?
@@ -543,22 +545,32 @@ Each is worded so that "yes" accepts the recommendation.
     bucket" and Q10–Q17.
 - **Q10:** the same 7-day orphan grace for the `pedagog` bucket's archives, submissions and
   build logs?
+  - **Decided (2027-01-01):** yes, 7 days.
 - **Q11:** delete a run's `results.yaml` once its build or run isn't in flight and it's
   older than a day (no row ever names them)?
+  - **Decided (2027-01-01):** yes, after a day.
 - **Q12:** for archive and submission keys (content hashes, so they can recur), guard the
   delete with a per-key advisory lock: the sweep checks and deletes under it, and the
   writers `HEAD` under it in the transaction that records the row, putting the object again
   if it's gone? (One extra `HEAD` per upload and submission.)
+  - **Decided (2027-01-01):** yes, the per-key lock; writers re-check and re-store.
 - **Q13:** keep superseded uploads and old submissions (rows still name them), and leave any
   retention for them to a separate issue?
+  - **Decided (2027-01-01):** yes, kept; retention is #285.
 - **Q14:** leave `ingredients/` to jobs' existing `ingredients::sync` (unpinned and not in
   flight, every 10 minutes), and have the sweep skip the prefix?
+  - **Decided (2027-01-01):** yes, skip `ingredients/`.
 - **Q15:** put the same `AbortIncompleteMultipartUpload` rule (1 day) on the `pedagog`
   bucket, where ingredients are multipart uploads?
+  - **Decided (2027-01-01):** yes, on both buckets.
 - **Q16:** an admin delete still leaves the attempt's submissions (graded work, in
   `pedagog`), as #245 decided?
+  - **Decided (2027-01-01):** yes, submissions stay.
 - **Q17:** jobs' own workspaces key is a new Secret, `garage-jobs-workspaces-key`, read from
   `PEDAGOG_WORKSPACES_S3_*`, granted by the bootstrap like the other two?
+  - **Decided (2027-01-01), changed:** **no separate key.** jobs' Deployment references the
+    existing `garage-workspaces-key` Secret: one Secret to rotate, and Garage's permissions
+    would be identical anyway. No fourth `grant`. See "Where it runs".
 
 - **New dependencies:** none.
 - **Reminder:** the FERPA notes are a summary, not legal advice. Check them with UF's
