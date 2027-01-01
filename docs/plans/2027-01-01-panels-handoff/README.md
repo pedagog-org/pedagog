@@ -5,13 +5,16 @@ This folder hands three finished designs to Claude Code, to build into
 
 | Plan | What it adds | Size |
 | --- | --- | --- |
-| `2027-01-01-validation-samples.md` | Sample submissions that check an assignment's tests before students see them | Small. Needs nothing else |
-| `2027-01-01-manual-grading.md` | A rubric that staff score, and the page they do it on | Medium |
-| `2027-01-01-panels.md` | What a course shows around a submission: meetings, checklists, git, summaries | Large |
+| [`2027-01-01-validation-samples.md`](../2027-01-01-validation-samples.md) | Sample submissions that check an assignment's tests before students see them | Small. Needs nothing else |
+| [`2027-01-01-manual-grading.md`](../2027-01-01-manual-grading.md) | A rubric that staff score, and the page they do it on | Medium |
+| [`2027-01-01-panels.md`](../2027-01-01-panels.md) | What a course shows around a submission: meetings, checklists, git, summaries | Large |
 
 That's also a good order. Each can ship without the others.
 
 ## What to paste into Claude Code
+
+Done in #303: the plans are in `docs/plans/`, this file is their folder's `README.md`, and each plan's
+"What exists today" was corrected against main (see map #286). The prompt is kept as it was handed over.
 
 Unzip this folder next to your `pedagog` checkout, open Claude Code in `pedagog`, and paste:
 
@@ -30,7 +33,7 @@ starting with validation samples. After that, propose step 1 of that plan on its
 
 | | |
 | --- | --- |
-| `docs/plans/` | **The plans.** What each is for, the rules it follows, open questions, risks, and the steps |
+| [`docs/plans/`](../) | **The plans.** What each is for, the rules it follows, open questions, risks, and the steps |
 | `prototype/REFERENCE.md` | **The panels format.** Every term, type and field. The other two formats are in their plans |
 | `prototype/shared.yml`, `design1.yml`, `design2.yml` | Two real capstone courses, and the panels they share |
 | `prototype/example-labs.yml` | A lab course with nothing in common with them |
@@ -86,6 +89,8 @@ March 1, 2027. "Filled" has one of everything and every check ticked. "Empty" ha
 
 ## Good to know
 
+- **The Python here is reference material, not product code.** Pedagog is Rust only: the prototype and
+  its tests are to be ported, and stay here as the handoff's record. Nothing in the repo runs them.
 - **The checkers are prototypes.** Copy what they do, not how they're written.
 - **Pedagog's `CLAUDE.md` still applies:** plan first, ask before each step, Rust only, tests with
   everything, and errors that say what's wrong, where, and how to fix it.
