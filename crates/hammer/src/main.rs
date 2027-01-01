@@ -47,13 +47,13 @@ fn main() -> Result<()> {
         Command::Logout => run_logout(),
         Command::Whoami => run_whoami(),
         Command::Name { preferred, clear } => {
-            let api = manage::Api::from_session().map_err(|e| miette!("{e}"))?;
+            let api = manage::Api::from_session().map_err(said)?;
             let me = api
                 .put(
                     "/me/name",
                     &serde_json::json!({ "preferred": if clear { None } else { preferred } }),
                 )
-                .map_err(|e| miette!("{e}"))?;
+                .map_err(said)?;
             println!(
                 "you go by {}",
                 me["name"]
@@ -96,7 +96,7 @@ fn run_plan(args: PlanArgs) -> Result<()> {
             let files = detect_files(&path, &assignment.files)?;
             let renamed = assignment.renamed().into_iter();
             if let Some(problem) = renamed.chain(files.problems(&assignment)).next() {
-                return Err(miette!("{problem}"));
+                return Err(said(problem));
             }
             let spec = resolve(&assignment, &store, host_target()?)
                 .map_err(resolve_report)?
@@ -107,7 +107,7 @@ fn run_plan(args: PlanArgs) -> Result<()> {
             spec
         }
         (None, Some(os_str)) => {
-            let os_id = Id::try_from(os_str.clone()).map_err(|e| miette!("{}", e))?;
+            let os_id = Id::try_from(os_str.clone()).map_err(said)?;
             resolve_base(&os_id, &store, host_target()?).map_err(resolve_report)?
         }
         _ => unreachable!("clap ArgGroup ensures exactly one of -a / -o"),
@@ -158,7 +158,7 @@ fn detect_files(assignment_path: &Path, sources: &FileSources) -> Result<Assignm
 
 /// Local plans are for this machine's processor (podman builds natively).
 fn host_target() -> Result<Target> {
-    Target::host().map_err(|e| miette!("{e}"))
+    Target::host().map_err(said)
 }
 
 /// Where an upload builds isn't known here, so it must resolve for some
@@ -173,7 +173,7 @@ fn check_every_target(
 /// The assignment's packages checked against the recipes: every problem with
 /// its help, or the warning for a valid list.
 fn check_packages(assignment: &AssignmentYaml, store: &RecipeStore) -> Result<Option<String>> {
-    pedagog_validate::check::packages(assignment, store).map_err(|e| miette!("{e}"))
+    pedagog_validate::check::packages(assignment, store).map_err(said)
 }
 
 /// miette's handler, but a message with a snippet (`--> file:line:col`) isn't
@@ -185,6 +185,21 @@ fn handler(diagnostic: &dyn miette::Diagnostic) -> miette::MietteHandlerOpts {
         .any(|l| l.trim_start().starts_with("--> "));
     miette::MietteHandlerOpts::new().wrap_lines(!snippet)
 }
+
+/// A message whose last line is `help: …` (as core and the api write them),
+/// with that line as miette's help, under the box.
+fn said(e: impl std::fmt::Display) -> Report {
+    let text = e.to_string();
+    let diag = match text.split_once(HELP) {
+        Some((message, help)) if !help.contains(HELP) => {
+            MietteDiagnostic::new(message).with_help(help)
+        }
+        _ => MietteDiagnostic::new(text),
+    };
+    Report::from(diag)
+}
+
+const HELP: &str = "\nhelp: ";
 
 fn parse_report(err: &ParseError, path: &Path) -> Report {
     let mut diag = MietteDiagnostic::new(err.body(&path.display().to_string()));
@@ -308,8 +323,8 @@ fn run_login(args: LoginArgs) -> Result<()> {
                 account::API_URL_ENV
             )
         })?;
-    let (session, path) = account::login(&api, &args.email, &mut std::io::stdin().lock())
-        .map_err(|e| miette!("{e}"))?;
+    let (session, path) =
+        account::login(&api, &args.email, &mut std::io::stdin().lock()).map_err(said)?;
     println!(
         "logged in as {} (saved in {})",
         session.email,
@@ -319,7 +334,7 @@ fn run_login(args: LoginArgs) -> Result<()> {
 }
 
 fn run_logout() -> Result<()> {
-    match account::logout().map_err(|e| miette!("{e}"))? {
+    match account::logout().map_err(said)? {
         Some(email) => println!("logged out {email}"),
         None => println!("not logged in"),
     }
@@ -327,7 +342,7 @@ fn run_logout() -> Result<()> {
 }
 
 fn run_whoami() -> Result<()> {
-    for line in account::whoami().map_err(|e| miette!("{e}"))? {
+    for line in account::whoami().map_err(said)? {
         println!("{line}");
     }
     Ok(())
@@ -350,21 +365,21 @@ fn segment(s: &str) -> String {
 }
 
 fn api() -> Result<manage::Api> {
-    manage::Api::from_session().map_err(|e| miette!("{e}"))
+    manage::Api::from_session().map_err(said)
 }
 
 /// The course a command means (see `course`), looking for course.yml from
 /// `start`, and the api session to reach it with.
 fn course_in(flag: Option<String>, start: &Path) -> Result<(manage::Api, course::Chosen)> {
     let session = account::load().ok_or_else(|| miette!("not logged in: run `hammer login`"))?;
-    let chosen = course::choose(flag, start, session.course.clone()).map_err(|e| miette!("{e}"))?;
-    course::check_api(&chosen, &session.api).map_err(|e| miette!("{e}"))?;
+    let chosen = course::choose(flag, start, session.course.clone()).map_err(said)?;
+    course::check_api(&chosen, &session.api).map_err(said)?;
     Ok((api()?, chosen))
 }
 
 /// [`course_in`] from the current directory; returns the course's URL segment.
 fn course_here(flag: Option<String>) -> Result<(manage::Api, String)> {
-    let here = std::env::current_dir().map_err(|e| miette!("{e}"))?;
+    let here = std::env::current_dir().map_err(said)?;
     let (api, chosen) = course_in(flag, &here)?;
     Ok((api, segment(&chosen.id)))
 }
@@ -384,7 +399,7 @@ fn run_submissions(args: SubmissionsArgs) -> Result<()> {
         } else {
             api.post(&path, &serde_json::json!({ "tell": tell.to_string() }))
         }
-        .map_err(|e| miette!("{e}"))?;
+        .map_err(said)?;
         return print_lines(manage::activated(id, clear, &reply, &tell.to_string()));
     }
     let Some(assignment) = args.assignment else {
@@ -397,7 +412,7 @@ fn run_submissions(args: SubmissionsArgs) -> Result<()> {
             "/courses/{c}/assignments/{}/submissions{q}",
             segment(&assignment)
         ))
-        .map_err(|e| miette!("{e}"))?,
+        .map_err(said)?,
     ))
 }
 
@@ -414,10 +429,7 @@ fn run_policy(cmd: PolicyCmd) -> Result<()> {
     let lines = match cmd {
         PolicyCmd::Show { assignment, course } => {
             let (api, a) = assignment_path(course, &assignment)?;
-            manage::policy(
-                &api.get(&format!("{a}/policy"))
-                    .map_err(|e| miette!("{e}"))?,
-            )
+            manage::policy(&api.get(&format!("{a}/policy")).map_err(said)?)
         }
         PolicyCmd::Set {
             assignment,
@@ -439,7 +451,7 @@ fn run_policy(cmd: PolicyCmd) -> Result<()> {
             }
             let set = api
                 .put(&format!("{a}/policy/students/{}", segment(&email)), &body)
-                .map_err(|e| miette!("{e}"))?;
+                .map_err(said)?;
             warn_saved(&set);
             manage::student_policies(&serde_json::json!([set]))
         }
@@ -458,9 +470,7 @@ fn run_policy(cmd: PolicyCmd) -> Result<()> {
             for (k, v) in limits.given() {
                 body[k] = v.into();
             }
-            let set = api
-                .put(&format!("{a}/policy"), &body)
-                .map_err(|e| miette!("{e}"))?;
+            let set = api.put(&format!("{a}/policy"), &body).map_err(said)?;
             warn_saved(&set);
             manage::policy(&set)
         }
@@ -473,7 +483,7 @@ fn run_policy(cmd: PolicyCmd) -> Result<()> {
             let (api, a) = assignment_path(course, &assignment)?;
             let r = api
                 .delete(&format!("{a}/policy/students/{}", segment(&email)))
-                .map_err(|e| miette!("{e}"))?;
+                .map_err(said)?;
             vec![if r["cleared"] == true {
                 format!("{email} follows the course's policy again")
             } else {
@@ -482,10 +492,7 @@ fn run_policy(cmd: PolicyCmd) -> Result<()> {
         }
         PolicyCmd::Students { assignment, course } => {
             let (api, a) = assignment_path(course, &assignment)?;
-            manage::student_policies(
-                &api.get(&format!("{a}/policy/students"))
-                    .map_err(|e| miette!("{e}"))?,
-            )
+            manage::student_policies(&api.get(&format!("{a}/policy/students")).map_err(said)?)
         }
         PolicyCmd::Import {
             assignment,
@@ -500,7 +507,7 @@ fn run_policy(cmd: PolicyCmd) -> Result<()> {
             let q = if dry_run { "?dry_run=true" } else { "" };
             manage::policy_imported(
                 &api.post_text(&format!("{a}/policy/students/import{q}"), "text/csv", csv)
-                    .map_err(|e| miette!("{e}"))?,
+                    .map_err(said)?,
                 dry_run,
             )
         }
@@ -520,9 +527,7 @@ fn run_policy(cmd: PolicyCmd) -> Result<()> {
                 .chain(limits.named())
                 .collect();
             let q = manage::query(&[("fields", (!fields.is_empty()).then(|| fields.join(",")))]);
-            let cleared = api
-                .delete(&format!("{a}/policy{q}"))
-                .map_err(|e| miette!("{e}"))?;
+            let cleared = api.delete(&format!("{a}/policy{q}")).map_err(said)?;
             warn_saved(&cleared);
             manage::policy(&cleared)
         }
@@ -545,15 +550,14 @@ fn run_download(args: cli::DownloadArgs) -> Result<()> {
             ("dropped", args.dropped.then(|| "true".to_owned())),
             ("staff", args.staff.then(|| "true".to_owned())),
         ]);
-        api.download(&format!("{a}/download{q}"))
-            .map_err(|e| miette!("{e}"))?
+        api.download(&format!("{a}/download{q}")).map_err(said)?
     } else {
         let id = match (args.submission, &args.for_) {
             (Some(id), _) => id,
             (None, Some(who)) => {
                 let v = api
                     .get(&format!("{a}/results/{}", segment(who)))
-                    .map_err(|e| miette!("{e}"))?;
+                    .map_err(said)?;
                 if v.get("matches").is_some() {
                     return Err(miette!(
                         "more than one member matches; give their full email"
@@ -563,19 +567,17 @@ fn run_download(args: cli::DownloadArgs) -> Result<()> {
                     .as_i64()
                     .ok_or_else(|| miette!("they have no submission yet"))?
             }
-            (None, None) => api
-                .get(&format!("{a}/my-results"))
-                .map_err(|e| miette!("{e}"))?["submission"]
+            (None, None) => api.get(&format!("{a}/my-results")).map_err(said)?["submission"]
                 .as_i64()
                 .ok_or_else(|| miette!("you have no submission yet"))?,
         };
         let (_, c) = course_here(args.course)?;
         api.download(&format!("/courses/{c}/submissions/{id}/download"))
-            .map_err(|e| miette!("{e}"))?
+            .map_err(said)?
     };
     if args.extract {
         let folder = dir.join(name.trim_end_matches(".zip"));
-        let got = download::extract(&bytes, &folder).map_err(|e| miette!("{e}"))?;
+        let got = download::extract(&bytes, &folder).map_err(said)?;
         let what = if args.all {
             format!("{} submissions", got.folders)
         } else {
@@ -583,7 +585,7 @@ fn run_download(args: cli::DownloadArgs) -> Result<()> {
         };
         return print_lines(vec![format!("unpacked {what} into {}/", folder.display())]);
     }
-    let path = download::save(&dir, &name, &bytes).map_err(|e| miette!("{e}"))?;
+    let path = download::save(&dir, &name, &bytes).map_err(said)?;
     print_lines(vec![format!(
         "saved {} ({})",
         path.display(),
@@ -600,14 +602,13 @@ fn run_regrade(args: cli::RegradeArgs) -> Result<()> {
                 &format!("{a}/regrade"),
                 &serde_json::json!({ "scope": "outdated", "tell": tell }),
             )
-            .map_err(|e| miette!("{e}"))?;
+            .map_err(said)?;
         return print_lines(vec![manage::regrades_queued(&reply, &tell)]);
     }
     let (_, c) = course_here(args.course)?;
     let shown = |q: String| -> Result<serde_json::Value> {
         let who = args.for_.as_deref().map(segment).unwrap_or_default();
-        api.get(&format!("{a}/results/{who}{q}"))
-            .map_err(|e| miette!("{e}"))
+        api.get(&format!("{a}/results/{who}{q}")).map_err(said)
     };
     let id = match (args.submission, &args.for_) {
         (Some(id), _) => id,
@@ -629,7 +630,7 @@ fn run_regrade(args: cli::RegradeArgs) -> Result<()> {
             &format!("/courses/{c}/submissions/{id}/regrade"),
             &serde_json::json!({ "tell": tell }),
         )
-        .map_err(|e| miette!("{e}"))?;
+        .map_err(said)?;
     let mut lines = vec![manage::regrade_queued(id, &reply, &tell)];
     if args.wait && args.for_.is_some() {
         let before = shown(manage::query(&[("submission", Some(id.to_string()))]))
@@ -657,7 +658,7 @@ fn run_retime(args: cli::RetimeArgs) -> Result<()> {
         None => {
             let v = api
                 .get(&format!("{a}/results/{}", segment(&args.for_)))
-                .map_err(|e| miette!("{e}"))?;
+                .map_err(said)?;
             if v.get("matches").is_some() {
                 return Err(miette!(
                     "more than one member matches; give their full email"
@@ -674,7 +675,7 @@ fn run_retime(args: cli::RetimeArgs) -> Result<()> {
             &format!("/courses/{c}/submissions/{id}/counted-at"),
             &serde_json::json!({ "at": args.at }),
         )
-        .map_err(|e| miette!("{e}"))?;
+        .map_err(said)?;
     print_lines(vec![manage::retimed(&args.for_, &reply)])
 }
 
@@ -693,10 +694,7 @@ fn run_results(cmd: ResultsCmd) -> Result<()> {
                 ("dropped", dropped.then(|| "true".to_owned())),
                 ("staff", staff.then(|| "true".to_owned())),
             ]);
-            manage::results_list(
-                &api.get(&format!("{a}/results{q}"))
-                    .map_err(|e| miette!("{e}"))?,
-            )
+            manage::results_list(&api.get(&format!("{a}/results{q}")).map_err(said)?)
         }
         ResultsCmd::Show {
             assignment,
@@ -709,12 +707,11 @@ fn run_results(cmd: ResultsCmd) -> Result<()> {
             match student {
                 Some(who) => manage::results_staff(
                     &api.get(&format!("{a}/results/{}{q}", segment(&who)))
-                        .map_err(|e| miette!("{e}"))?,
+                        .map_err(said)?,
                 ),
-                None => manage::results_mine(
-                    &api.get(&format!("{a}/my-results{q}"))
-                        .map_err(|e| miette!("{e}"))?,
-                ),
+                None => {
+                    manage::results_mine(&api.get(&format!("{a}/my-results{q}")).map_err(said)?)
+                }
             }
         }
         ResultsCmd::Export {
@@ -731,14 +728,10 @@ fn run_results(cmd: ResultsCmd) -> Result<()> {
                 ("staff", staff.then(|| "true".to_owned())),
                 ("tests", tests.then(|| "true".to_owned())),
             ]);
-            let (name, bytes) = api
-                .download(&format!("{a}/export.csv{q}"))
-                .map_err(|e| miette!("{e}"))?;
+            let (name, bytes) = api.download(&format!("{a}/export.csv{q}")).map_err(said)?;
             if out.as_deref() == Some("-") {
                 use std::io::Write;
-                std::io::stdout()
-                    .write_all(&bytes)
-                    .map_err(|e| miette!("{e}"))?;
+                std::io::stdout().write_all(&bytes).map_err(said)?;
                 return Ok(());
             }
             let path = match out {
@@ -748,9 +741,7 @@ fn run_results(cmd: ResultsCmd) -> Result<()> {
                         .map_err(|e| miette!("cannot write {}: {e}", file.display()))?;
                     file
                 }
-                None => {
-                    download::save(Path::new("."), &name, &bytes).map_err(|e| miette!("{e}"))?
-                }
+                None => download::save(Path::new("."), &name, &bytes).map_err(said)?,
             };
             vec![manage::exported(
                 &path.display().to_string(),
@@ -765,7 +756,7 @@ fn run_results(cmd: ResultsCmd) -> Result<()> {
             let (api, a) = assignment_path(course, &assignment)?;
             manage::history(
                 &api.get(&format!("{a}/results/{}/history", segment(&for_)))
-                    .map_err(|e| miette!("{e}"))?,
+                    .map_err(said)?,
             )
         }
         ResultsCmd::Release {
@@ -775,16 +766,14 @@ fn run_results(cmd: ResultsCmd) -> Result<()> {
         } => {
             let (api, a) = assignment_path(course, &assignment)?;
             if undo {
-                let reply = api
-                    .delete(&format!("{a}/release"))
-                    .map_err(|e| miette!("{e}"))?;
+                let reply = api.delete(&format!("{a}/release")).map_err(said)?;
                 let mut lines = vec![format!("results of {assignment} are no longer released")];
                 lines.extend(reply["warning"].as_str().map(|w| format!("warning: {w}")));
                 lines
             } else {
                 let reply = api
                     .post(&format!("{a}/release"), &serde_json::json!({}))
-                    .map_err(|e| miette!("{e}"))?;
+                    .map_err(said)?;
                 vec![manage::released(&assignment, &reply)]
             }
         }
@@ -797,7 +786,7 @@ fn run_results(cmd: ResultsCmd) -> Result<()> {
             let q = manage::query(&[("for", student)]);
             let reply = api
                 .post(&format!("{a}/notify{q}"), &serde_json::json!({}))
-                .map_err(|e| miette!("{e}"))?;
+                .map_err(said)?;
             vec![manage::queued(&reply)]
         }
     };
@@ -806,7 +795,7 @@ fn run_results(cmd: ResultsCmd) -> Result<()> {
 
 fn run_use(args: UseArgs) -> Result<()> {
     if args.clear {
-        account::set_course(None).map_err(|e| miette!("{e}"))?;
+        account::set_course(None).map_err(said)?;
         return print_lines(vec!["no default course".to_owned()]);
     }
     let Some(course) = args.course else {
@@ -818,8 +807,8 @@ fn run_use(args: UseArgs) -> Result<()> {
     // Members (and admins) can list its assignments: proof the course is theirs.
     api()?
         .get(&format!("/courses/{}/assignments", segment(&course)))
-        .map_err(|e| miette!("{e}"))?;
-    account::set_course(Some(course.clone())).map_err(|e| miette!("{e}"))?;
+        .map_err(said)?;
+    account::set_course(Some(course.clone())).map_err(said)?;
     print_lines(vec![format!("now using {course}")])
 }
 
@@ -829,7 +818,7 @@ fn run_assignments(cmd: AssignmentsCmd) -> Result<()> {
             let (api, c) = course_here(course)?;
             manage::assignments(
                 &api.get(&format!("/courses/{c}/assignments"))
-                    .map_err(|e| miette!("{e}"))?,
+                    .map_err(said)?,
             )
         }
         AssignmentsCmd::Show { assignment, course } => {
@@ -839,7 +828,7 @@ fn run_assignments(cmd: AssignmentsCmd) -> Result<()> {
                     "/courses/{c}/assignments/{}",
                     segment(&assignment)
                 ))
-                .map_err(|e| miette!("{e}"))?,
+                .map_err(said)?,
             )
         }
     };
@@ -854,11 +843,11 @@ fn run_builds(cmd: BuildsCmd) -> Result<()> {
         phase,
         follow,
     } = cmd;
-    let here = std::env::current_dir().map_err(|e| miette!("{e}"))?;
+    let here = std::env::current_dir().map_err(said)?;
     let (to, chosen) = endpoint(course, &here)?;
     let path = build_log::path(&segment(&chosen.id), &segment(&assignment), build, &phase);
     let print_stored = || -> Result<()> {
-        let text = build_log::stored(&to, &path).map_err(|e| miette!("{e}"))?;
+        let text = build_log::stored(&to, &path).map_err(said)?;
         build_log::print_text(&mut build_log::printed(std::io::stdout().lock()), &text)
             .map_err(|e| miette!("write error: {e}"))
     };
@@ -870,7 +859,7 @@ fn run_builds(cmd: BuildsCmd) -> Result<()> {
         let _ = writeln!(out, "{line}");
         let _ = out.flush();
     })
-    .map_err(|e| miette!("{e}"))?
+    .map_err(said)?
     {
         build_log::Followed::Ended => Ok(()),
         // Over already (its log is stored), or not started.
@@ -937,23 +926,23 @@ fn run_users(cmd: UsersCmd) -> Result<()> {
                     ("page", Some(page.to_string()))
                 ])
             ))
-            .map_err(|e| miette!("{e}"))?,
+            .map_err(said)?,
         ),
         UsersCmd::Show { query } => manage::user(
             &api.get(&format!("/users/{}", segment(&query)))
-                .map_err(|e| miette!("{e}"))?,
+                .map_err(said)?,
         ),
         UsersCmd::Role { email, role } => manage::role_set(
             &api.put(
                 &format!("/users/{}/role", segment(&email)),
                 &serde_json::json!({ "role": role }),
             )
-            .map_err(|e| miette!("{e}"))?,
+            .map_err(said)?,
         ),
         UsersCmd::Signout { email } => {
             let ended = api
                 .delete(&format!("/users/{}/sessions", segment(&email)))
-                .map_err(|e| miette!("{e}"))?;
+                .map_err(said)?;
             vec![format!("{} session(s) ended", ended["ended"])]
         }
     };
@@ -980,7 +969,7 @@ fn run_registries(cmd: RegistriesCmd) -> Result<()> {
             .signals(&id, &packages)
             .map(|s| registry_calls::signals_lines(&s)),
     }
-    .map_err(|e| miette!("{e}"))?;
+    .map_err(said)?;
     print_lines(lines)
 }
 
@@ -1030,7 +1019,7 @@ fn registry_via(id: &str, via: cli::ViaArgs) -> Result<registry_calls::Via> {
     let local = via.local || via.image.is_some();
     match registry_calls::choose(local, account::load()) {
         Ok(session) => Ok(registry_calls::Via::Instance {
-            api: manage::Api::new(&session.api, session.token).map_err(|e| miette!("{e}"))?,
+            api: manage::Api::new(&session.api, session.token).map_err(said)?,
             host: session.api,
         }),
         Err(why) => {
@@ -1083,17 +1072,11 @@ fn run_courses(cmd: CoursesCmd) -> Result<()> {
             } else {
                 String::new()
             };
-            manage::courses(
-                &api.get(&format!("/courses{q}"))
-                    .map_err(|e| miette!("{e}"))?,
-            )
+            manage::courses(&api.get(&format!("/courses{q}")).map_err(said)?)
         }
         CoursesCmd::Show { course } => {
             let (api, c) = course_here(course)?;
-            manage::course(
-                &api.get(&format!("/courses/{c}"))
-                    .map_err(|e| miette!("{e}"))?,
-            )
+            manage::course(&api.get(&format!("/courses/{c}")).map_err(said)?)
         }
         CoursesCmd::Rename { course, id, name } => {
             let (api, c) = course_here(course)?;
@@ -1102,7 +1085,7 @@ fn run_courses(cmd: CoursesCmd) -> Result<()> {
                     &format!("/courses/{c}"),
                     &serde_json::json!({ "id": id, "name": name }),
                 )
-                .map_err(|e| miette!("{e}"))?;
+                .map_err(said)?;
             let mut lines = vec![format!(
                 "{} -> {}: {}",
                 renamed["was"].as_str().unwrap_or("?"),
@@ -1113,7 +1096,7 @@ fn run_courses(cmd: CoursesCmd) -> Result<()> {
                 && to != was
             {
                 if account::load().and_then(|s| s.course).as_deref() == Some(was) {
-                    account::set_course(Some(to.to_owned())).map_err(|e| miette!("{e}"))?;
+                    account::set_course(Some(to.to_owned())).map_err(said)?;
                     lines.push(format!("now using {to}"));
                 }
                 lines.push("update the course repo's course.yml to the new id".to_owned());
@@ -1130,7 +1113,7 @@ fn run_courses(cmd: CoursesCmd) -> Result<()> {
                     "/courses",
                     &serde_json::json!({ "id": id, "name": name, "instructors": instructors }),
                 )
-                .map_err(|e| miette!("{e}"))?;
+                .map_err(said)?;
             let who: Vec<&str> = made["instructors"]
                 .as_array()
                 .into_iter()
@@ -1156,14 +1139,14 @@ fn run_members(cmd: MembersCmd) -> Result<()> {
                     "/courses/{c}/members{}",
                     manage::query(&[("role", role), ("dropped", dropped.then(|| "true".into()))])
                 ))
-                .map_err(|e| miette!("{e}"))?,
+                .map_err(said)?,
             )
         }
         MembersCmd::Show { course, query } => {
             let (api, c) = course_here(course)?;
             manage::member(
                 &api.get(&format!("/courses/{c}/members/{}", segment(&query)))
-                    .map_err(|e| miette!("{e}"))?,
+                    .map_err(said)?,
             )
         }
         MembersCmd::Add {
@@ -1209,7 +1192,7 @@ fn run_members(cmd: MembersCmd) -> Result<()> {
                     &format!("/courses/{course}/members/{}/name", segment(&email)),
                     &serde_json::json!({ "given": given, "family": family }),
                 )
-                .map_err(|e| miette!("{e}"))?;
+                .map_err(said)?;
             vec![format!(
                 "{email} is {}",
                 m["member"]["name"].as_str().unwrap_or("")
@@ -1243,7 +1226,7 @@ fn run_members(cmd: MembersCmd) -> Result<()> {
                         "text/csv",
                         csv.clone(),
                     )
-                    .map_err(|e| miette!("{e}"))?;
+                    .map_err(said)?;
                 let drops = manage::would_drop(&dry);
                 if !drops.is_empty() && !confirm(&drops)? {
                     return print_lines(vec!["nothing changed".to_owned()]);
@@ -1255,7 +1238,7 @@ fn run_members(cmd: MembersCmd) -> Result<()> {
                     "text/csv",
                     csv,
                 )
-                .map_err(|e| miette!("{e}"))?,
+                .map_err(said)?,
             )
         }
     };
@@ -1266,9 +1249,9 @@ fn run_members(cmd: MembersCmd) -> Result<()> {
 /// names a single one.
 fn several(emails: &[String], email: &str, e: String) -> miette::Report {
     if emails.len() > 1 {
-        miette!("{email}: {e}")
+        said(format!("{email}: {e}"))
     } else {
-        miette!("{e}")
+        said(e)
     }
 }
 
@@ -1276,11 +1259,9 @@ fn several(emails: &[String], email: &str, e: String) -> miette::Report {
 fn confirm(drops: &[String]) -> Result<bool> {
     println!("would drop {}: {}", drops.len(), drops.join(", "));
     print!("drop them? [y/N] ");
-    std::io::stdout().flush().map_err(|e| miette!("{e}"))?;
+    std::io::stdout().flush().map_err(said)?;
     let mut answer = String::new();
-    std::io::stdin()
-        .read_line(&mut answer)
-        .map_err(|e| miette!("{e}"))?;
+    std::io::stdin().read_line(&mut answer).map_err(said)?;
     Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
 }
 
@@ -1288,8 +1269,8 @@ fn confirm(drops: &[String]) -> Result<bool> {
 /// at or above `dir`, or `hammer use`.
 fn endpoint(flag: Option<String>, dir: &Path) -> Result<(upload::Endpoint, course::Chosen)> {
     let session = account::load().ok_or_else(|| miette!("not logged in: run `hammer login`"))?;
-    let chosen = course::choose(flag, dir, session.course.clone()).map_err(|e| miette!("{e}"))?;
-    course::check_api(&chosen, &session.api).map_err(|e| miette!("{e}"))?;
+    let chosen = course::choose(flag, dir, session.course.clone()).map_err(said)?;
+    course::check_api(&chosen, &session.api).map_err(said)?;
     Ok((
         upload::Endpoint {
             base: account::rest(&session.api),
@@ -1301,8 +1282,8 @@ fn endpoint(flag: Option<String>, dir: &Path) -> Result<(upload::Endpoint, cours
 
 fn run_submit(args: SubmitArgs) -> Result<()> {
     let paths: Vec<PathBuf> = args.paths.into_iter().map(expand_tilde).collect();
-    let files = submit::collect(&paths).map_err(|e| miette!("{e}"))?;
-    let here = std::env::current_dir().map_err(|e| miette!("{e}"))?;
+    let files = submit::collect(&paths).map_err(said)?;
+    let here = std::env::current_dir().map_err(said)?;
     let (to, course) = endpoint(args.course, &here)?;
     let mut params: Vec<(&str, &str)> = Vec::new();
     if let Some(email) = &args.for_ {
@@ -1345,7 +1326,7 @@ fn run_submit(args: SubmitArgs) -> Result<()> {
             _ => {}
         },
     )
-    .map_err(|e| miette!("{e}"))?;
+    .map_err(said)?;
     let (graded, lines) = submit::outcome(&run);
     // The api gives students no scores or problems: show them what they may see now.
     let student = run.score.is_none() && run.problems.is_empty() && run.error.is_none();
@@ -1356,7 +1337,7 @@ fn run_submit(args: SubmitArgs) -> Result<()> {
                 segment(&args.assignment),
                 submitted.submission_id
             ))
-            .map_err(|e| miette!("{e}"))?;
+            .map_err(said)?;
         let lines = manage::results_mine(&mine);
         return if graded {
             print_lines(lines)
@@ -1383,7 +1364,7 @@ fn run_upload(args: UploadArgs) -> Result<()> {
     let files = detect_files(&assignment_path, &assignment.files)?;
     let renamed = assignment.renamed().into_iter();
     if let Some(problem) = renamed.chain(files.problems(&assignment)).next() {
-        return Err(miette!("{problem}"));
+        return Err(said(problem));
     }
     let configured = recipes_env().is_some() || !args.recipes.is_empty();
     if configured {
@@ -1408,10 +1389,10 @@ fn run_upload(args: UploadArgs) -> Result<()> {
     }
 
     let (to, course) = endpoint(args.course, &dir)?;
-    let archive = upload::pack(&dir).map_err(|e| miette!("{e}"))?;
+    let archive = upload::pack(&dir).map_err(said)?;
     let regrade = args.regrade.then_some(args.notify);
-    let uploaded = upload::send(&to, &segment(&course.id), archive, regrade, args.take_dates)
-        .map_err(|e| miette!("{e}"))?;
+    let uploaded =
+        upload::send(&to, &segment(&course.id), archive, regrade, args.take_dates).map_err(said)?;
     println!(
         "uploaded {}/{} (tree {}, {} bytes) as upload {}{}",
         uploaded.course,
@@ -1490,7 +1471,7 @@ fn run_upload(args: UploadArgs) -> Result<()> {
             }
         },
     )
-    .map_err(|e| miette!("{e}"))?;
+    .map_err(said)?;
     if args.logs {
         // A phase that ran between two polls, or whose follow printed nothing.
         for phase in ["build", "validation"] {
@@ -1599,6 +1580,33 @@ mod tests {
         );
         assert!(drawn.lines().count() > 1, "{drawn}");
         assert!(drawn.lines().all(|l| l.chars().count() <= 40), "{drawn}");
+    }
+
+    #[test]
+    fn a_messages_help_goes_under_the_box() {
+        let drawn = drawn(
+            &said(
+                "unknown key `semester`\n --> course.yml:2:1\n  |\n2 | semester: fall\n  | ^\nhelp: this map takes `course` and `api`",
+            ),
+            80,
+        );
+        assert_eq!(
+            drawn.lines().collect::<Vec<_>>(),
+            [
+                "  × unknown key `semester`",
+                "  │  --> course.yml:2:1",
+                "  │   |",
+                "  │ 2 | semester: fall",
+                "  │   | ^",
+                "  help: this map takes `course` and `api`",
+            ]
+        );
+        let two = said("a\nhelp: b\nc\nhelp: d");
+        assert_eq!(
+            two.help().map(|h| h.to_string()),
+            None,
+            "two problems stay as they are"
+        );
     }
 
     #[test]
