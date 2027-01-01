@@ -19,6 +19,10 @@ patches:
   - path: patches/disk-kind.yaml
   - path: patches/traefik-kind.yaml
   - path: patches/sessions-tls-kind.yaml
+  - path: patches/session-hosts-kind.yaml
+    target:
+      kind: IngressRoute
+      name: session-hosts
 
 images:
   - name: pedagog-jobs
