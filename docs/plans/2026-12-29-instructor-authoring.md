@@ -1,11 +1,16 @@
 # Instructor authoring: `hammer new`, YAML autocomplete, local tests, installing hammer, docs, and a language server
 
-- **Status:** draft, revised with the answers of 2026-12-31 (Decisions). Nothing here is
-  implemented.
+- **Status:** draft, revised with the answers of 2026-12-31 and 2027-01-01 (Decisions).
+  Nothing here is implemented.
 - **Two phases:**
   - Phase 1 ships first: `hammer new`, the JSON Schema, `hammer test` (with `--open`),
-    `hammer test --server`, releases, and `docs/authoring/`.
-  - Phase 2 comes next: `hammer lsp`, and an editor extension that starts it.
+    `hammer test --server`, releases, `docs/authoring/`, and a thin VS Code extension that
+    recognises assignment files and gives them their schemas from memory.
+  - Phase 2 comes next: `hammer lsp`, and the extension grows a language client that starts
+    it, plus commands.
+- **Nothing to configure (the user):** "i should be able to install an extension and it
+  recognize the file and autocomplete and stuff should just work." No `$schema` line in
+  `assignment.yml`, and no file written to the course for any editor (Q7).
 - **One principle throughout (the user):** "i dont want to bake in any defaults that can
   become stale... hence discovery based on the recipes."
   - Frameworks, their options, templates, toolchains, OSes and platform params all come from
@@ -19,7 +24,8 @@
   - #275 and `2026-12-22-examples-repo.md` step 10 (`cargo xtask validate`, `judge` moved to
     core).
   - `2026-12-29-sessions-step-10.md` (#273): the student extension `crates/vscode`, in Rust
-    with wasm-bindgen. Phase 2's extension follows the same route.
+    with wasm-bindgen. The authoring extension follows the same route. Whichever is built
+    first writes the shared glue module.
   - python-pytest #19–#23 (pedagog-c-cpp 1.0.0).
 
 ## Summary
@@ -33,13 +39,17 @@ hammer ◄── GET /api/recipes ───────────────�
 hammer new ─► menus from recipes: OS, platform,       = structural schema (schemars, Rust types)
               framework, toolchain                    + discovered: OSes, toolchains, params,
             └► assignment.yml (written from Rust        frameworks, each framework's options
-               types) + the framework's template      (the framework's options.schema.json,
-               (from its pedagog-<id> recipe)          named by its pedagog-<id> recipe)
+               types, no schema line) + the           (the framework's options.schema.json,
+               framework's template (from its          named by its pedagog-<id> recipe)
+               pedagog-<id> recipe)
+VS Code / code-server: pedagog.pedagog-authoring (Open VSX + Marketplace), beside redhat.vscode-yaml
+  recognises assignment.yml and cases.yaml ─► schemas from memory (pedagog-schema://):
+  embedded structural ─► then the instance's (ETag) or `hammer schema` (local recipes); watches files
 hammer test ─► podman (then docker) build + run-tests + judge (core)
 hammer test --open ─► the workspace on localhost, in the browser
 hammer test --server ─► a sandbox course (real build path, no students) + links
 hammer upload ─► the course + links to the build page and the assignment page
-phase 2: hammer lsp ◄─ VS Code / code-server extension (Open VSX), Neovim, Helix, JetBrains (LSP4IJ)
+phase 2: hammer lsp ◄─ the same extension (+ language client, commands), Neovim, Helix, JetBrains (LSP4IJ)
 ```
 
 ## What exists today (checked in the code)
@@ -76,8 +86,15 @@ phase 2: hammer lsp ◄─ VS Code / code-server extension (Open VSX), Neovim, H
   `label`, so a menu could show only `pedagog-c-cpp`.
 - **Platform params** are typed in the recipe (`ParamDef`: bool, int, str with `regex` or
   `values`, list, map; `info`, `label`, `group`, `runtime`).
-- **Recipe store** loads only `*.yaml` (`store.rs:68`), so other files beside a recipe are
-  ignored, which leaves room for them.
+- **Recipe store** loads every `*.yaml` under `toolchains/` and the other kinds' folders, at
+  any depth (`WalkDir`, `store.rs:64`). Other extensions are ignored. So a template's
+  `tests/io/cases.yaml` under a helper's folder would load as a toolchain recipe and fail,
+  on every pedagog that doesn't skip `versions/` (Q34).
+- **Recipe structs allow new keys:** `ToolchainRecipe` and `PlatformRecipe` don't use
+  `deny_unknown_fields`, so older pedagogs ignore `info:`, `template:` and `schemas:`.
+- **The recipes repo has no CI** (no `.github/`).
+- **hammer's sign-in file** (`~/.config/pedagog/session.json`) holds `api`, `email`, `token`
+  and the `hammer use` course. A `course.yml` may name an `api:` too (`course.rs`).
 - **A workspace session** starts with `/usr/local/bin/pedagog-start`, with `--auth none`,
   on `{port}`, in `/home/student/workspace`. Sessions copy the starter files in
   (`crates/k8s/src/sessions.rs`), and runtime params arrive as `PEDAGOG_PARAM_*`.
@@ -99,6 +116,8 @@ phase 2: hammer lsp ◄─ VS Code / code-server extension (Open VSX), Neovim, H
 - **Testing should not need an upload.** Today the only real check is an upload, which
   replaces the current build, and students see a new assignment at once.
 - **Installing has to be one line on every OS.**
+- **Autocomplete should need no setup:** install the extension, and it works. Nothing to
+  add to a course.
 - **Some checks span files** (`cases.yaml` names inputs under `tests/io/`, `program` names a
   source, `submission.include` should match the solution). A schema can't see other files,
   so phase 2 adds a language server.
@@ -116,12 +135,15 @@ phase 2: hammer lsp ◄─ VS Code / code-server extension (Open VSX), Neovim, H
 | A framework's display name and one-line info | A new optional `info:` on helper recipes | Same |
 | Example values in hover text (`gcc:13`) | Filled in by the instance's schema from its own recipes | Otherwise they'd name versions that may not exist |
 | The checked-in `assignment.schema.json` and reference page | **Structural only:** generated from Rust types, with a test that they match | Can't be stale: the test fails in the same PR |
+| The schema embedded in the extension | **Structural only:** the checked-in copy, at the extension's build | Same; the fuller schema replaces it once fetched |
+| Which files are assignment files, and which schema each gets | The extension, at run time: a `course.yml` at or above, or an assignment's top-level keys; the instance or the local recipes | Nothing in the course names a schema (Q7) |
 | Framework pages in the docs | Generated from the pinned recipes' templates and options schemas, with a staleness test (Q23) | Regenerated on every recipes bump |
 
 - **Audit of the first draft, and what changed:**
   - templates built into hammer → the framework's `template/`, through its recipe (Q9);
-  - the general schema on GitHub → kept, because it's structural only; local-recipe authors
-    get a generated local file (Q7);
+  - the schema line (the instance's URL, a generated local file, or the schema at
+    pedagog's `main`) → none; the extension recognises the files and serves each its
+    schema from memory (Q7);
   - the checked-in schema copy → kept (structural only);
   - the menus' "pytest / C/C++" and "workspace / upload" lists → read from recipes;
   - hover examples that named versions → filled per instance;
@@ -173,28 +195,51 @@ phase 2: hammer lsp ◄─ VS Code / code-server extension (Open VSX), Neovim, H
   lists the discovered choices. It refuses a folder that isn't empty.
 - **`assignment.yml` is written from Rust types.** hammer fills an `AssignmentYaml`-shaped
   value with the answers and serializes it, so it can't fall out of step with the schema.
-  The first line is the schema line (Q7).
-- **The rest comes from the framework's template** (Q9).
+  It has no schema line (Q7): the extension, or the editor's own setting, finds the schema.
+- **The rest comes from the framework's template** (Q9, decided).
   - python-pytest ships `template/` beside each framework's package: tests, starter,
     solution, and for c-cpp `tests/io/cases.yaml` with two cases.
   - Its CI checks that each template's solution passes its tests and that its starter
     doesn't.
-  - The recipes bump copies it beside the helper recipe, named by the recipe:
+  - hammer copies the files as they are; it adds nothing to them.
+- **Recipe layout (Q24, decided):** a helper's files sit under `versions/<major>/`, beside
+  its recipe files, so the helper's folder holds only `1.yaml`, `2.yaml`, … at its root:
 
-    ```yaml
-    # recipes: toolchains/ubuntu-22/pedagog-c-cpp/1.yaml
-    info: "C and C++: unit tests and I/O tests"
-    template: 1/template/              # what `hammer new` copies
-    schemas:
-      options: 1/options.schema.json   # testing.framework.options
-      files:
-        tests/io/cases.yaml: 1/cases.schema.json
-    ```
+  ```text
+  toolchains/ubuntu-22/pedagog-c-cpp/
+    1.yaml
+    versions/1/template/…
+    versions/1/options.schema.json
+    versions/1/cases.schema.json
+  ```
 
-  - `RecipeStore::load` checks that the named files exist and parse. `ToolchainRecipe` has no
-    `deny_unknown_fields`, so older pedagogs ignore the new keys.
-  - YAML files in the template get their schema line from `schemas.files` when hammer
-    copies them.
+  ```yaml
+  # recipes: toolchains/ubuntu-22/pedagog-c-cpp/1.yaml
+  info: "C and C++: unit tests and I/O tests"
+  template: versions/1/template/              # what `hammer new` copies
+  schemas:
+    options: versions/1/options.schema.json   # testing.framework.options
+    files:
+      tests/io/cases.yaml: versions/1/cases.schema.json
+  ```
+
+  - `RecipeStore::load` skips `versions/` folders when it looks for recipes (Q34), and
+    checks that the named files exist and parse.
+  - `ToolchainRecipe` and `PlatformRecipe` have no `deny_unknown_fields`, so older pedagogs
+    ignore the new keys.
+- **Pinning, end to end:**
+  - pedagog pins recipes through the submodule;
+  - `<n>.yaml` pins its bundle by tag and sha256;
+  - `versions/<n>/` is a copy taken from that tag, never read from python-pytest's `main`.
+  - So moving a framework from v1 to v2 adds `2.yaml` and `versions/2/`, and keeps v1.
+    python-pytest's `main` dropping v1's code changes nothing here. v1 goes only through a
+    yank of `1.yaml`.
+  - A patch bump of `<n>.yaml` (a new tag) refreshes `versions/<n>/` in the same PR.
+- **Recipes CI checks the copy (Q33, decided):** each `versions/<n>/` must match, by sha256,
+  the files in the python-pytest release that `<n>.yaml` pins. python-pytest puts each
+  framework's `template/` and schemas in that release's bundle, under `authoring/` (Q35), so
+  the check unpacks the bundle the recipe already pins by sha256 and compares file by file.
+  It's the recipes repo's first CI workflow.
 - **By hand, or from an example:** the docs show the folder layout, a generated minimal
   `assignment.yml`, and `pedagog-org/examples`.
 - **Web UI:** the upload page already takes a new assignment as a folder or an archive. No
@@ -331,9 +376,10 @@ phase 2: hammer lsp ◄─ VS Code / code-server extension (Open VSX), Neovim, H
   - a corpus of option sets and `cases.yaml` files, each marked valid or not, gets the same
     answer from the parser and the schema.
 - **Found through the helper recipe's `schemas:`** (Q4, decided). The recipes bump copies
-  them from the tagged release, in the same PR that moves the pinned bundle.
+  them from the tagged release into `versions/<n>/`, in the same PR that moves the pinned
+  bundle, and recipes CI checks the copy (Q33).
 - **Read by three things:**
-  - editors, through layer 2;
+  - editors, through layer 2 and the extension (`cases.yaml` and other `schemas.files`);
   - #266's upload check: names and `enum`s only, by a small walker in core, with #266's
     friendly messages (Q5). #266's own `options:` syntax is dropped, and #266 is amended;
   - phase 2's language server.
@@ -350,17 +396,74 @@ phase 2: hammer lsp ◄─ VS Code / code-server extension (Open VSX), Neovim, H
 - **`GET /api/recipes` (course staff, Q10):** jobs packs its recipes folder as a `.tar.gz`,
   leaving out `ingredients/` and `examples/`, with an `ETag`. hammer caches it in
   `~/.cache/pedagog/recipes/<etag>/` (`%LOCALAPPDATA%` on Windows).
-- **The schema line (Q7):**
-  - signed in: the instance's URL;
-  - with local recipes: `hammer schema` writes `.pedagog/assignment.schema.json`, built from
-    those recipes by the same `assignment_schema`, and the line points at it relatively;
-  - `pedagog-org/examples`: the structural schema at the pedagog repo's `main`.
+- **No schema line, and no settings file in the course (Q7, decided).** Nothing in a course
+  names a schema. `hammer new` writes none, and no `.vscode/settings.json` or other file is
+  written for any editor.
+- **`hammer schema`** prints a schema to stdout, built by the same `assignment_schema` from
+  the recipes hammer is using (local, or the instance's through `/api/recipes`):
+  - `hammer schema` for `assignment.yml`;
+  - `hammer schema c-cpp:1 cases` for a framework's file, as named in its `schemas.files`;
+  - it writes no file. The extension runs it for local recipes.
 - **Editors:**
-  - VS Code and code-server with `redhat.vscode-yaml`, Neovim, Helix and Zed all use
-    yaml-language-server and read the line;
-  - JetBrains maps the schema by file pattern, if the spike shows it ignores the line.
+  - **VS Code and code-server:** the extension (section 3), with `redhat.vscode-yaml`.
+  - **Neovim, Helix, Zed:** a one-time setting in the editor's own user config, mapping
+    `**/assignment.yml` (and each framework file's pattern) to the instance's URL or the
+    structural schema. Documented in `docs/authoring/editors.md`.
+  - **JetBrains:** a JSON Schema mapping in the IDE, by file pattern, documented the same
+    way. Its mappings are kept per project, in the IDE's own `.idea/` (Q38, to confirm in
+    the spike).
 
-### 3. Testing locally
+### 3. The extension, thin: `pedagog.pedagog-authoring`
+
+- **What phase 1's version does:** recognises assignment files and gives them their
+  schemas. No language server (phase 2), no commands.
+- **Route:** Rust with wasm-bindgen, like the student extension in `crates/vscode`
+  (`2026-12-29-sessions-step-10.md`), with no hand-written JS.
+  - It lives in `crates/vscode-authoring` and shares the wasm-bindgen glue module.
+  - No npm dependencies in phase 1. Node's built-ins (`fetch`, `child_process`) come
+    through wasm-bindgen. `vscode-languageclient` arrives in phase 2.
+  - `extensionDependencies: ["redhat.vscode-yaml"]`, so installing it installs Red Hat
+    YAML (Q31).
+- **Recognition:**
+  - an `assignment.yml` with a `course.yml` at or above it, or with an assignment's
+    top-level keys (`id` and `environment`, `testing` or `files`);
+  - `tests/io/cases.yaml`, and other paths a framework's `schemas.files` names, inside such
+    an assignment; the framework comes from its `assignment.yml`'s `testing.framework`.
+- **Schemas in memory:**
+  - registered with Red Hat YAML's schema-contributor API
+    (`registerContributor`), under a `pedagog-schema://` scheme that the extension answers
+    from memory;
+  - each recognised file gets its own context's URI, such as
+    `pedagog-schema://<instance>/assignment.json` or `pedagog-schema://local/c-cpp/1/cases.json`;
+  - nothing is written to disk.
+- **At startup:**
+  - the structural schema is embedded (the checked-in copy, at build time), so it works
+    offline and without hammer;
+  - then the fuller schema for each context is fetched:
+    - signed in, or a `course.yml` naming an `api:`: the instance's public
+      `/api/schemas/…`, with an `ETag`;
+    - with local recipes (`HAMMER_RECIPES`, Q36): the local hammer, `hammer schema`;
+  - chosen per context, as Q7 intended, but by the extension.
+  - It reads only `api` from hammer's sign-in file, never the token: the schemas are
+    public.
+- **Watches (`FileSystemWatcher`):**
+  - new and renamed `assignment.yml` and `cases.yaml` files (and other `schemas.files`);
+  - the local recipes folder and `course.yml`: regenerate;
+  - hammer's sign-in file: switch schemas on sign-in, sign-out or a change of instance;
+  - the instance: re-checked on window focus, with an `ETag` request.
+  - If Red Hat YAML doesn't re-validate open files when a contributed schema changes, the
+    extension re-registers (spike, step 1).
+- **With no instance and no local recipes:** the embedded structural schema only, and a
+  one-time note that signing in with `hammer` brings the instance's toolchains and
+  frameworks.
+- **Publishing (Q29, decided):** from CI on a tag `vscode-authoring-v<semver>`, to both:
+  - Open VSX, namespace `pedagog`, with an `OVSX_PAT` secret (code-server and VSCodium);
+  - Microsoft's Marketplace, publisher `pedagog`, with a `VSCE_PAT` secret (desktop VS Code).
+  - The user creates both publisher accounts and tokens (step 11b).
+  - Packaging and publishing use `@vscode/vsce` and `ovsx`, pinned, run in CI only (Q37).
+- **code-server:** the same extension from Open VSX.
+
+### 4. Testing locally
 
 #### `hammer test [DIR]`
 
@@ -400,8 +503,8 @@ $ hammer test
 
 - **What it does:**
   1. builds the session image (the `session` stage) as above;
-  2. copies `starter/` into `.pedagog/try/<id>/`, kept between runs (`--fresh` starts
-     over);
+  2. copies `starter/` into `.pedagog/try/<id>/`, kept between runs and listed in a
+     generated `.gitignore` there (`--fresh` starts over; Q25, decided);
   3. runs the image with that folder mounted at `/home/student/workspace`, published on
      `127.0.0.1:<port>` only (`--port`, default a free one);
   4. opens the browser.
@@ -444,7 +547,7 @@ $ hammer test
 - **URLs** are built from the sign-in's instance and the web routes above, in one function
   with a test.
 
-### 4. Distributing hammer
+### 5. Distributing hammer
 
 - **dist config** in `dist-workspace.toml` (from `dist init`, then trimmed):
 
@@ -511,13 +614,16 @@ $ hammer test
 - **Name:** `hammer` is kept (Q19). The Foreman CLI clash is noted in the docs'
   troubleshooting.
 
-### 5. Docs: `docs/authoring/`
+### 6. Docs: `docs/authoring/`
 
 ```text
 docs/authoring/
   README.md            install → new → write → test → upload; links to examples
   install.md           hammer per OS and architecture; Podman or Docker (Windows: Docker
-                       Desktop with WSL 2); editor setup
+                       Desktop with WSL 2)
+  editors.md           VS Code and code-server: install the extension, nothing else;
+                       Neovim, Helix, Zed, JetBrains: the one-time setting in the editor
+                       (never a file in the course)
   new-assignment.md    hammer new; by hand; the web upload page
   assignment-yml.md    GENERATED: every key (structural), and what's checked only at upload
   schema/assignment.schema.json   GENERATED, structural only
@@ -538,8 +644,8 @@ docs/authoring/
 
 ## Phase 2: `hammer lsp` and the editor extension
 
-Planned here, built after phase 1 ships. The schema stays: editors without the extension
-still get it, and the server reuses it.
+Planned here, built after phase 1 ships. The schema stays: the extension keeps serving it,
+other editors keep their one-time setting, and the server reuses it.
 
 ### `hammer lsp`
 
@@ -567,9 +673,8 @@ still get it, and the server reuses it.
     - for a framework: its `info`.
   - **Quick fixes:**
     - did-you-mean (core's `closest`) for keys, toolchains and option names;
-    - replace a yanked version with its alternative;
-    - add the schema line.
-- **Cross-file references are declared by the framework, not coded in pedagog (Q30).**
+    - replace a yanked version with its alternative.
+- **Cross-file references are declared by the framework, not coded in pedagog (Q30, decided).**
   Its schemas carry an `x-pedagog-ref` keyword, and `hammer lsp` interprets it generically:
 
   ```json
@@ -587,25 +692,23 @@ still get it, and the server reuses it.
 - **Recipes:** the same sources as hammer (`/api/recipes`, cached; or local), so completions
   match what the server accepts. Without either, only the structural checks run.
 - **Spans:** serde_yaml reports positions for parse errors only. Diagnostics on a key need a
-  YAML parser with positions (Q27), used only to map a key path to its range; parsing stays
-  serde's.
-- **Server crate (Q26):**
-  - `lsp-server` + `lsp-types` (recommended): synchronous, like hammer; small; maintained
-    with rust-analyzer;
-  - `tower-lsp`: async on tokio; its upstream has slowed, and a community fork
-    (`tower-lsp-server`) carries it on.
-- **Alongside yaml-language-server (Q31):** `hammer lsp` answers only for `assignment.yml`
-  and files a framework's `schemas.files` names. It gives the recipe-based, cross-file and
-  Rust-only diagnostics, and leaves structural completion and hover to the schema. The
-  extension depends on `redhat.vscode-yaml`, so nothing is reported twice.
+  YAML parser with positions, `saphyr-parser` (Q27, decided), used only to map a key path to
+  its range; parsing stays serde's.
+- **Server crate:** `lsp-server` + `lsp-types` (Q26, decided): synchronous, like hammer;
+  small; maintained with rust-analyzer.
+- **Alongside yaml-language-server (Q31, decided):** `hammer lsp` answers only for
+  `assignment.yml` and files a framework's `schemas.files` names. It gives the recipe-based,
+  cross-file and Rust-only diagnostics, and leaves structural completion and hover to the
+  schema, which Red Hat YAML shows. The extension depends on `redhat.vscode-yaml`
+  (`extensionDependencies`, since phase 1), so nothing is reported twice.
 
-### The extension: `pedagog.pedagog-authoring`, on Open VSX
+### The extension grows: a language client and commands
 
-- **Route:** Rust with wasm-bindgen, like the student extension in
-  `crates/vscode` (`2026-12-29-sessions-step-10.md`), with no hand-written JS.
-  - It lives in `crates/vscode-authoring` and shares the wasm-bindgen glue module.
-  - It starts `hammer lsp` through `vscode-languageclient`, an npm package imported through
-    wasm-bindgen and bundled in the VSIX (Q28: a JS dependency for the user to approve).
+- **It extends phase 1's extension** (section 3), which already recognises the files,
+  serves the schemas, and is published to both registries.
+- **The language client:** it starts `hammer lsp` through `vscode-languageclient`, an npm
+  package imported through wasm-bindgen and bundled in the VSIX (Q28, decided). Its
+  document selector is the files phase 1 recognises.
 - **Commands** (command palette and the explorer's context menu on a folder with
   `assignment.yml`):
   - New assignment: `hammer new`, asking through VS Code's quick picks, fed by the same
@@ -621,20 +724,17 @@ still get it, and the server reuses it.
   behind or below the minimum.
 - **hammer isn't bundled.** The extension finds it on `PATH`, offers the install command for
   the OS, and checks its version.
-- **Publishing (Q29):** Open VSX, as namespace `pedagog` with an `OVSX_PAT` secret, from CI
-  on a tag `vscode-authoring-v<semver>`. VS Code desktop installs from Microsoft's
-  Marketplace, so publishing there too (with a publisher and a `VSCE_PAT`) is recommended.
-- **code-server:** the same extension from Open VSX.
+- **Publishing:** the same CI and tokens as phase 1, to Open VSX and the Marketplace.
 
 ### Other editors
 
-- **Neovim:** a docs snippet,
+- **Neovim:** a docs snippet in the user's own config,
   `vim.lsp.config('pedagog', { cmd = { 'hammer', 'lsp' }, filetypes = { 'yaml' },
-  root_markers = { 'assignment.yml' } })`, with yaml-language-server for the schema.
-- **Helix:** a `languages.toml` snippet.
-- **JetBrains:** the schema everywhere, and `hammer lsp` through LSP4IJ (Red Hat's free
-  plugin, which also works in Community editions), with a config snippet. No native
-  JetBrains plugin (Q32).
+  root_markers = { 'assignment.yml' } })`, beside phase 1's schema setting.
+- **Helix:** a snippet for the user's `languages.toml`.
+- **JetBrains:** the schema through phase 1's mapping, and `hammer lsp` through LSP4IJ (Red
+  Hat's free plugin, which also works in Community editions), with a config snippet. No
+  native JetBrains plugin (Q32, decided).
 - **Zed:** the schema only, until asked.
 
 ## Alternatives considered
@@ -654,7 +754,21 @@ still get it, and the server reuses it.
   - the file name is too generic;
   - no instance data;
   - could be added later for the structural schema.
-- **`.vscode/settings.json` written by `hammer new`:** VS Code only, and lost on copy.
+- **A `$schema` line in `assignment.yml`** (the instance's URL, a generated
+  `.pedagog/assignment.schema.json`, or the structural schema at pedagog's `main`): the
+  author would manage a line per file, per instance. Rejected by the user (Q7).
+- **`.vscode/settings.json` or any other file written to the course:** VS Code only, lost
+  on copy, and configuration the author didn't ask for. Rejected by the user (Q7).
+- **The extension writing schemas to its storage and adding them to the user's
+  `yaml.schemas` setting:** it edits the user's settings and leaves stale entries behind.
+  The contributor API serves them from memory.
+- **No extension until phase 2:** authors would need a schema line or a settings file until
+  then.
+- **Building the full schema inside the extension (core in wasm) for local recipes:** a
+  larger extension and a second build of `assignment_schema`. Local recipes already need
+  hammer, which has it.
+- **A separate release asset for the authoring files** (Q35): one more file to pin; the
+  bundle is already pinned by sha256.
 - **The api with its own recipes:** jobs has them, and proxying is the existing pattern.
 - **Our own Actions build matrix:** dist generates and maintains the targets, installers and
   formula.
@@ -662,6 +776,9 @@ still get it, and the server reuses it.
   fallback line in the docs.
 - **crates.io or `cargo-binstall`:** pedagog isn't published.
 - **`dialoguer`** (Q22): lighter, but no inline validation messages or type-to-filter.
+- **`tower-lsp`** (Q26): async on tokio; its upstream has slowed, continued as
+  `tower-lsp-server`.
+- **`marked-yaml`** (Q27): spanned values with serde, but a second parse path.
 - **A TypeScript extension:** against the Rust-only rule, and the student extension already
   proved the wasm route.
 - **Analysis inside the extension (wasm), with no `hammer lsp`:** other editors would get
@@ -693,17 +810,36 @@ still get it, and the server reuses it.
 - **Unsigned binaries:** Windows SmartScreen may warn. Signing is left for later.
 - **"latest" names an unreleased hammer** if the server deploys before the tag. Tag right
   after merging; it's only a daily warning.
-- **Phase 2's npm dependency** (`vscode-languageclient`) and the Marketplace account: a
-  supply-chain surface and one more publisher. They're pinned in the lockfile and
-  published from CI only.
+- **Red Hat YAML may not re-validate open files when a contributed schema changes.** The
+  spike checks it; if not, the extension re-registers its contributor on each change.
+- **`registerContributor` is Red Hat YAML's API, not VS Code's,** and could change. The
+  extension checks the export at start and, if it's missing, says so and names the Red Hat
+  YAML version it needs.
+- **Recognition misfires:** an unrelated `assignment.yml` with no `course.yml` above it is
+  recognised only if it has `id` and one of `environment`, `testing` or `files`.
+- **The sign-in file holds a token.** The extension reads only `api` from it and never
+  sends the token; the schemas it fetches are public.
+- **`versions/` folders break older recipe stores:** the template's `cases.yaml` would load
+  as a toolchain recipe. The store's skip lands before any pedagog pins recipes with a
+  `versions/` folder (Q34).
+- **JetBrains' one-time mapping may be per project** (`.idea/`), so not quite "nothing in
+  the course" there (Q38).
+- **The thin extension ships before the student extension** (#273) may: whichever comes
+  first writes the shared glue module, and the other adapts to it.
+- **The Marketplace and Open VSX accounts and tokens** (phase 1) and **phase 2's npm
+  dependency** (`vscode-languageclient`): a supply-chain surface and two publishers.
+  They're pinned in the lockfile and published from CI only. A token that expires stops
+  only the publish step.
 - **Sandbox courses load the Pis** like any build.
 
 ## Rollback
 
-- **Schema (steps 2 and 5):** revert. Editors lose completion. If #266 has landed reading
+- **Schema (steps 2 and 5):** revert. The extension keeps its embedded structural schema
+  (until it's rebuilt); other editors lose completion. If #266 has landed reading
   `schemas.options`, revert together or keep the walker.
-- **The new recipe keys** (`info`, `template`, `schemas`): older pedagogs ignore them, so
-  either order deploys safely.
+- **The new recipe keys** (`info`, `template`, `schemas`): older pedagogs ignore them.
+- **`versions/` folders:** older pedagogs don't skip them (Q34), so revert the recipes
+  change (keys and folders) before reverting the store's skip, never after.
 - **The upload refusal of unknown top-level keys:** revert; stored uploads were never
   affected.
 - **`hammer new` / `test` / `--open`:** revert. Nothing stored changes.
@@ -714,8 +850,12 @@ still get it, and the server reuses it.
   withdraw one, mark it a pre-release and revert the tap's formula commit. Archive the tap;
   never delete it.
 - **Version header and refusal:** revert. hammer ignores a missing header.
-- **Phase 2:** unpublish the extension version on Open VSX and the Marketplace (both
-  allow it), and revert `hammer lsp`. Nothing else depends on them.
+- **The thin extension (phase 1):** unpublish the version on Open VSX and the Marketplace
+  (both allow it), or publish the previous one under a higher version. Nothing was written
+  to any course or to the user's settings, so there's nothing else to undo. Other editors'
+  settings keep working.
+- **Phase 2:** publish the phase 1 extension again under a higher version, and revert
+  `hammer lsp`. Nothing else depends on them.
 
 ## Steps
 
@@ -723,33 +863,40 @@ still get it, and the server reuses it.
 
 | # | Where (branch) | What | Agent h | After |
 | --- | --- | --- | --- | --- |
-| 1 | scratch | Spike: schemars 1.x on `AssignmentYaml`; 2020-12 vs draft-07 in VS Code, code-server and JetBrains (hover, completion, unknown keys, `if`/`then`, the relative schema line); podman and docker with `--build-context` + `RUN --mount`; `dist plan` for the six targets; web wasm size with and without the feature; `inquire` on Windows | 2 | — |
-| 2 | pedagog `feat/assignment-schema` | core `schema` feature, derives and hand impls, author-facing descriptions and their lint, `cargo xtask schema`, checked-in copy and staleness test, `schema_agrees_with_serde`, fixtures validate; upload refuses unknown top-level/`environment` keys (Q1) | 6 | 1 |
-| 3 | python-pytest `feat/options-schema` | `options.schema.json` (pytest, c-cpp), `cases.schema.json`, `template/` per framework; tests: schema vs parser (Python `jsonschema`, test-only), template solution passes and starter doesn't; release assets | 4 | c-cpp parts after #19–#22 |
-| 4 | recipes `feat/helper-discovery` | `info`, `template`, `schemas` on pedagog-pytest 1–3 (and pedagog-c-cpp 1 when it lands), `info` on platforms; files copied from the release | 0.75 | 3 |
-| 5 | pedagog `feat/instance-schema` | Load and check the new recipe keys; `assignment_schema(store)` with `examples` from recipes; jobs `/internal/schemas/…`; public `/api/schemas/…`; `GET /api/recipes`; `hammer schema` (local file); tests. Amend #266 to read `schemas.options` | 5 | 2, 4 |
-| 6 | pedagog `docs/authoring` | Pages; `cargo xtask authoring-docs` (framework pages from recipes) and its staleness test; tested snippets; ARCHITECTURE, README | 5 | 2, 5 |
-| 7 | pedagog `feat/hammer-new` | `inquire` menus plus flags, all from recipes; `assignment.yml` from Rust types; template copy with schema lines; tests (non-terminal errors, discovered choices, generated files parse, validate and resolve) | 5 | 5 |
+| 1 | scratch | Spike: schemars 1.x on `AssignmentYaml`; 2020-12 vs draft-07 in VS Code, code-server and JetBrains (hover, completion, unknown keys, `if`/`then`); Red Hat YAML's `registerContributor` with a `pedagog-schema://` scheme (does it re-validate open files when the schema changes? if not, re-register), and a watcher on the sign-in file outside the workspace; JetBrains' schema mapping (per project or per IDE, Q38); podman and docker with `--build-context` + `RUN --mount`; `dist plan` for the six targets; web wasm size with and without the feature; `inquire` on Windows | 2.5 | — |
+| 2 | pedagog `feat/assignment-schema` | core `schema` feature, derives and hand impls, author-facing descriptions and their lint, `cargo xtask schema`, checked-in copy and staleness test, `schema_agrees_with_serde`, fixtures validate; upload refuses unknown top-level/`environment` keys (Q1); the recipe store skips `versions/` folders, with a test (Q34) | 6.25 | 1 |
+| 3 | python-pytest `feat/options-schema` | `options.schema.json` (pytest, c-cpp), `cases.schema.json`, `template/` per framework; tests: schema vs parser (Python `jsonschema`, test-only), template solution passes and starter doesn't; each framework's `template/` and schemas in the release bundle under `authoring/` (Q35) | 4.25 | c-cpp parts after #19–#22 |
+| 4 | recipes `feat/helper-discovery` | `info`, `template`, `schemas` on pedagog-pytest 1–3 (and pedagog-c-cpp 1 when it lands), `info` on platforms; `versions/<n>/` copied from the pinned release; the repo's first CI workflow: each `versions/<n>/` matches its pinned bundle by sha256 (Q33) | 1.75 | 2 (the skip), 3 |
+| 5 | pedagog `feat/instance-schema` | Load and check the new recipe keys; `assignment_schema(store)` with `examples` from recipes; jobs `/internal/schemas/…`; public `/api/schemas/…`; `GET /api/recipes`; `hammer schema` (stdout: `assignment.yml` and framework files); tests. Amend #266 to read `schemas.options` | 5 | 2, 4 |
+| 5b | pedagog `feat/vscode-authoring` | The thin extension: `crates/vscode-authoring` (wasm-bindgen, shared glue, no npm dependencies); recognition; `registerContributor` with `pedagog-schema://` from memory; embedded structural schema; the instance's schemas with `ETag`, or `hammer schema` for local recipes; watchers (files, recipes, `course.yml`, the sign-in file, focus re-check); `extensionDependencies` on Red Hat YAML; VSIX build; release CI to Open VSX and the Marketplace (Q29); tests | 5 | 2, 5 |
+| 6 | pedagog `docs/authoring` | Pages, including `editors.md` (the extension; one-time settings for Neovim, Helix, Zed, JetBrains); `cargo xtask authoring-docs` (framework pages from recipes) and its staleness test; tested snippets; ARCHITECTURE, README | 5.5 | 2, 5 |
+| 7 | pedagog `feat/hammer-new` | `inquire` menus plus flags, all from recipes; `assignment.yml` from Rust types, with no schema line; template copy; tests (non-terminal errors, discovered choices, generated files parse, validate and resolve) | 4.75 | 5 |
 | 8 | pedagog `feat/hammer-test` | core: upload checks, run specification and `judge` shared with jobs; `pedagog-validate` (engine, selection, report); `hammer test` with `--code`, `--engine`, `--recipes` (Podman); `--open` (session stage, starter copy, params, localhost, browser); tests | 9 | 1, 5 (`/api/recipes`) |
 | 8b | pedagog `feat/buildkit-render` | Docker through BuildKit build contexts; a render test comparing steps with the volume mode | 2 | 8 |
 | 9 | pedagog `feat/hammer-test-server` | `courses.sandbox` (migration, students refused, left out of counts); `hammer test --server`; links after every upload and after `--wait` | 3.5 | 8 |
 | 10 | pedagog `feat/hammer-release` | Windows fixes; hammer 0.1.0 and its metadata; `dist init` and `release.yml`; `HAMMER_LATEST`/`MINIMUM`, the header, refusal and daily warning with the exact upgrade command; Windows and macOS CI | 5 | 1 |
 | 11 | user, then agent | User: the tap repo, token and secret; push `hammer-v0.1.0`. Agent: check brew, `curl \| sh` and `irm \| iex` on each OS to hand | 1 | 10 |
-| 12 | pedagog | `cargo xtask review` on kind: schemas, `/api/recipes`, a sandbox run, `hammer test` and `--open` on two examples; GLOSSARY | 1.5 | 5, 9 |
+| 11b | user, then agent | User: the Open VSX namespace `pedagog` and an `OVSX_PAT`; the Marketplace publisher `pedagog` and a `VSCE_PAT` (both as Actions secrets, with expiry reminders). Agent: push `vscode-authoring-v0.1.0`; install from each registry in VS Code and code-server; check offline, signed in, and with local recipes | 1 | 5b |
+| 12 | pedagog | `cargo xtask review` on kind: schemas, `/api/recipes`, the extension in code-server (recognition, schemas, a sign-in switch), a sandbox run, `hammer test` and `--open` on two examples; GLOSSARY | 2 | 5, 5b, 9 |
 
-- **Phase 1: about 50 agent hours** (was 41):
-  - +4.75: discovery (recipe keys, templates from frameworks, generated framework pages,
-    hover examples, the local schema file);
-  - +3: `--open`;
-  - +1: Docker as its own step after Podman;
-  - +1: links after upload and the version refusal;
-  - −1: no c-cpp templates in hammer.
+- **Phase 1: about 58.5 agent hours** (was 50; 41 before that):
+  - +5: the thin extension (step 5b);
+  - +1: publishing it, with the user's accounts and tokens (step 11b);
+  - +1: `versions/<n>/` and the recipes repo's first CI check (Q33);
+  - +0.5 each: the contributor-API spike, `editors.md`, the extension in review;
+  - +0.25 each: the authoring files in python-pytest's bundle, the store's skip of
+    `versions/`;
+  - −0.25: no schema lines in `hammer new`.
+- **Before that (50 over 41):** discovery +4.75, `--open` +3, Docker as its own step +1,
+  links and the version refusal +1, no c-cpp templates in hammer −1.
 - **Examples plan step 10 shrinks by about 1.5 h,** because step 8 builds the shared parts.
   Whichever starts first builds them.
 - **Order:**
   - step 1 first;
-  - then three lines: schema (2 → 5 → 6, 7), local testing (8 → 8b, 9; step 8 needs
-    `/api/recipes` from 5 unless it's run with `--recipes`) and release (10 → 11);
+  - then three lines: schema (2 → 5 → 5b → 11b, and 5 → 6, 7), local testing (8 → 8b, 9;
+    step 8 needs `/api/recipes` from 5 unless it's run with `--recipes`) and release
+    (10 → 11);
+  - step 4 merges only after step 2's skip of `versions/` is deployed (Q34);
   - the release line can ship first;
   - the c-cpp halves of steps 3 and 4 wait on python-pytest #19–#23.
 
@@ -757,16 +904,18 @@ still get it, and the server reuses it.
 
 | # | Where (branch) | What | Agent h | After |
 | --- | --- | --- | --- | --- |
-| 13 | pedagog `feat/hammer-lsp` | `hammer lsp` (Q26): document sync, key-path spans (Q27), diagnostics from core's checks against cached recipes, rustc-style messages; tests with scripted sessions | 7 | phase 1 |
+| 13 | pedagog `feat/hammer-lsp` | `hammer lsp` (`lsp-server` + `lsp-types`, Q26): document sync, key-path spans (`saphyr-parser`, Q27), diagnostics from core's checks against cached recipes, rustc-style messages; tests with scripted sessions | 7 | phase 1 |
 | 14 | python-pytest, then recipes | `x-pedagog-ref` annotations in c-cpp's schemas, with tests against the parser | 1.5 | 13 |
 | 15 | pedagog `feat/lsp-cross-file` | `x-pedagog-ref` (`files`, `python-def`); `submission` rules against `solution/`; `files.*` exist; tests | 3.5 | 13, 14 |
-| 16 | pedagog `feat/lsp-assist` | Completions, hovers, quick fixes (did-you-mean, yanked version, schema line) | 5 | 13 |
-| 17 | pedagog `feat/vscode-authoring` | `crates/vscode-authoring` (wasm-bindgen, shared glue); `vscode-languageclient` (Q28); commands, tasks, notifications with links, status bar; `hammer upload --json`; VSIX build; release CI to Open VSX (and the Marketplace, Q29) | 7 | 13 |
-| 18 | pedagog docs | Editor pages: VS Code, code-server, Neovim, Helix, JetBrains (LSP4IJ) | 1.5 | 16, 17 |
-| 19 | pedagog | Review on kind and in code-server; a first extension release | 1 | 17 |
+| 16 | pedagog `feat/lsp-assist` | Completions, hovers, quick fixes (did-you-mean, yanked version) | 4.75 | 13 |
+| 17 | pedagog `feat/vscode-authoring-lsp` | Extend step 5b's extension: `vscode-languageclient` (Q28) starting `hammer lsp` for the files it recognises; commands, tasks, notifications with links, status bar; `hammer upload --json`; tests. The crate, VSIX build and release CI are step 5b's | 4.5 | 5b, 13 |
+| 18 | pedagog docs | `editors.md` gains `hammer lsp`: the extension's commands, Neovim, Helix, JetBrains (LSP4IJ) | 1.25 | 16, 17 |
+| 19 | pedagog | Review on kind and in code-server; the extension's phase 2 release | 1 | 17 |
 
-- **Phase 2: about 26.5 agent hours.**
-- **Total for both phases: about 76.5 agent hours.**
+- **Phase 2: about 23.5 agent hours** (was 26.5): the extension's crate, VSIX build and
+  publishing moved to phase 1 (−2.5), the schema-line quick fix is gone (−0.25), and
+  editor pages start in phase 1 (−0.25).
+- **Total for both phases: about 82 agent hours** (was 76.5).
 
 ## Decisions (2026-12-31, from the user)
 
@@ -777,7 +926,8 @@ still get it, and the server reuses it.
 - **Q5, Q6:** yes, on the discovery principle: each framework's options are written once, in
   its `options.schema.json`, found through its `pedagog-<id>` recipe and read by editors and
   #266's check. A test-only Python `jsonschema` test keeps it in step with the parser.
-- **Q7, Q9:** first answered yes; reopened by the discovery principle (below).
+- **Q7, Q9:** first answered yes; reopened by the discovery principle, and answered on
+  2027-01-01 (below).
 - **Q8:** arrow-key menus plus flags; the crate is Q22.
 - **Q10:** the endpoint is `/api/recipes`.
 - **Q11:** Podman first, then Docker through BuildKit.
@@ -792,58 +942,94 @@ still get it, and the server reuses it.
   `--wait` finishes.
 - **New:** plan the language server and extension here, as phase 2; phase 1 ships first.
 
+## Decisions (2027-01-01, from the user)
+
+- **Q7 (revised): no `$schema` line and no config files.** In the user's words: "i should be
+  able to install an extension and it recognize the file and autocomplete and stuff should
+  just work."
+  - `hammer new` writes no schema line, and nothing is written to the course for any editor
+    (no `.vscode/settings.json`).
+  - VS Code and code-server: the extension recognises the files and serves their schemas
+    from memory, chosen per context (the instance, or local recipes).
+  - Other editors (JetBrains, Neovim, Helix, Zed): a one-time setting in the editor itself,
+    documented in `docs/authoring/editors.md`; never a file in the course.
+- **New: a thin extension in phase 1** (section 3, step 5b): it only recognises files and
+  provides schemas; the language server waits for phase 2.
+  - Recognition: an `assignment.yml` with a `course.yml` at or above it, or with an
+    assignment's top-level keys; `tests/io/cases.yaml` and other `schemas.files` paths
+    inside such an assignment.
+  - Schemas in memory: Red Hat YAML's `registerContributor`, under a `pedagog-schema://`
+    scheme the extension answers; nothing written to disk.
+  - At startup: the embedded structural schema, then the fuller one, from the instance's
+    endpoint (with an `ETag`) or from the local hammer (`hammer schema`).
+  - Watches: new and renamed assignment and framework files; the recipes folder and
+    `course.yml`; hammer's sign-in file; the instance, re-checked on window focus.
+  - Whether Red Hat YAML re-validates open files when a contributed schema changes is a
+    spike item (step 1); if not, the extension re-registers.
+  - Rust through wasm-bindgen, with no npm dependencies in phase 1.
+  - Phase 1 also publishes it to Open VSX and the Marketplace (step 11b); phase 2's step 17
+    extends it.
+- **Q9:** templates come from each framework. python-pytest ships and tests a `template/` per
+  framework, the recipe names it with `template:`, and hammer writes `assignment.yml` from
+  Rust types.
+- **Q22:** `inquire`.
+- **Q23:** framework pages are generated from the pinned recipes, with a staleness test.
+- **Q24:** all three optional recipe keys: `info:` (helper and platform recipes),
+  `template:` and `schemas:` (helpers).
+  - A helper's files live under `versions/<major>/` beside its recipe files, so the
+    helper's folder holds only `1.yaml`, `2.yaml`, … at its root.
+  - Pinning: pedagog pins recipes through the submodule; `<n>.yaml` pins its bundle by tag
+    and sha256; `versions/<n>/` is a copy taken from that tag, never read from
+    python-pytest's `main`. Moving v1 to v2 adds `2.yaml` and `versions/2/` and keeps v1;
+    v1 goes only through a yank of `1.yaml`.
+  - `ToolchainRecipe` and `PlatformRecipe` don't use `deny_unknown_fields`, so older
+    pedagogs ignore the keys (checked by the user).
+- **Q25:** `.pedagog/try/<id>/`, kept between runs, with a generated `.gitignore` and
+  `--fresh`.
+- **Q26:** `lsp-server` + `lsp-types`.
+- **Q27:** `saphyr-parser`.
+- **Q28:** npm `vscode-languageclient` through wasm-bindgen, bundled in the VSIX.
+- **Q29:** publish to both Open VSX and Microsoft's Marketplace. The user creates both
+  publisher accounts and tokens.
+- **Q30:** `x-pedagog-ref` in framework schemas.
+- **Q31:** `hammer lsp` handles only what the schema can't. Red Hat YAML
+  (`redhat.vscode-yaml`, an `extensionDependencies` entry) does schema completion and
+  hovers.
+- **Q32:** JetBrains through LSP4IJ, plus a docs snippet.
+- **Q33 (new):** recipes CI checks that each `versions/<n>/` matches the files in the
+  python-pytest tagged release that `<n>.yaml` pins, by comparing hashes.
+
 ## Open questions
 
-Each is worded so that "yes" takes the recommendation.
+Each is worded so that "yes" takes the recommendation. All were raised by the 2027-01-01
+changes.
 
-- **Q7 (reopened). The schema line:**
-  - signed in, the instance's URL;
-  - with local recipes, a `.pedagog/assignment.schema.json` that `hammer schema` generates
-    from them;
-  - in `pedagog-org/examples`, the structural schema at pedagog's `main` (structural only,
-    so nothing in it goes stale; it changes only with a breaking schema change, when examples
-    change in step)?
-- **Q9 (reopened). Templates come from each framework:** python-pytest ships and tests a
-  `template/` per framework, recipes name it with `template:`, and hammer writes
-  `assignment.yml` itself from Rust types and the discovered choices? The alternatives are
-  the examples repo, or a hand-written templates folder in recipes.
-- **Q22. `inquire` for the menus** (a new dependency)? It has type-to-filter selects,
-  inline validation messages (which fit the friendly-error rule) and a help line, on
-  crossterm, which works on Windows. `dialoguer` is lighter but has neither filtering nor
-  inline messages.
-- **Q23. Framework pages in the docs are generated** from the pinned recipes (each
-  framework's `info`, template files and options table) plus a link to its README, with a
-  staleness test, rather than written by hand?
-- **Q24. New optional recipe keys:** `info:` on helper and platform recipes (menu and hover
-  text), `template:` and `schemas:` on helpers? (Recipe format change; older pedagogs ignore
-  them.)
-- **Q25. `--open`'s folder** is `.pedagog/try/<id>/` inside the assignment, kept between
-  runs and listed in a generated `.gitignore` there, with `--fresh` to start over?
-
-**Phase 2:**
-
-- **Q26. The LSP crate:** `lsp-server` + `lsp-types` (recommended: synchronous like hammer,
-  maintained with rust-analyzer), or `tower-lsp` (async; upstream slowed, continued as
-  `tower-lsp-server`)? A new dependency either way.
-- **Q27. A YAML parser with positions** to put diagnostics on the right key:
-  `saphyr-parser` (recommended: the maintained successor of yaml-rust2, event-based with
-  positions), or `marked-yaml` (spanned values with serde)? A new dependency; used only to
-  find ranges, while parsing stays serde's.
-- **Q28. The extension's language client:** the npm `vscode-languageclient`, imported
-  through wasm-bindgen and bundled in the VSIX (a JS dependency; no hand-written JS)? The
-  alternatives are analysis in wasm inside the extension (a second front end, and nothing
-  for other editors), or a TypeScript extension (against the Rust-only rule).
-- **Q29. Publish the extension to Open VSX and Microsoft's Marketplace?** Open VSX serves
-  code-server and VSCodium; most instructors' desktop VS Code installs from the Marketplace.
-  Each needs a publisher account and a token (the user creates them).
-- **Q30. Frameworks declare cross-file references** with an `x-pedagog-ref` keyword in their
-  own schemas, which `hammer lsp` interprets, rather than pedagog reimplementing their
-  checks?
-- **Q31. `hammer lsp` handles only what the schema can't** (recipes, cross-file, Rust-only
-  checks), and the extension depends on `redhat.vscode-yaml` for the schema, so nothing is
-  reported twice? The alternative is `hammer lsp` doing everything and replacing
-  yaml-language-server for these files.
-- **Q32. JetBrains through LSP4IJ and a docs snippet,** with no native JetBrains plugin?
+- **Q34. The recipe store skips `versions/` folders, in step 2, deployed before recipes
+  step 4 merges?** Today the store loads every `*.yaml` at any depth, so a template's
+  `tests/io/cases.yaml` would load as a toolchain recipe and fail. Landing the skip early
+  means no pedagog PR that bumps the submodule can pick up a `versions/` folder first. The
+  alternatives: land it with step 5 and hold every other recipes bump until then, or have
+  the store load only `<os>/<id>/<version>.yaml` at a fixed depth (a wider change).
+- **Q35. python-pytest puts each framework's `template/` and schemas in its release bundle,
+  under `authoring/`,** so Q33's check compares `versions/<n>/` with the bundle `<n>.yaml`
+  already pins by sha256? The bundle grows by a few KB and is vended into images, which
+  ignore it. The alternative is a separate release asset per framework: one more file to
+  pin, and the check would trust the tag rather than a pinned hash.
+- **Q36. The extension's local recipes come from `HAMMER_RECIPES`, as hammer's do, and win
+  over the signed-in instance when set,** in both hammer and the extension, so the two
+  agree? VS Code reads the login shell's environment on macOS and Linux, so a line in the
+  shell profile is enough, with no editor setting. The alternatives: a user-level VS Code
+  setting `pedagog.recipes` (one setting, but VS Code only), or the instance winning
+  (then local recipes need signing out).
+- **Q37. Package and publish the extension with `@vscode/vsce` and `ovsx`,** npm CLI tools
+  pinned and run with `npx` in the release job only (never in the VSIX)? They're the
+  registries' own tools. The alternative is an xtask that zips the VSIX and posts it to
+  Open VSX's API; the Marketplace has no documented publish API besides `vsce`.
+- **Q38. JetBrains keeps its one-time schema mapping where the IDE puts it,** which is per
+  project in `.idea/` if the spike confirms, and the docs say so? `.idea/` is JetBrains'
+  own and usually not committed, so nothing pedagog writes goes in the course. The
+  alternative is no schema in JetBrains at all, leaving it to LSP4IJ in phase 2, which
+  gives no schema completion (Q31).
 
 ## New dependencies
 
@@ -851,12 +1037,16 @@ Each is worded so that "yes" takes the recommendation.
   - `schemars` 1.x (core, behind `schema`);
   - `jsonschema` (core, dev-dependency only);
   - `dist` (CI tool);
-  - Python `jsonschema` (python-pytest, test-only; Q6).
+  - Python `jsonschema` (python-pytest, test-only; Q6);
+  - `inquire` (hammer; Q22);
+  - phase 2: `lsp-server` + `lsp-types` (hammer; Q26), `saphyr-parser` (hammer; Q27), npm
+    `vscode-languageclient` (the extension, bundled in the VSIX; Q28).
 - **Asked here:**
-  - `inquire` (Q22);
-  - phase 2: `lsp-server` + `lsp-types` (Q26), `saphyr-parser` (Q27), npm
-    `vscode-languageclient` (Q28).
+  - npm `@vscode/vsce` and `ovsx`, CI tools in the extension's release job only (Q37).
 - **None otherwise:**
   - Windows paths use environment variables;
   - `pedagog-validate` and `crates/vscode-authoring` are in the workspace;
-  - the extension reuses the workspace's `wasm-bindgen`, `js-sys` and `web-sys`.
+  - the extension reuses the workspace's `wasm-bindgen`, `js-sys` and `web-sys`, and
+    Node's built-ins; phase 1's extension has no npm dependencies;
+  - Red Hat YAML is an `extensionDependencies` entry, installed by the editor, not bundled;
+  - recipes CI's hash check uses `gh`, `tar` and `sha256sum` on the runner.
