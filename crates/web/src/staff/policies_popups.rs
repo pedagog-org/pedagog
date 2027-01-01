@@ -12,9 +12,9 @@ use super::policies_fit::{
 };
 use super::policies_limits::LimitRow;
 use super::policies_params::{self as params, ParamRow};
-use crate::components::{Said, Warned};
 use crate::components::dropzone::{Dropzone, Takes};
 use crate::components::icons::Icon;
+use crate::components::{Said, Warned};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Which {
