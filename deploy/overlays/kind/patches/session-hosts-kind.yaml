@@ -1,0 +1,5 @@
+# kind: the catch-all session route (deploy/base/sessions/forward-auth.yaml)
+# matches *.ws.localhost.
+- op: replace
+  path: /spec/routes/0/match
+  value: HostRegexp(`^[^.]+\.ws\.localhost$`)

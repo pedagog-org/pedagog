@@ -12,3 +12,30 @@ metadata:
 spec:
   forwardAuth:
     address: http://pedagog-api.pedagog-system.svc:8081/internal/forward-auth
+---
+# A session's own route goes with its pod, seconds after it ends. This one
+# catches every session host with no route (ended, or never a session): it
+# still gets ws-tls's certificate and ForwardAuth, so a reload of an ended
+# session is sent to its assignment's page and anything else gets 401, not
+# Traefik's default certificate and a 404. Lowest priority: a session's own
+# route always wins. Its service, noop@internal, is Traefik's own and reaches
+# no pod (418 if ForwardAuth ever let a request through). Set the host as in
+# certificate.yaml (kind patches in localhost); its dots needn't be escaped.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: session-hosts
+  namespace: pedagog-sessions
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: HostRegexp(`^[^.]+\.ws\.REPLACE-WITH-HOSTNAME$`)
+      priority: 1
+      middlewares:
+        - name: session-auth
+      services:
+        - kind: TraefikService
+          name: noop@internal
+  tls:
+    secretName: ws-tls
