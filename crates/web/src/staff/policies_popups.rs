@@ -344,7 +344,7 @@ pub fn PolicyPopup(
     let saved = Saved { said_back, warned };
     let policy = policy.unwrap_or_default();
     let (title, body, go): (String, AnyView, AnyView) = match which {
-        Which::Course => course(&base, &policy, &own, busy, saved, refused, done, close),
+        Which::Course => course(&base, &policy, &own, busy, refused, done, close),
         Which::Limits => limits(&base, &policy, &own, busy, saved, refused, done, close),
         Which::Student(d) => student(&base, &policy, d.map(|d| *d), busy, saved, refused, done),
         Which::Import => import(&base, busy, said_back, refused, done),
@@ -384,13 +384,11 @@ pub fn PolicyPopup(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn course(
     base: &str,
     d: &PolicyShown,
     own: &[StudentPolicyView],
     busy: RwSignal<bool>,
-    saved_to: Saved,
     refused: RwSignal<Option<String>>,
     done: impl Fn() + Copy + Send + Sync + 'static,
     close: impl Fn() + Copy + Send + Sync + 'static,
@@ -435,10 +433,10 @@ fn course(
         busy.set(true);
         refused.set(None);
         leptos::task::spawn_local(async move {
-            let mut saved = None;
+            let mut saved = false;
             if !set.is_empty() {
                 match crate::api::put::<PolicyShown>(&path, &serde_json::Value::Object(set)).await {
-                    Ok(d) => saved = Some(d.warnings),
+                    Ok(_) => saved = true,
                     Err(p) => {
                         refused.set(Some(p.message));
                         busy.set(false);
@@ -453,15 +451,13 @@ fn course(
                 ))
                 .await
                 {
-                    Ok(d) => saved = Some(d.warnings),
+                    Ok(_) => saved = true,
                     Err(p) => refused.set(Some(p.message)),
                 }
             }
-            if let Some(warnings) = saved {
+            if saved {
                 done();
-                if !warnings.is_empty() {
-                    saved_to.show("Saved.".to_owned(), warnings);
-                } else if refused.with_untracked(Option::is_none) {
+                if refused.with_untracked(Option::is_none) {
                     close();
                 }
             }
@@ -557,6 +553,8 @@ fn limits(
                 }
             }
         });
+        // Only a save that changes a runtime param shows what it warns.
+        let params_changed = !changed.is_empty() || reset.iter().any(|f| f.starts_with("params."));
         if !changed.is_empty() {
             set.insert("params".to_owned(), changed.into());
         }
@@ -591,7 +589,7 @@ fn limits(
             }
             if let Some(warnings) = saved {
                 done();
-                if !warnings.is_empty() {
+                if params_changed && !warnings.is_empty() {
                     saved_to.show("Saved.".to_owned(), warnings);
                 } else if refused.with_untracked(Option::is_none) {
                     close();
@@ -729,6 +727,7 @@ fn student(
         .map(|e| e.params.clone())
         .unwrap_or_default();
     let param_lines = params::picks(d, |p| had_params.get(&p.name).cloned(), |p| p.value.clone());
+    let had_params = StoredValue::new(had_params);
     let own_params = StoredValue::new(param_lines.concat());
     let open_limit = RwSignal::new(None);
     let adding = editing.is_none();
@@ -765,6 +764,13 @@ fn student(
                 })
                 .collect()
         });
+        // Only a save that changes a runtime param shows what it warns.
+        let params_changed = had_params.with_value(|had| {
+            mine.len() != had.len()
+                || mine
+                    .iter()
+                    .any(|(k, v)| had.get(k).map(String::as_str) != v.as_str())
+        });
         if !mine.is_empty() {
             body["params"] = mine.into();
         }
@@ -777,7 +783,12 @@ fn student(
         leptos::task::spawn_local(async move {
             match crate::api::put::<StudentPolicyView>(&path, &body).await {
                 Ok(d) => {
-                    saved_to.show(format!("{who} has their own policy now."), d.warnings);
+                    let warnings = if params_changed {
+                        d.warnings
+                    } else {
+                        Vec::new()
+                    };
+                    saved_to.show(format!("{who} has their own policy now."), warnings);
                     done();
                 }
                 Err(p) => refused.set(Some(p.message)),
@@ -1623,8 +1634,15 @@ mod browser {
         );
     }
 
+    fn click_save(page: &web_sys::HtmlElement) {
+        let save: web_sys::HtmlElement = all(page, ".dialog-f .btn-primary")[0]
+            .clone()
+            .unchecked_into();
+        save.click();
+    }
+
     #[wasm_bindgen_test]
-    async fn a_limits_save_that_warns_stays_open_to_say_so() {
+    async fn a_limits_save_that_turns_a_limit_back_on_warns() {
         let saved = serde_json::to_string(&PolicyShown {
             warnings: vec![PREVIEW.into()],
             ..with_params()
@@ -1649,11 +1667,8 @@ mod browser {
         })
         .await;
         open(&page, "Terminal").await;
-        pick(&page, "On");
-        let save: web_sys::HtmlElement = all(&page, ".dialog-f .btn-primary")[0]
-            .clone()
-            .unchecked_into();
-        save.click();
+        pick(&page, "Off");
+        click_save(&page);
         shows_the_saves_warning(&page, "Saved.").await;
         assert_eq!(
             api.calls("/courses/c/assignments/a/policy"),
@@ -1663,7 +1678,42 @@ mod browser {
     }
 
     #[wasm_bindgen_test]
-    async fn a_students_save_that_warns_says_so() {
+    async fn a_date_only_save_closes_without_the_warning() {
+        let saved = serde_json::to_string(&PolicyShown {
+            warnings: vec![PREVIEW.into()],
+            ..with_params()
+        })
+        .unwrap();
+        let api = crate::testing::FakeApi::new(&[(
+            "PUT /api/courses/c/assignments/a/policy",
+            200,
+            &saved,
+        )]);
+        let closed = RwSignal::new(false);
+        let page = mount(move || {
+            view! {
+                <Router>
+                    <PolicyPopup which=Which::Course base="/courses/c/assignments/a".into() policy=Some(with_params())
+                        close=move || closed.set(true) done=|| ()/>
+                </Router>
+            }
+        });
+        until("the lines", || !labels(&page).is_empty()).await;
+        open(&page, "Due").await;
+        pick(&page, "No deadline");
+        click_save(&page);
+        until("the close", || closed.get_untracked()).await;
+        assert_eq!(
+            api.calls("/courses/c/assignments/a/policy"),
+            ["PUT /api/courses/c/assignments/a/policy"]
+        );
+        settle(10).await;
+        assert!(!has(&page, ".dialog .alert-warn"), "no warning");
+        assert!(all(&page, "[role=status]").is_empty(), "no saved message");
+    }
+
+    /// Linh's popup, her own terminal on, and a save that replies `PREVIEW`.
+    fn linh(page_api: &mut Option<crate::testing::FakeApi>) -> web_sys::HtmlElement {
         let own = StudentPolicyView {
             email: "l@x".into(),
             name: "Linh".into(),
@@ -1675,25 +1725,45 @@ mod browser {
             ..own.clone()
         })
         .unwrap();
-        let _api = crate::testing::FakeApi::new(&[(
+        *page_api = Some(crate::testing::FakeApi::new(&[(
             "PUT /api/courses/c/assignments/a/policy/students/l%40x",
             200,
             &saved,
-        )]);
-        let page = mount(move || {
+        )]));
+        mount(move || {
             view! {
                 <Router>
                     <PolicyPopup which=Which::Student(Some(Box::new(own))) base="/courses/c/assignments/a".into()
                         policy=Some(with_params()) close=|| () done=|| ()/>
                 </Router>
             }
-        });
-        until("save", || has(&page, ".dialog-f .btn-primary")).await;
-        let save: web_sys::HtmlElement = all(&page, ".dialog-f .btn-primary")[0]
-            .clone()
-            .unchecked_into();
-        save.click();
+        })
+    }
+
+    #[wasm_bindgen_test]
+    async fn a_students_save_that_turns_a_limit_back_on_warns() {
+        let mut api = None;
+        let page = linh(&mut api);
+        until("her own terminal", || all(&page, ".edit-dot").len() == 1).await;
+        open(&page, "Terminal").await;
+        pick(&page, "Off");
+        click_save(&page);
         shows_the_saves_warning(&page, "l@x has their own policy now.").await;
+    }
+
+    #[wasm_bindgen_test]
+    async fn a_students_save_without_a_param_change_has_no_warning() {
+        let mut api = None;
+        let page = linh(&mut api);
+        until("save", || has(&page, ".dialog-f .btn-primary")).await;
+        click_save(&page);
+        until("saved", || !all(&page, "[role=status]").is_empty()).await;
+        assert_eq!(
+            text(&page, "[role=status]"),
+            "l@x has their own policy now."
+        );
+        settle(10).await;
+        assert!(!has(&page, ".dialog .alert-warn"), "no warning");
     }
 
     #[wasm_bindgen_test]
