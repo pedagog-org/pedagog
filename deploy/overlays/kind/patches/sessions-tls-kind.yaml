@@ -11,3 +11,9 @@ spec:
   issuerRef:
     kind: Issuer
     name: ws-ca
+  # macOS (Safari, and Chrome through the keychain) refuses a TLS server
+  # certificate without the serverAuth extended key usage.
+  usages:
+    - digital signature
+    - key encipherment
+    - server auth
