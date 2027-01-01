@@ -180,6 +180,39 @@ pub fn code_spans(text: &str) -> Vec<Piece<'_>> {
     pieces
 }
 
+/// A warning's parts: its lines, lines starting `- ` gathered into lists,
+/// and its `help:` line. Nothing else is markup.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WarningParts {
+    pub blocks: Vec<Block>,
+    pub help: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Block {
+    Text(String),
+    List(Vec<String>),
+}
+
+pub fn warning_parts(text: &str) -> WarningParts {
+    let (body, help) = match text
+        .split_once("\n  help: ")
+        .or_else(|| text.split_once("\nhelp: "))
+    {
+        Some((b, h)) => (b, Some(h.to_owned())),
+        None => (text, None),
+    };
+    let mut blocks: Vec<Block> = Vec::new();
+    for line in body.lines().filter(|l| !l.trim().is_empty()) {
+        match (line.strip_prefix("- "), blocks.last_mut()) {
+            (Some(item), Some(Block::List(items))) => items.push(item.to_owned()),
+            (Some(item), _) => blocks.push(Block::List(vec![item.to_owned()])),
+            (None, _) => blocks.push(Block::Text(line.to_owned())),
+        }
+    }
+    WarningParts { blocks, help }
+}
+
 #[cfg(test)]
 mod tests {
     use pedagog_core::api::DatesView;
@@ -390,5 +423,50 @@ mod tests {
         assert_eq!(size(10 << 20), "10.0 MB");
         assert_eq!(points(9.0), "9");
         assert_eq!(points(2.333), "2.33");
+    }
+
+    #[test]
+    fn a_warnings_bullets_become_a_list_and_its_help_stays_apart() {
+        let parts = warning_parts(
+            "`web_preview` is on, so:\n- Downloads off (`file_downloads`): a file server\n- Uploads off: a form\n  help: leave it off",
+        );
+        assert_eq!(
+            parts.blocks,
+            [
+                Block::Text("`web_preview` is on, so:".into()),
+                Block::List(vec![
+                    "Downloads off (`file_downloads`): a file server".into(),
+                    "Uploads off: a form".into(),
+                ]),
+            ]
+        );
+        assert_eq!(parts.help.as_deref(), Some("leave it off"));
+    }
+
+    #[test]
+    fn a_warning_without_bullets_or_help_is_its_text() {
+        let one = "packages aren't installed yet: a - b";
+        assert_eq!(
+            warning_parts(one),
+            WarningParts {
+                blocks: vec![Block::Text(one.into())],
+                help: None
+            }
+        );
+        let flush = warning_parts("x\nhelp: y");
+        assert_eq!(
+            flush.help.as_deref(),
+            Some("y"),
+            "rustc's help at the margin"
+        );
+        assert_eq!(
+            warning_parts("- a\nthen\n- b").blocks,
+            [
+                Block::List(vec!["a".into()]),
+                Block::Text("then".into()),
+                Block::List(vec!["b".into()]),
+            ],
+            "a list ends at a line that isn't one of it"
+        );
     }
 }

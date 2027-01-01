@@ -1603,30 +1603,39 @@ mod browser {
         );
     }
 
-    const PREVIEW: &str = "the course's policy turns Web preview on, so students can open web servers. Downloads off (`file_downloads`): a file server\n  help: leave `web_preview` off for exams";
+    const PREVIEW: &str = "the course's policy turns Web preview on, so they get around these limits:\n- Downloads off (`file_downloads`): a file server\n- Terminal off (`terminal`): a web terminal\n  help: leave `web_preview` off for exams";
 
-    /// The popup kept open after a save, saying `said` and the warning, its
-    /// help on a line of its own.
+    /// The popup kept open after a save, saying `said` and the warning: its
+    /// limits a list, its help on a line of its own.
     async fn shows_the_saves_warning(page: &web_sys::HtmlElement, said: &str) {
         until("the warning", || has(page, ".dialog .alert-warn")).await;
         assert_eq!(text(page, "[role=status]"), said);
         assert_eq!(text(page, ".dialog .alert-warn .strong"), "1 warning");
-        let lines: Vec<String> = all(page, ".dialog .alert-warn .small")
-            .iter()
-            .map(|e| e.text_content().unwrap_or_default())
-            .collect();
+        let texts = |css: &str| -> Vec<String> {
+            all(page, css)
+                .iter()
+                .map(|e| e.text_content().unwrap_or_default())
+                .collect()
+        };
         assert_eq!(
-            lines,
+            texts(".dialog .alert-warn span.small"),
             [
-                "the course's policy turns Web preview on, so students can open web servers. Downloads off (file_downloads): a file server",
+                "the course's policy turns Web preview on, so they get around these limits:",
                 "help: leave web_preview off for exams",
             ]
         );
-        let code: Vec<String> = all(page, ".dialog .alert-warn code.inline")
-            .iter()
-            .map(|e| e.text_content().unwrap_or_default())
-            .collect();
-        assert_eq!(code, ["file_downloads", "web_preview"]);
+        assert_eq!(
+            texts(".dialog .alert-warn ul li"),
+            [
+                "Downloads off (file_downloads): a file server",
+                "Terminal off (terminal): a web terminal",
+            ],
+            "one item per limit"
+        );
+        assert_eq!(
+            texts(".dialog .alert-warn code.inline"),
+            ["file_downloads", "terminal", "web_preview"]
+        );
         assert_eq!(
             text(page, ".dialog-f .btn-primary"),
             "Done",
