@@ -248,7 +248,7 @@ pub fn web_preview_note(values: &[(&RuntimeParam, RuntimeValue, Source)]) -> Opt
             let (p, v, _) = find(name)?;
             (*v == RuntimeValue::Bool(limit)).then(|| {
                 let state = if limit { "on" } else { "off" };
-                format!("{} {state} (`{name}`): {how}", p.label)
+                format!("- {} {state} (`{name}`): {how}", p.label)
             })
         })
         .collect();
@@ -266,9 +266,9 @@ pub fn web_preview_note(values: &[(&RuntimeParam, RuntimeValue, Source)]) -> Opt
     Some(format!(
         "{set}, so students can open web servers they run in the workspace in their \
          browser (`/proxy/<port>/`). Those pages run outside code-server's controls, so \
-         they get around these limits: {}\n  help: leave `{WEB_PREVIEW}` off for exams \
+         they get around these limits:\n{}\n  help: leave `{WEB_PREVIEW}` off for exams \
          and any assignment that relies on these limits",
-        got_around.join("; ")
+        got_around.join("\n")
     ))
 }
 
@@ -745,21 +745,49 @@ record_terminals: {type: bool, default: true, runtime: true, label: Terminal rec
 
     #[test]
     fn the_web_preview_note_says_how_each_limit_is_got_around() {
+        let all = [
+            ("web_preview", true),
+            ("file_downloads", false),
+            ("file_uploads", false),
+            ("terminal", false),
+            ("record_terminals", true),
+        ];
         assert_eq!(
-            preview_note(&[("web_preview", true)]).unwrap(),
+            preview_note(&all).unwrap(),
             "assignment.yml turns `web_preview` on (`environment.platform.params`), so \
              students can open web servers they run in the workspace in their browser \
              (`/proxy/<port>/`). Those pages run outside code-server's controls, so they get \
-             around these limits: Downloads off (`file_downloads`): a file server the student \
-             starts, e.g. `python3 -m http.server 8000`, lets their browser download any file \
-             in the workspace; Uploads off (`file_uploads`): a page with an upload form saves \
-             whatever their browser sends, even files it fetched from the internet, so files \
-             get in when the workspace has no internet access; Terminal records on \
-             (`record_terminals`): what they type in a terminal served as a web page isn't \
-             recorded; the programs it starts are still sampled, so staff see what ran but \
-             not what was typed\n  help: leave `web_preview` off for exams and any \
-             assignment that relies on these limits",
-            "the recipe's defaults: every limit on"
+             around these limits:\n\
+             - Downloads off (`file_downloads`): a file server the student starts, e.g. \
+             `python3 -m http.server 8000`, lets their browser download any file in the \
+             workspace\n\
+             - Uploads off (`file_uploads`): a page with an upload form saves whatever their \
+             browser sends, even files it fetched from the internet, so files get in when the \
+             workspace has no internet access\n\
+             - Terminal off (`terminal`): a program they run some other way, from a notebook \
+             or in the debug console, can serve a terminal as a web page, which gives them a \
+             shell\n\
+             - Terminal records on (`record_terminals`): what they type in a terminal served \
+             as a web page isn't recorded; the programs it starts are still sampled, so staff \
+             see what ran but not what was typed\n  \
+             help: leave `web_preview` off for exams and any assignment that relies on these \
+             limits",
+            "every limit on"
+        );
+        let defaults = preview_note(&[("web_preview", true)]).unwrap();
+        let bullets: Vec<&str> = defaults
+            .lines()
+            .filter_map(|l| l.strip_prefix("- "))
+            .map(|l| l.split_once(':').unwrap().0)
+            .collect();
+        assert_eq!(
+            bullets,
+            [
+                "Downloads off (`file_downloads`)",
+                "Uploads off (`file_uploads`)",
+                "Terminal records on (`record_terminals`)",
+            ],
+            "the recipe's defaults: the terminal is on"
         );
     }
 
@@ -775,9 +803,9 @@ record_terminals: {type: bool, default: true, runtime: true, label: Terminal rec
         .unwrap();
         assert!(
             note.contains(
-                "they get around these limits: Terminal off (`terminal`): a program they run \
-                 some other way, from a notebook or in the debug console, can serve a terminal \
-                 as a web page, which gives them a shell\n  help:"
+                "they get around these limits:\n- Terminal off (`terminal`): a program they \
+                 run some other way, from a notebook or in the debug console, can serve a \
+                 terminal as a web page, which gives them a shell\n  help:"
             ),
             "{note}"
         );
