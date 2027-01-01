@@ -1,4 +1,4 @@
-# kind: the session hosts are *.ws.localhost, signed by the cluster's own CA
+# kind: the session hosts are *.ws.localhost, signed by kind's local CA
 # (sessions-tls.yaml).
 apiVersion: cert-manager.io/v1
 kind: Certificate
@@ -11,3 +11,9 @@ spec:
   issuerRef:
     kind: Issuer
     name: ws-ca
+  # macOS (Safari, and Chrome through the keychain) refuses a TLS server
+  # certificate without the serverAuth extended key usage.
+  usages:
+    - digital signature
+    - key encipherment
+    - server auth
