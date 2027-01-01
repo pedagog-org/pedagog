@@ -820,7 +820,9 @@ pub(crate) mod tests {
     #[cfg(feature = "objects")]
     #[sqlx::test]
     async fn the_backups_sql_names_every_object_recorded(pool: PgPool) -> sqlx::Result<()> {
-        use crate::db::assignments::{LogPhase, log_stored, record_upload, start_build};
+        use crate::db::assignments::{
+            LogPhase, build_by_id, log_stored, record_upload, start_build,
+        };
         use crate::objects::{
             archive_key, build_log_key, terminal_record_key, workspace_file_key,
             workspace_manifest_key,
@@ -830,13 +832,18 @@ pub(crate) mod tests {
         let upload = record_upload(&pool, a.id, "t", &archive_key("c", "ll", "t"), 1).await?;
         let build = start_build(&pool, &crate::db::test_build(&upload, "img", "reg/a:1")).await?;
         log_stored(&pool, build, LogPhase::Build, 3).await?;
+        let build_uid = build_by_id(&pool, build).await?.unwrap().uid;
+        let attempt_uid: String = sqlx::query_scalar("SELECT uid FROM attempts WHERE id = $1")
+            .bind(attempt)
+            .fetch_one(&pool)
+            .await?;
         let blob = "a".repeat(64);
         add_blob(&pool, &blob, 10).await?;
         let manifest = workspace_manifest_key(&"b".repeat(64));
         record(&pool, &copy(attempt, "final", &manifest))
             .await?
             .unwrap();
-        let terminals = terminal_record_key(attempt, true);
+        let terminals = terminal_record_key(&attempt_uid, true);
         crate::db::terminals::save(
             &pool,
             &crate::db::terminals::NewRecord {
@@ -859,7 +866,7 @@ pub(crate) mod tests {
         .await?;
         for key in [
             format!("pedagog/{}", archive_key("c", "ll", "t")),
-            format!("pedagog/{}", build_log_key(build, "build")),
+            format!("pedagog/{}", build_log_key(&build_uid, "build")),
             format!("pedagog-workspaces/{}", workspace_file_key(&blob)),
             format!("pedagog-workspaces/{manifest}"),
             format!("pedagog-workspaces/{terminals}"),
@@ -867,8 +874,16 @@ pub(crate) mod tests {
             assert!(named.contains(&key), "{key} isn't in {named:?}");
         }
         assert!(
-            !named.contains(&format!("pedagog/{}", build_log_key(build, "validation"))),
+            !named.contains(&format!(
+                "pedagog/{}",
+                build_log_key(&build_uid, "validation")
+            )),
             "no validation log was stored"
+        );
+        let by_id = format!("pedagog/{}", build_log_key(&build.to_string(), "build"));
+        assert!(
+            !named.contains(&by_id),
+            "build logs are keyed by uid, not id"
         );
 
         let mut counts = Vec::new();
