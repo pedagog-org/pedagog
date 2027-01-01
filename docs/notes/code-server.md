@@ -41,6 +41,7 @@ code-server \
   --disable-file-uploads \
   --disable-update-check \
   --disable-workspace-trust \
+  --disable-getting-started-override \
   /home/student/workspace
 ```
 
@@ -57,6 +58,9 @@ versioned; in-container updates are not permitted.
 **`--disable-workspace-trust`** — bypasses the workspace trust prompt that appears when
 opening an untrusted folder. Removes friction without a meaningful security tradeoff in a
 container environment.
+
+**`--disable-getting-started-override`** — leaves out code-server's "Deploy code-server
+for your team" card (an ad for Coder) on the Welcome page.
 
 **`/home/student/workspace`** — sets the default open folder.
 
@@ -161,12 +165,17 @@ duplicated here. Machine settings are only for settings that have no policy equi
 {
   "extensions.autoUpdate": false,
   "extensions.autoCheckUpdates": false,
-  "workbench.startupEditor": "readme",
+  "workbench.startupEditor": "none",
   "workbench.secondarySideBar.defaultVisibility": "hidden",
   "workbench.tips.enabled": false,
   "workbench.welcomePage.walkthroughs.openOnInstall": false
 }
 ```
+
+`pedagog-start` sets `workbench.startupEditor` at each session's start: `readme` when
+the workspace has a README (a file whose name starts with `readme`, any case, as VS Code
+looks), else `none`. VS Code's `readme` alone would open the Welcome page when there's no
+README.
 
 ### What students can still change
 
