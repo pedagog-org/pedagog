@@ -828,11 +828,16 @@ fn session_route(_: &Env) -> Result<String> {
             format!("{what}: {status} {body}")
         })?;
     }
+    // A host with no route of its own reaches the catch-all (session-hosts):
+    // the api's ForwardAuth, which knows no such workspace.
     let (status, body) = ws_get(&client, WS_OTHER, Some(WS_COOKIE))?;
-    require(status == 404, || format!("{WS_OTHER}: {status} {body}"))?;
+    require(status == 401 && !body.contains(WS_PAGE), || {
+        format!("{WS_OTHER}: {status} {body}")
+    })?;
     Ok(format!(
         "{WS_HOST}:{WS_PORT} over TLS from the cluster's CA: the pod with the cookie, \
-         401 without it or with a wrong one (ForwardAuth); 404 for {WS_OTHER}"
+         401 without it or with a wrong one (ForwardAuth); 401 for {WS_OTHER} (the \
+         catch-all route's ForwardAuth)"
     ))
 }
 
@@ -982,7 +987,8 @@ fn daemon_ends(state: &serde_json::Value, at: time::OffsetDateTime) -> bool {
 /// A student's workspace session: started → ready, its clock running from
 /// then; its daemon follows it on the api; a one-time link opens it
 /// (ForwardAuth's cookie); a grader adds a minute, which the daemon hears;
-/// at its end the controller stops its pod.
+/// at its end the controller stops its pod, and with its route gone a page
+/// load of its host is sent to the assignment's page (the catch-all route).
 fn session_runs_out(e: &Env) -> Result<String> {
     let me = student("session");
     let (set, text) = e.prof.says(&[
@@ -1036,7 +1042,7 @@ fn session_runs_out(e: &Env) -> Result<String> {
         format!("the daemon never showed the server's end {ends}: {said}")
     })?;
 
-    let client = ws_client_for(&[&host])?;
+    let client = ws_client_for(&[&host, WS_OTHER])?;
     let (status, link) = api(
         &me,
         reqwest::Method::POST,
@@ -1134,15 +1140,62 @@ fn session_runs_out(e: &Env) -> Result<String> {
         gone && after["session"]["state"] == "ended" && after["session"]["ended_how"] == "time",
         || format!("after its end: pod gone {gone}, {after}"),
     )?;
-    // Unreachable counts as stopped, too.
-    let status = healthz(Some(&cookie)).unwrap_or(0);
-    require(status != 200, || {
-        "the ended session's host still answers".into()
+    let routed = wait_for(Duration::from_secs(60), || {
+        ok(&mut kubectl(&[
+            "-n",
+            SESSIONS_NS,
+            "get",
+            "ingressroutes.traefik.io",
+            "-l",
+            &label,
+            "-o",
+            "name",
+        ]))
+        .is_ok_and(|routes| routes.trim().is_empty())
+    });
+    require(routed, || {
+        "the ended session's route was never deleted".into()
+    })?;
+    // With its route gone, the catch-all route still serves the host over
+    // TLS and asks ForwardAuth: a page load goes to the assignment's page.
+    let load = |host: &str, dest: &str| -> Result<(u16, String)> {
+        let response = client
+            .get(format!("https://{host}:{WS_PORT}/"))
+            .header("Cookie", &cookie)
+            .header("Sec-Fetch-Dest", dest)
+            .send()
+            .map_err(|x| format!("{host} ({dest}): {x}"))?;
+        let location = response
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        Ok((response.status().as_u16(), location))
+    };
+    let page = format!(
+        "http://localhost:{}/courses/{}/assignments/{EXAMPLE_ID}",
+        pedagog_e2e::API_PORT,
+        e.course
+    );
+    let reloaded = load(&host, "document")?;
+    require(reloaded == (302, page.clone()), || {
+        format!("a page load of the ended {host}: {reloaded:?}, not 302 to {page}")
+    })?;
+    let fetched = load(&host, "empty")?;
+    require(fetched.0 == 401, || {
+        format!("a fetch from the ended {host}: {fetched:?}, not 401")
+    })?;
+    let other = load(WS_OTHER, "document")?;
+    require(other.0 == 401, || {
+        format!("a page load of {WS_OTHER}: {other:?}, not 401")
     })?;
     Ok(format!(
         "{host}: ready with a 1m clock, its daemon connected with the server's end, \
          opened by its link (302 + cookie, then 200), ForwardAuth refused on the api's \
-         public port, +1 minute from the grader (the daemon heard), its pod stopped at the end"
+         public port, +1 minute from the grader (the daemon heard), its pod stopped at the \
+         end; with its pod and route gone, over TLS from the cluster's CA, a page load 302 \
+         to {page}, a fetch 401, and {WS_OTHER} 401"
     ))
 }
 
