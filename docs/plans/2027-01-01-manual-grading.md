@@ -5,6 +5,10 @@
   and the one in `prototype/grading/sorting/assignment.yml`), cases in `tests/rubric-cases.yaml`, and a
   working mockup of the page (`screens/5-milestone-staff.png`, `screens/source/Grading.dc.html`).
 - **Checked against:** pedagog `13a11b7` (2027-01-01).
+- **Rechecked against:** pedagog `c6f30a7` (2027-01-01) in #303. What main says otherwise is corrected in
+  place and marked *(corrected in #303)* or *(added in #303)*; nothing else changed.
+- **Handoff files:** `prototype/`, `tests/` and `screens/` are in
+  [`2027-01-01-panels-handoff/`](2027-01-01-panels-handoff/).
 - **Related:** `2027-01-01-validation-samples.md` (checks the tests' points, and moves `framework`),
   `2027-01-01-panels.md` (what sits beside the rubric), `2026-10-15-rubric-scoring-v2.md` (rubrics inside
   tests, which don't change).
@@ -151,22 +155,31 @@ It's the page with the panels: panels above or to the left, the rubric below or 
 ## What exists today
 
 - **Rubrics are only inside tests** (`@rubric_item`, parts). Staff can't score anything.
-- **Graders "change nothing"** (ARCHITECTURE, Roles).
+- **Graders "change nothing"** in ARCHITECTURE's roles table, but they already regrade a submission,
+  submit for a student, and add time to, stop, resume, end and restart workspace sessions
+  *(corrected in #303)*.
 - **No way to look at a submission's files in the browser.** Staff download them.
 - **No Markdown renderer.** Warnings are plain text with `` `code` `` spans (`components::Coded`).
 - **Late is computed, never charged.** Nothing takes points off.
-- **Any change to an assignment is an upload,** which builds, and marks older results outdated.
+- **A change to the file is an upload,** which builds, and marks older results outdated. Dates, limits
+  (`attempts`, `which_attempt_counts`, a workspace's keys), students' own policies and release are edited
+  online, without a build *(corrected in #303)*.
 - **`results release`** decides when students see `after_publish`.
 - **`submission_history`** is the staff-only record of what was changed on a submission.
-- **`export.csv`** has a row per student, with the tests' points.
+- **`export.csv`** has a row per member the toggles cover, with the four stage scores; `?tests` adds each
+  test's points *(corrected in #303)*.
+- **Migrations:** the latest on main is 0036 (`0036_resource_uids`) *(added in #303)*.
 
 ## Design
 
 - **The rubric is part of the file, and its own version.** It's kept apart from the image, so changing only
   the rubric or its guidance doesn't rebuild, regrade, or mark results outdated.
+  Dates, limits and policies are already edited online, without an upload (see map #286).
 - **What's saved:** a score and comment per submission and item path, with who and when, and a row per
   submission that says whether it's a draft. Changes go in `submission_history`. Migration 0037, or 0038
   after panels.
+  Panels claims 0037 too, and #263, the storage sweep and instructor authoring plan migrations as well
+  (see map #286).
 - **Checked by the server:** the path exists, and the score is from 0 to the most it can earn.
 - **Totals:** tests plus staff, shown apart as well: "Tests 30 / 32 · Staff 8 / 8". Until staff are done,
   students see "Staff grading: not graded yet".
@@ -178,6 +191,7 @@ It's the page with the panels: panels above or to the left, the rubric below or 
 ## Questions to answer first
 
 - **Q1. May graders write?** Scoring is their job, but the roles table says they change nothing.
+  They already regrade and submit for students (see What exists today, and map #286).
   **Default:** yes, scores and comments. The same question as Q5 in the panels plan.
 - **Q2. What if another submission counts later?** The score was for the earlier one. **Default:** it stays
   there. The new one starts with those scores as a draft, and says where they came from.
