@@ -1786,9 +1786,42 @@ mod tests {
 
     // ---- The workspace platform's start-up script (real recipe) -------------
 
+    /// The text of the workspace platform's step with this name.
+    fn platform_step(plan: &BuildPlan, name: &str) -> String {
+        let step = plan
+            .platform
+            .steps
+            .iter()
+            .find(|s| s.name.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("the workspace platform has a step {name:?}"));
+        step.commands[0].0.clone()
+    }
+
+    /// The body of the heredoc that `tag` ends in a step's text.
+    fn heredoc(text: &str, tag: &str) -> String {
+        let open = format!("<< '{tag}'\n");
+        let from = text.find(&open).unwrap() + open.len();
+        let to = from + text[from..].find(&format!("\n{tag}\n")).unwrap();
+        format!("{}\n", &text[from..to])
+    }
+
+    /// A fresh scratch folder for one test's scripts.
+    fn scratch(prefix: &str) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "{prefix}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     /// The scripts the workspace platform writes (`pedagog-start`, then
     /// `pedagog-shell`), saved to a fresh scratch folder with a stub
-    /// `code-server` that prints its arguments, one per line.
+    /// `code-server` that prints its arguments, one per line. The workspace
+    /// is the folder's `workspace`, and the machine settings the image writes
+    /// are its `settings.json`.
     fn start_up_scripts() -> Option<PathBuf> {
         use std::os::unix::fs::PermissionsExt;
         let store = load_store()?;
@@ -1809,27 +1842,29 @@ mod tests {
                 "record_terminals"
             ]
         );
-        let step = plan
-            .platform
-            .steps
-            .iter()
-            .find(|s| s.name.as_deref() == Some("Write the start-up script"))
-            .expect("the workspace platform writes a start-up script");
-        let text = &step.commands[0].0;
-        let between = |tag: &str| {
-            let open = format!("<< '{tag}'\n");
-            let from = text.find(&open).unwrap() + open.len();
-            let to = from + text[from..].find(&format!("\n{tag}\n")).unwrap();
-            format!("{}\n", &text[from..to])
-        };
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "pedagog-start-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
+        let text = platform_step(&plan, "Write the start-up script");
+        let between = |tag: &str| heredoc(&text, tag);
+        let dir = scratch("pedagog-start");
         std::fs::create_dir_all(dir.join("bin")).unwrap();
-        std::fs::write(dir.join("pedagog-start"), between("START")).unwrap();
+        std::fs::create_dir_all(dir.join("workspace")).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            heredoc(&platform_step(&plan, "Write machine settings"), "SETTINGS"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("pedagog-start"),
+            between("START")
+                .replace(
+                    "/home/student/workspace",
+                    &dir.join("workspace").display().to_string(),
+                )
+                .replace(
+                    "/home/student/.local/share/code-server/Machine/settings.json",
+                    &dir.join("settings.json").display().to_string(),
+                ),
+        )
+        .unwrap();
         std::fs::write(dir.join("pedagog-shell"), between("SHELL")).unwrap();
         std::fs::write(
             dir.join("pedagog-terminal"),
@@ -1943,6 +1978,197 @@ mod tests {
         let unreadable = run_script(&dir, "pedagog-start", &yes, &["x"]);
         assert_eq!(unreadable.status.code(), Some(64));
         assert!(unreadable.stdout.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_start_up_editor_is_the_readme_when_there_is_one_and_else_nothing() {
+        let Some(dir) = start_up_scripts() else {
+            return;
+        };
+        let params = [
+            ("PEDAGOG_PARAM_FILE_UPLOADS", "true"),
+            ("PEDAGOG_PARAM_FILE_DOWNLOADS", "true"),
+            ("PEDAGOG_PARAM_TERMINAL", "true"),
+            ("PEDAGOG_PARAM_RECORD_TERMINALS", "true"),
+            ("PEDAGOG_PARAM_WEB_PREVIEW", "false"),
+        ];
+        let settings = dir.join("settings.json");
+        let read = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap()
+        };
+        let built = read();
+        assert_eq!(built["workbench.startupEditor"], "none", "until a start");
+        // Each start looks again, as VS Code does: a file whose name starts
+        // with readme, in any case.
+        let workspace = dir.join("workspace");
+        let cases: [(&str, &dyn Fn(), &str); 6] = [
+            ("no README", &|| (), "none"),
+            (
+                "README.md",
+                &|| std::fs::write(workspace.join("README.md"), "# Lab 1\n").unwrap(),
+                "readme",
+            ),
+            (
+                "the README removed",
+                &|| std::fs::remove_file(workspace.join("README.md")).unwrap(),
+                "none",
+            ),
+            (
+                "ReadMe.txt",
+                &|| std::fs::write(workspace.join("ReadMe.txt"), "Lab 1\n").unwrap(),
+                "readme",
+            ),
+            (
+                "a folder named readme",
+                &|| {
+                    std::fs::remove_file(workspace.join("ReadMe.txt")).unwrap();
+                    std::fs::create_dir(workspace.join("readme")).unwrap();
+                },
+                "none",
+            ),
+            (
+                "a README in a subfolder",
+                &|| std::fs::write(workspace.join("readme/README.md"), "# Notes\n").unwrap(),
+                "none",
+            ),
+        ];
+        for (case, arrange, want) in cases {
+            arrange();
+            let out = run_script(&dir, "pedagog-start", &params, &["x"]);
+            assert!(out.status.success(), "{case}: {out:?}");
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "--disable-proxy\nx\n");
+            assert!(out.stderr.is_empty(), "{case}: {out:?}");
+            let mut got = read();
+            assert_eq!(got["workbench.startupEditor"], want, "{case}");
+            got["workbench.startupEditor"] = "none".into();
+            assert_eq!(got, built, "{case}: only the start-up editor changes");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn code_server_starts_even_when_the_start_up_editor_cant_be_set() {
+        let Some(dir) = start_up_scripts() else {
+            return;
+        };
+        std::fs::remove_file(dir.join("settings.json")).unwrap();
+        let params = [
+            ("PEDAGOG_PARAM_FILE_UPLOADS", "true"),
+            ("PEDAGOG_PARAM_FILE_DOWNLOADS", "true"),
+            ("PEDAGOG_PARAM_TERMINAL", "true"),
+            ("PEDAGOG_PARAM_RECORD_TERMINALS", "true"),
+            ("PEDAGOG_PARAM_WEB_PREVIEW", "true"),
+        ];
+        let out = run_script(&dir, "pedagog-start", &params, &["x"]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "x\n");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.ends_with(&format!(
+                "pedagog-start: couldn't set workbench.startupEditor in {}\n",
+                dir.join("settings.json").display()
+            )),
+            "{stderr}"
+        );
+        assert!(!dir.join("settings.json.new").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn code_server_is_told_to_leave_out_coders_getting_started_card() {
+        let Some(store) = load_store() else {
+            return;
+        };
+        let ImageSpec::Full { runtime, .. } =
+            resolve(&assignment(""), &store, Target::LinuxArm64).unwrap()
+        else {
+            panic!("expected Full")
+        };
+        assert!(
+            runtime
+                .entrypoint
+                .iter()
+                .any(|a| a == "--disable-getting-started-override"),
+            "{:?}",
+            runtime.entrypoint
+        );
+    }
+
+    #[test]
+    fn the_workbench_shows_the_pedagog_logo_in_place_of_vs_codes() {
+        let Some(store) = load_store() else {
+            return;
+        };
+        let ImageSpec::Full { plan, .. } =
+            resolve(&assignment(""), &store, Target::LinuxArm64).unwrap()
+        else {
+            panic!("expected Full")
+        };
+        let logo = heredoc(&platform_step(&plan, "Write the Pedagog logo"), "SVG");
+        let dir = scratch("pedagog-logo");
+        let media = dir.join("media");
+        let script = platform_step(&plan, "Put the Pedagog logo in the workbench")
+            .replace(
+                "/usr/lib/code-server/lib/vscode/out/media",
+                &media.display().to_string(),
+            )
+            .replace(
+                "/usr/share/pedagog/logo.svg",
+                &dir.join("logo.svg").display().to_string(),
+            );
+        std::fs::write(dir.join("logo.svg"), &logo).unwrap();
+        std::fs::write(dir.join("step"), script).unwrap();
+        let run = || {
+            std::process::Command::new("sh")
+                .arg(dir.join("step"))
+                .output()
+                .unwrap()
+        };
+        let variants = ["dark", "light", "hcDark", "hcLight"];
+
+        // A code-server that no longer ships one of them fails the build.
+        std::fs::create_dir_all(&media).unwrap();
+        std::fs::write(media.join("code-icon.svg"), "vs code").unwrap();
+        let missing = run();
+        assert!(!missing.status.success(), "{missing:?}");
+        assert!(
+            String::from_utf8_lossy(&missing.stderr).contains("letterpress-dark.svg"),
+            "{missing:?}"
+        );
+
+        for v in variants {
+            std::fs::write(media.join(format!("letterpress-{v}.svg")), "vs code").unwrap();
+        }
+        let out = run();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            std::fs::read_to_string(media.join("code-icon.svg")).unwrap(),
+            logo
+        );
+        // The watermark is the logo's shape, each theme's in its colour.
+        let shape: Vec<&str> = logo
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("<rect "))
+            .map(|r| r.split_once(r#"" "#).unwrap().1)
+            .collect();
+        assert_eq!(shape.len(), 4, "{logo}");
+        for (v, colour) in variants.iter().zip([
+            r#"opacity=".3""#,
+            r#"opacity=".1""#,
+            r##"fill="#3C3C3C""##,
+            r##"fill="#D9D9D9""##,
+        ]) {
+            let svg = std::fs::read_to_string(media.join(format!("letterpress-{v}.svg"))).unwrap();
+            assert!(
+                svg.starts_with("<svg ") && svg.ends_with("</svg>\n"),
+                "{v}: {svg}"
+            );
+            assert!(svg.contains(colour), "{v}: {svg}");
+            for rect in &shape {
+                assert!(svg.contains(rect), "{v} lacks {rect}: {svg}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
