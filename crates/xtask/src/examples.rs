@@ -142,7 +142,7 @@ pub(crate) fn validate(selection: &Selection) -> Result<()> {
         .filter(|o| o.status.is_bad())
         .map(|o| o.name.as_str())
         .collect();
-    println!("\n{} validated, {} failed", outcomes.len(), bad.len());
+    println!("\n{}", report::totals(&outcomes));
     if bad.is_empty() {
         Ok(())
     } else {

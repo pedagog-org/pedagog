@@ -57,6 +57,22 @@ pub fn line(o: &Outcome) -> String {
     out
 }
 
+/// `2 passed, 1 failed`, then invalid and skipped counts when there are any.
+pub fn totals(outcomes: &[Outcome]) -> String {
+    let count = |s: Status| outcomes.iter().filter(|o| o.status == s).count();
+    let mut out = format!(
+        "{} passed, {} failed",
+        count(Status::Passed),
+        count(Status::Failed)
+    );
+    for s in [Status::Invalid, Status::Skipped] {
+        if count(s) > 0 {
+            let _ = write!(out, ", {} {}", count(s), s.word());
+        }
+    }
+    out
+}
+
 /// A Markdown table of every outcome, for `$GITHUB_STEP_SUMMARY`.
 pub fn summary(outcomes: &[Outcome]) -> String {
     let mut out =
@@ -121,5 +137,22 @@ mod tests {
              | `hspt22-dog` | skipped | 42 s |  |\n"
         );
         assert!(Status::Invalid.is_bad() && !Status::Skipped.is_bad());
+    }
+
+    #[test]
+    fn the_totals_count_each_status_not_every_example_as_validated() {
+        assert_eq!(
+            totals(&[outcome(Status::Failed, &["docker can't build"])]),
+            "0 passed, 1 failed"
+        );
+        assert_eq!(
+            totals(&[
+                outcome(Status::Passed, &[]),
+                outcome(Status::Passed, &[]),
+                outcome(Status::Invalid, &[]),
+                outcome(Status::Skipped, &[]),
+            ]),
+            "2 passed, 0 failed, 1 invalid, 1 skipped"
+        );
     }
 }
