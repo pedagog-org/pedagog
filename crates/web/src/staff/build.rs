@@ -392,7 +392,7 @@ mod browser {
     use wasm_bindgen_test::*;
 
     use super::*;
-    use crate::testing::{all, mount, text, until};
+    use crate::testing::{all, framed, mount, text, until};
 
     wasm_bindgen_test_configure!(run_in_browser);
 
@@ -408,11 +408,11 @@ mod browser {
         validation: &[&str],
         tests: Vec<ReferenceTest>,
     ) -> web_sys::HtmlElement {
-        built(upload, validation, &[], tests)
+        built(upload, validation, &[], tests, "reg/ll:1")
     }
 
     fn noted(upload: &[&str], validation: &[&str], notes: &[&str]) -> web_sys::HtmlElement {
-        built(upload, validation, notes, vec![])
+        built(upload, validation, notes, vec![], "reg/ll:1")
     }
 
     fn built(
@@ -420,6 +420,7 @@ mod browser {
         validation: &[&str],
         notes: &[&str],
         tests: Vec<ReferenceTest>,
+        image: &str,
     ) -> web_sys::HtmlElement {
         let b = BuildPage {
             build: BuildSummary {
@@ -437,7 +438,7 @@ mod browser {
             },
             course: "c".into(),
             assignment: "ll".into(),
-            image_ref: "reg/ll:1".into(),
+            image_ref: image.into(),
             session_image_ref: None,
             error: None,
             validation_problems: vec![],
@@ -690,5 +691,41 @@ mod browser {
             "the one not as expected"
         );
         crate::testing::opens_and_closes_all(&root, 3).await;
+    }
+
+    /// Each label sits on its value's first line, even in a row that a
+    /// wrapping image reference makes taller: it's one line tall, not
+    /// stretched to the row (where its text would centre).
+    #[wasm_bindgen_test]
+    async fn the_labels_sit_on_their_values_first_line() {
+        let image = format!(
+            "registry-service.pedagog-data.svc:5000/pedagog/assignments/c/ll:{}",
+            "e34adfdf425c1e0b".repeat(4)
+        );
+        let root = built(&[], &[], &[], vec![], &image);
+        until("the details", || !all(&root, ".kv dt").is_empty()).await;
+        let html = root.inner_html();
+        for width in [1100, 700, 360] {
+            let page = framed(&html, width, ".kv dt").await;
+            let cells = |sel: &str| -> Vec<web_sys::HtmlElement> {
+                let list = page.query_selector_all(sel).expect("a selector");
+                (0..list.length())
+                    .filter_map(|i| list.item(i))
+                    .map(JsCast::unchecked_into)
+                    .collect()
+            };
+            let labels = cells(".kv dt");
+            let line = labels
+                .iter()
+                .map(|dt| dt.offset_height())
+                .min()
+                .expect("labels");
+            let tall = cells(".kv dd.mono")[0].offset_height();
+            assert!(tall > line, "the image reference wraps at {width}px");
+            for dt in &labels {
+                let what = dt.text_content().unwrap_or_default();
+                assert_eq!(dt.offset_height(), line, "{what} is stretched at {width}px");
+            }
+        }
     }
 }
