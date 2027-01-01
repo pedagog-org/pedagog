@@ -330,9 +330,9 @@ Each ticket holds its own rejected options. The ones that shaped the plan:
 
 ## Open questions
 
-- **The extension's route:** the spike decides between Rust via wasm-bindgen and the TypeScript shell. It also checks whether `#[wasm_bindgen(module = "vscode")]` can import the VS Code API, loading from `/opt/pedagog/ext`, a Leptos page in the webview, and the wasm size.
-- **Saving editors before checkpoints and the final copy:** whether the extension should save open editors first when a tab is open. The user left VS Code's autosave at its default; this is a separate flush.
-- **Closing an older tab's open connection** when a newer tab takes over: ForwardAuth checks only new requests. Options are the daemon telling the extension, or restarting code-server's connection.
+- **The extension's route:** decided by the spike ([#134](https://github.com/pedagog-org/pedagog/issues/134)): Rust via wasm-bindgen. See [step 10's plan](2026-12-29-sessions-step-10.md).
+- **Saving editors before checkpoints and the final copy:** now step 10's Q6 ([its plan](2026-12-29-sessions-step-10.md)).
+- **Closing an older tab's open connection:** decided in [#254](https://github.com/pedagog-org/pedagog/issues/254) (a code-server fork patch); planned in [step 10's plan](2026-12-29-sessions-step-10.md).
 - **The resource defaults:** set from the start-time measurements (PR 15).
 - **Longhorn and NFS on the Pi:** later, with the Pi cluster.
 
@@ -414,7 +414,7 @@ Each merges to main once reviewed and green, behind `PEDAGOG_SESSIONS`; each upd
    - **pages:** the records on the submission page and the session view, the caveats where instructors turn it on, and the disclosure to students;
    - **tests:** every case listed under Terminal records, with a kind e2e for several terminals, a task, the Testing panel and a killed pod.
 9. **The `pedagog` command** (`feat/pedagog-cli`): `submit [--watch] [--end]`, `end`, `attempts`, `results`, `restore [--undo]` through the daemon; tests against a fake daemon.
-10. **The VS Code extension** (`feat/vscode-extension`), by the spike's route:
+10. **The Pedagog extension and the code-server patch:** replanned on 2026-12-29 in [its own plan](2026-12-29-sessions-step-10.md) (10a–10e). It adds moving the open tab when a session ends and closing an older window (#254). What this step said before:
    - **pieces:** the sidebar (clock, Submit, Submit and end, results, submissions, Restore, What's submitted), the status bar, notifications, Explorer marks, the submit quick pick, "Still working?" and the opened-elsewhere close;
    - **tests:** unit tests on the Rust side; a kind e2e drives code-server headless to submit.
 11. **Workspace submissions, retention and admin delete** (`feat/workspace-submissions`):
