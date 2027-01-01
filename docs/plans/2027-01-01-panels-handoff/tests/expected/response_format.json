@@ -1,0 +1,60 @@
+{
+ "type": "object",
+ "properties": {
+  "ana": {
+   "type": "object",
+   "properties": {
+    "focus": {
+     "type": "string",
+     "description": "The area they worked on, in one to three words"
+    },
+    "text": {
+     "type": "string",
+     "description": "Two sentences on what they did, naming the files that show it"
+    },
+    "level": {
+     "type": "integer",
+     "description": "How much they did",
+     "minimum": 0,
+     "maximum": 3
+    }
+   },
+   "required": [
+    "focus",
+    "text",
+    "level"
+   ],
+   "additionalProperties": false
+  },
+  "ben": {
+   "type": "object",
+   "properties": {
+    "focus": {
+     "type": "string",
+     "description": "The area they worked on, in one to three words"
+    },
+    "text": {
+     "type": "string",
+     "description": "Two sentences on what they did, naming the files that show it"
+    },
+    "level": {
+     "type": "integer",
+     "description": "How much they did",
+     "minimum": 0,
+     "maximum": 3
+    }
+   },
+   "required": [
+    "focus",
+    "text",
+    "level"
+   ],
+   "additionalProperties": false
+  }
+ },
+ "required": [
+  "ana",
+  "ben"
+ ],
+ "additionalProperties": false
+}

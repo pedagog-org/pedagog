@@ -1,0 +1,235 @@
+# yaml-language-server: $schema=./schema.json
+# CEN 4907C, Computer Engineering Design 1, Spring 2027
+# PROPOSED format. Dates come from the syllabus calendar, which calls them estimates.
+# Checks are condensed from each handout. Those dated before their group are suggestions.
+#
+# The comment beside a field says what it can be, the first time it's used.
+include: shared.yml                     # path to another file in this format
+course: CEN4907C                        # text, the course in Pedagog
+
+# ---------------------------------------------------------------------- constants
+# Your own names for values, used as ${name}. A value is text, a number, true or false, a
+# date, a list of them, or names with values. None of these names mean anything to Pedagog.
+constants:
+  first_day: 2027-01-11
+  weeks: [2027-01-22, 2027-01-29, 2027-02-05, 2027-02-12, 2027-02-19,
+          2027-02-26, 2027-03-05, 2027-03-12, 2027-03-26, 2027-04-02,
+          2027-04-09, 2027-04-16, 2027-04-21]
+  peer_evaluations: [2027-02-05, 2027-02-26, 2027-03-26, 2027-04-09]
+  presentation_reviews: [2027-04-21]
+
+  # Names with values. The fields are yours too. Pedagog doesn't know what any of them mean.
+  milestones:
+    p0:
+      title: "P0: Project Pitch"
+      due: 2027-01-29
+      work_from: ${first_day}           # what its commits are counted from
+    r1:
+      title: "R1: Design Draft"
+      due: 2027-02-12
+      work_from: ${milestones.p0.due}
+    r2:
+      title: "R2: Design Plan"
+      due: 2027-02-26
+      work_from: ${milestones.r1.due}
+    m1:
+      title: "M1: Pre-Alpha Build"
+      due: 2027-03-12
+      note: About 20 hours each by then
+      work_from: ${first_day}
+    m2:
+      title: "M2: Design Prototype"
+      due: 2027-04-09
+      note: About 50 hours each by then
+      work_from: ${milestones.m1.due}
+    p1:
+      title: "P1: Prototype Presentation"
+      due: 2027-04-12
+      note: Presentations run until April 20
+      work_from: ${milestones.m2.due}
+
+# ---------------------------------------------------------------------- variables
+# Like constants, but worked out from the assignment these panels are on. It's the only one they
+# know about: ${assignment.id} and ${assignment.due} are its own.
+#
+# find   looks something up in a list, or in names with values:
+#   in: a list           where to look
+#   where:               what has to match; leave it out to match everything
+#     <field>: value       the field is this
+#     <field>:             or within limits, for a date or a number:
+#       from, after: x       x or later; only later
+#       until, before: x     x or earlier; only earlier
+#   pick: first | last   which one, if several match; default first
+#   else: value          what to use if nothing matches; default empty
+#
+# It gives you the thing it found, and its `index` (from 0) or `key`. For a plain value, like
+# a date, the thing itself is `value`.
+variables:
+  last_week:                            # the last check-in before this assignment is due
+    find:
+      in: ${weeks}
+      where:
+        value:                          # the field to compare; a plain value is `value`
+          before: ${assignment.due}
+      pick: last
+      else: ${first_day}                # there's none before the first check-in
+
+  this_milestone:                       # this assignment, if it's one of them
+    find:
+      in: ${milestones}
+      where:
+        key: ${assignment.id}
+      else:                             # on a check-in, there isn't one
+        work_from: ${last_week}
+
+# --------------------------------------------------------------------------- data
+data:
+  milestone-checks:                     # your name
+    type: checklist                     # tasks | text | checklist | files | list | map
+    per: team                           # course | assignment | team | student | [team, assignment] | [student, assignment]
+    read: [staff, students]             # list of: instructor, grader, staff, students
+    write: [staff]                      # list of: instructor, grader, staff, students (must also read)
+    in: ${milestones}                   # optional; where each group's key is looked up
+    # A group gets every field it finds there. A check gets every field of its group, unless it
+    # has its own. So ${group.due} is the milestone's date, and ${check.due} is the check's.
+    heading: ${group.title}, due ${group.due}  # optional; text above each group
+    note: ${group.note}                 # optional; smaller text under it
+    label: ${check.due}                 # optional; text beside each check
+    groups:                             # list of groups, each with its own checks
+      - key: p0                         # a name in `in`; also starts its checks' ids
+        checks:                         # list of checks
+          - id: reviewed                # name, unique in its group
+            # text: one line of text
+            text: Pitch idea reviewed with a TA
+            due: ${group.due - 2 days} # optional; any field of yours
+          - id: video
+            text: Video is 45 to 60 seconds, narrated by a person, and unlisted on YouTube
+          - id: elements
+            text: Covers all seven pitch elements and ends with a summary
+          - id: comparables
+            text: Compares the idea with similar projects
+
+      - key: r1
+        checks:
+          - id: intro
+            text: "Introduction: need, prior art, impact and risks"
+          - id: work
+            text: Statement of work has measurable specs, target dates and who does what
+          - id: artifacts
+            text: Each deliverable has a description, and plans to share and maintain it
+          - id: mockups
+            text: Mockups of the interfaces and systems, labeled and professional
+            due: ${group.due - 1 week}
+          - id: length
+            text: At most 1,500 words, with sources cited
+
+      - key: r2
+        checks:
+          - id: feedback
+            text: All feedback on the draft is addressed
+            due: ${group.due - 1 week}
+          - id: work
+            text: Work is measurable, with a timeline and owners
+          - id: mockups
+            text: Mockups include storyboards for software and draft schematics for hardware
+          - id: length
+            text: At most 1,500 words, with sources cited
+
+      - key: m1
+        checks:
+          - id: use-case
+            text: One use case connects interface, data and processing
+            due: ${group.due - 1 week}
+          - id: signals
+            text: Structure is in place for parts to communicate
+          - id: integrity
+            text: Structure is in place to detect faulty or tampered data
+          - use: build-checks           # a template from shared.yml
+            with:
+              # The week after is Spring Break, so two weeks.
+              defend_by: ${group.due + 2 weeks}
+
+      - key: m2
+        checks:
+          - id: systems
+            text: All major systems are shown, built with the main libraries or connected
+            due: ${group.due - 2 weeks}
+          - id: signals
+            text: Communication between parts is demonstrated or simulated
+            due: ${group.due - 1 week}
+          - id: interface
+            text: Interface is usable, responds, and shows its state
+            due: ${group.due - 1 week}
+          - id: errors
+            text: Errors are handled, or placeholders are clearly marked
+          - id: soundness
+            text: "Report: evidence the idea can work, from prior work or tests"
+          - id: effort
+            text: "Report: effort breakdown and current state"
+          - use: build-checks
+            with:
+              defend_by: ${group.due + 1 week}
+
+      - key: p1
+        checks:
+          - id: plan
+            text: Plan to finish is laid out by task, with dates
+            due: 2027-04-09
+          - id: demo
+            text: Live demo is ready, with a backup recording
+            due: 2027-04-09
+          - id: state
+            text: Says what's done, in progress and planned
+            due: 2027-04-09
+          - id: time
+            text: Rehearsed at 7 minutes, with everyone speaking about equally
+            due: 2027-04-09
+
+  other-dates:                          # your name
+    type: checklist
+    per: team
+    read: [staff, students]
+    write: [staff]
+    label: ${check.date}
+    checks:
+      - for day in ${peer_evaluations}:
+          - id: peer-${day}
+            text: Peer evaluation or status report
+            date: ${day}
+      - for day in ${presentation_reviews}:
+          - id: review-${day}
+            text: Presentation review
+            date: ${day}
+
+# -------------------------------------------------------------------------- panels
+# What shows on screen, and nothing else does. `use` takes a template, here from shared.yml.
+# You can also write a panel here in full, with a title and sections.
+panels:
+  layout:                               # list of rows, each 1 to 4 panel names
+    - [meetings, milestones]
+    - [contributions]
+
+  meetings:                             # your name
+    use: meetings                       # a template with a `panel`
+    with:                               # its inputs; anything already specified can be left out
+      also_due: other-dates
+      since: ${last_week}
+
+  milestones:
+    use: milestones
+    with:
+      checklist: milestone-checks
+      since: ${last_week}
+
+  contributions:
+    use: contributions
+    with:
+      since: ${this_milestone.work_from}
+
+  # Not in the layout, so these go under "Additional".
+  repos:
+    use: repos
+  builds:
+    use: builds
+  files:
+    use: files

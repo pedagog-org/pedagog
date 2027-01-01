@@ -1,0 +1,20 @@
+# PROPOSED: a new kind of recipe.
+connector: http
+version: "1"
+os: ubuntu-22
+# Sends JSON to a web address, such as an n8n webhook, and returns the JSON it answers with.
+toolchains: [python:3.12]
+
+params:
+  url:
+    type: str
+    info: "an https address"
+
+secret: optional                    # sent as a bearer token
+network: ${url}
+
+gets:
+  reply:
+    run: reply.py
+    params: any                     # whatever it's given is sent, as one JSON object
+    returns: declared               # the data that uses it says what type and fields to expect

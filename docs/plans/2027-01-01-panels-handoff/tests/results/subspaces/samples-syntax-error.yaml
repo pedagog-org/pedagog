@@ -1,0 +1,12 @@
+format: 3
+submission-id: null
+run-id: null
+sanitizes-errors: true
+run:
+  status: error
+  output-sanitized: "samples/syntax-error/linalg.py, line 1: SyntaxError: expected ':'\n    def det(a)\n              ^"
+summary:
+  score: 0
+  total: 0
+tests: []
+artifacts: []

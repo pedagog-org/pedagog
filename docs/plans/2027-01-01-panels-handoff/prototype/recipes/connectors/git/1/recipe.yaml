@@ -1,0 +1,63 @@
+# PROPOSED: a new kind of recipe. Everything above `gets` works as it does in toolchain and
+# platform recipes.
+connector: git
+version: "1"
+os: ubuntu-22
+# Reads any git remote over https or ssh: GitHub, GitLab, or a server of your own.
+
+# What it needs besides its scripts. All optional.
+toolchains: [python:3.12]
+packages: [git, openssh-client]     # installed with the OS recipe's pkg.install hook
+# ingredients: and steps: work here too, for anything a package can't do
+
+params:
+  remotes:
+    type: list
+    info: "the repositories, each with a remote and a label"
+  emails:
+    type: map
+    default: {}
+    info: "the emails each member commits with, by member id, to say who made a commit"
+  branches:
+    type: str
+    default: all
+    info: "all, or default for only the main branch"
+  rules:
+    type: list
+    default: []
+    info: "commits to skip, or mark with a word. `where` can have author, paths and lines_over"
+
+secret: optional                    # required | optional | none; given to git, never to the script
+network: ${remotes.remote}          # the only hosts it can reach
+
+gets:
+  commits:
+    run: read.py
+    params:
+      since: { type: date, default: null, info: "only commits after this day" }
+    returns:
+      type: list
+      fields:
+        hash: string
+        repo: string                # the repository's label
+        date: date
+        subject: string
+        author: string              # name and email, such as Ana <ana@example.edu>
+        members: list               # ids from `emails`, including co-authors
+        files: number
+        lines: number               # added plus removed
+        mark: string                # from a rule, or empty
+
+  changes:
+    run: read.py                    # the same script, so both can come from one run
+    params:
+      since: { type: date, default: null, info: "only commits after this day" }
+      lines: { type: int, default: 400, info: "the most lines to keep from each file" }
+      marked: { type: bool, default: false, info: "whether to include marked commits" }
+    returns:
+      type: list
+      fields:
+        hash: string
+        path: string
+        patch: diff
+        cut: bool                   # whether it was longer than `lines`

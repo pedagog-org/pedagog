@@ -1,0 +1,94 @@
+# M1: Pre-Alpha Build. Used from assignment.yml as `manual: ./rubric.yml`.
+# A sample: the criteria come from the M1 handout, but the points are invented.
+#
+# Levels: `5` is only 5. `5+` adds the scores above, `5-` those under, `5+-` both,
+# up to the next level. Graders can always type a score instead.
+
+points: 50
+guidance: |
+  This is a **skeleton**, not a finished product. Grade whether the structure is
+  there, not how much works.
+
+items:
+  - id: build
+    name: Build
+    points: 34
+    items:
+      - id: structure
+        name: System structure
+        points: 10
+        show: ["docs/*"]
+        levels:
+          10: Skeleton shows every system and how they connect
+          7+: Most systems are there, and the main links are clear
+          3+-: Some systems, but the links are unclear
+          0: No architecture
+        comments:
+          - "Clear structure. Next, show how {part} fails."
+          - "`{file}` doesn't match the diagram: {difference}."
+
+      - id: use-case              # a group inside a group
+        name: One use case, end to end
+        points: 24
+        guidance: |
+          Follow **one** use case through all three items. Don't mix them.
+        items:
+          - id: interface
+            name: External interface
+            points: 8
+            levels:
+              8: One use case, connected to stored data
+              5+: Interface is there, partly connected
+              2+-: Mockup or stub only
+              0: Missing
+            comments:
+              - "Good start. Connect {screen} to stored data next."
+
+          - id: state
+            name: Persistent state
+            points: 8
+            levels:
+              8: Data store is set up and connected on both sides
+              4+-: Set up, but not fully connected
+              0: Missing
+            comments:
+              - "{data} is lost when {event}. Plan for this in M2."
+
+          - id: internal
+            name: Internal systems
+            points: 8
+            extra_credit: 2       # up to 10 of 8
+            levels:
+              10-: Also handles a second use case
+              8: Processing step is structured for one use case
+              4+-: Started, or still a placeholder
+              0: Missing
+
+  - id: integrity                 # a single item beside the groups
+    name: Communication and integrity
+    points: 8
+    levels:
+      8: Detects faulty data and recovers
+      5+: Detects faulty data
+      2+-: Mentions it, but nothing is in place
+      0: Missing
+
+  - id: repository
+    name: Repository
+    points: 8
+    show: [README.md]
+    items:
+      - id: readme
+        name: README and known bugs
+        points: 5
+        levels:
+          5: All three sections, with an honest bug list
+          3: A section is missing or thin
+          0: No README
+      - id: merged                # no levels: full, none or a typed score
+        name: Everything was merged to main by the deadline
+        points: 3
+
+  - id: tests                     # only extra credit
+    name: Has automated tests that run with one command
+    extra_credit: 3

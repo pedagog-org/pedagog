@@ -1,0 +1,62 @@
+# yaml-language-server: $schema=./schema.json
+# Nothing to do with capstone: a lab course, one student at a time. The names `labs`, `topic`,
+# `closes`, `room` and `points` are made up here. Pedagog has never heard of any of them.
+course: EEL3701C
+
+constants:
+  labs:
+    lab-1: { topic: Logic gates, closes: 2027-01-22, room: NEB 281 }
+    lab-2: { topic: Adders, closes: 2027-02-05, room: NEB 281 }
+    lab-3: { topic: State machines, closes: 2027-02-26, room: Larsen 234 }
+
+variables:
+  next_lab:
+    find:
+      in: ${labs}
+      where:
+        closes:
+          after: ${assignment.due}
+      else:
+        topic: nothing, this was the last one
+
+data:
+  sign-offs:
+    type: checklist
+    per: student
+    read: [staff, students]
+    write: [staff]
+    in: ${labs}
+    heading: ${group.topic} in ${group.room}
+    label: ${check.points} points
+    groups:
+      - key: lab-1
+        checks:
+          - { id: wired, text: Circuit is wired neatly, points: 2 }
+          - { id: works, text: Every input gives the right output, points: 8 }
+      - key: lab-2
+        checks:
+          - { id: works, text: Adds any two 4-bit numbers, points: 10 }
+      - key: lab-3
+        checks:
+          - { id: diagram, text: State diagram matches the circuit, points: 4 }
+          - { id: works, text: Reaches every state, points: 6 }
+
+panels:
+  layout:
+    - [lab]
+  lab:
+    title: Sign-offs
+    release: visible
+    sections:
+      - title: Most of the grade
+        show: sign-offs
+        where:
+          key: ${assignment.id}
+          points:
+            from: 5
+      - title: Everything for this lab
+        show: sign-offs
+        where:
+          key: ${assignment.id}
+      - title: Next time
+        text: Next is ${next_lab.topic}
