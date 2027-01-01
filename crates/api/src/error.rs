@@ -63,7 +63,10 @@ pub async fn friendly_rejections(response: Response) -> Response {
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|t| t.starts_with("text/plain"));
-    if !response.status().is_client_error() || !plain {
+    // A path that doesn't fit its handler is axum's 500.
+    let axums = response.status().is_client_error()
+        || response.status() == StatusCode::INTERNAL_SERVER_ERROR;
+    if !axums || !plain {
         return response;
     }
     let (parts, body) = response.into_parts();
@@ -114,24 +117,30 @@ fn rejection_said(text: &str) -> Option<String> {
         ));
     }
     if let Some(said) = text.strip_prefix("Invalid URL: ") {
-        let said = match said.strip_prefix("Cannot parse `") {
-            Some(rest) => match rest.split_once("` to a `") {
-                Some((value, kind)) => format!(
-                    "`{value}` isn't {}",
-                    match kind.trim_end_matches('`') {
-                        "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "usize" => {
-                            "a number"
-                        }
-                        _ => "what goes there",
-                    }
-                ),
-                None => said.to_owned(),
+        let what = path_value_said(said).map_or_else(
+            || {
+                tracing::info!(axum = said, "a URL's path didn't parse");
+                String::new()
             },
-            None => said.to_owned(),
-        };
+            |what| format!(": {what}"),
+        );
         return Some(format!(
-            "this URL isn't one the api has: {said}\nhelp: check the link; if you followed one in pedagog, reload the page"
+            "this URL isn't one the api has{what}\nhelp: check the link; if you followed one in pedagog, reload the page"
         ));
+    }
+    if [
+        "Wrong number of path arguments for `Path`",
+        "Unsupported type `",
+        "No paths parameters found for matched route",
+    ]
+    .iter()
+    .any(|bug| text.starts_with(bug))
+    {
+        tracing::error!(axum = text, "a route's path doesn't fit its handler");
+        return Some(
+            "the api couldn't read this URL; that's a bug in the api, not the link\nhelp: tell your installation's admin; the api's log has the details"
+                .to_owned(),
+        );
     }
     if text.starts_with("Failed to buffer the request body: length limit exceeded") {
         return Some(
@@ -140,6 +149,27 @@ fn rejection_said(text: &str) -> Option<String> {
         );
     }
     None
+}
+
+/// What's wrong with a path's value, from axum's `Cannot parse …` words
+/// (one value, one at an index, or one at a key), if they name a type we
+/// can put in the user's terms.
+fn path_value_said(said: &str) -> Option<String> {
+    let rest = said.strip_prefix("Cannot parse ")?;
+    let rest = match rest.split_once(" with value `") {
+        Some((_, rest)) => rest,
+        None => rest.strip_prefix('`')?,
+    };
+    let (value, kind) = rest.rsplit_once("` to a `")?;
+    let what = match kind.strip_suffix('`')? {
+        "i8" | "i16" | "i32" | "i64" | "i128" => "a whole number",
+        "u8" | "u16" | "u32" | "u64" | "u128" => "a whole number (0 or more)",
+        "f32" | "f64" => "a number",
+        "bool" => "`true` or `false`",
+        "char" => "a single character",
+        _ => return None,
+    };
+    Some(format!("`{value}` isn't {what}"))
 }
 
 #[cfg(test)]
@@ -156,8 +186,31 @@ mod tests {
         count: u32,
     }
 
+    #[derive(Debug, serde::Deserialize)]
+    #[allow(dead_code)]
+    struct Named {
+        course: String,
+        id: i64,
+    }
+
     async fn serve() -> String {
         let app = Router::new()
+            .route(
+                "/pair/{course}/{id}",
+                post(|Path(_): Path<(String, i64)>| async { "ok" }),
+            )
+            .route(
+                "/named/{course}/{id}",
+                post(|Path(_): Path<Named>| async { "ok" }),
+            )
+            .route(
+                "/too-few/{id}",
+                post(|Path(_): Path<(i64, i64)>| async { "ok" }),
+            )
+            .route(
+                "/unsupported/{id}",
+                post(|Path(_): Path<Option<i64>>| async { "ok" }),
+            )
             .route(
                 "/things/{id}",
                 post(
@@ -245,9 +298,50 @@ mod tests {
             )
         );
         assert_eq!(
-            said(c.post(format!("{base}/things/abc?name=a&count=1")).header("content-type", "application/json").body(r#"{"name": "a", "count": 1}"#)).await,
-            (400, "this URL isn't one the api has: `abc` isn't a number\nhelp: check the link; if you followed one in pedagog, reload the page".to_owned())
+            said(
+                c.post(format!("{base}/things/abc?name=a&count=1"))
+                    .header("content-type", "application/json")
+                    .body(r#"{"name": "a", "count": 1}"#)
+            )
+            .await,
+            (
+                400,
+                format!("this URL isn't one the api has: `abc` isn't a whole number\n{LINK}")
+            )
         );
+        assert_eq!(
+            said(c.post(format!("{base}/pair/review/abc"))).await,
+            (
+                400,
+                format!("this URL isn't one the api has: `abc` isn't a whole number\n{LINK}")
+            ),
+            "two parameters"
+        );
+        assert_eq!(
+            said(c.post(format!("{base}/named/review/abc"))).await,
+            (
+                400,
+                format!("this URL isn't one the api has: `abc` isn't a whole number\n{LINK}")
+            ),
+            "named parameters"
+        );
+        assert_eq!(
+            said(
+                c.post(format!("{base}/things/%FF?name=a&count=1"))
+                    .header("content-type", "application/json")
+                    .body(r#"{"name": "a", "count": 1}"#)
+            )
+            .await,
+            (400, format!("this URL isn't one the api has\n{LINK}")),
+            "not UTF-8"
+        );
+        for bug in ["too-few", "unsupported"] {
+            assert_eq!(
+                said(c.post(format!("{base}/{bug}/1"))).await,
+                (500, BUG.to_owned()),
+                "{bug}"
+            );
+        }
         assert_eq!(
             said(c.post(format!("{base}/refused"))).await,
             (409, "already done".to_owned()),
@@ -256,6 +350,65 @@ mod tests {
         let plain = c.post(format!("{base}/plain")).send().await.unwrap();
         assert_eq!(plain.status().as_u16(), 400);
         assert_eq!(plain.text().await.unwrap(), "our own words");
+    }
+
+    const LINK: &str = "help: check the link; if you followed one in pedagog, reload the page";
+    const BUG: &str = "the api couldn't read this URL; that's a bug in the api, not the link\nhelp: tell your installation's admin; the api's log has the details";
+
+    #[test]
+    fn each_of_axums_path_wordings_is_said_in_ours() {
+        let url = |what: &str| Some(format!("this URL isn't one the api has{what}\n{LINK}"));
+        let cases = [
+            (
+                "Invalid URL: Cannot parse `abc` to a `i64`",
+                url(": `abc` isn't a whole number"),
+            ),
+            (
+                "Invalid URL: Cannot parse value at index 1 with value `abc` to a `i64`",
+                url(": `abc` isn't a whole number"),
+            ),
+            (
+                "Invalid URL: Cannot parse `id` with value `abc` to a `i64`",
+                url(": `abc` isn't a whole number"),
+            ),
+            (
+                "Invalid URL: Cannot parse `-1` to a `u32`",
+                url(": `-1` isn't a whole number (0 or more)"),
+            ),
+            (
+                "Invalid URL: Cannot parse `x` to a `f64`",
+                url(": `x` isn't a number"),
+            ),
+            (
+                "Invalid URL: Cannot parse `yes` to a `bool`",
+                url(": `yes` isn't `true` or `false`"),
+            ),
+            (
+                "Invalid URL: Cannot parse `ab` to a `char`",
+                url(": `ab` isn't a single character"),
+            ),
+            (
+                "Invalid URL: Cannot parse `kind` with value `x`: unknown variant `x`, expected `a` or `b`",
+                url(""),
+            ),
+            ("Invalid URL: Unexpected key type", url("")),
+            ("Invalid URL: Invalid UTF-8 in `id`", url("")),
+            (
+                "Wrong number of path arguments for `Path`. Expected 1 but got 2. Note that multiple parameters must be extracted with a tuple `Path<(_, _)>` or a struct `Path<YourParams>`",
+                Some(BUG.to_owned()),
+            ),
+            (
+                "Unsupported type `core::option::Option<i64>`",
+                Some(BUG.to_owned()),
+            ),
+            (
+                "No paths parameters found for matched route",
+                Some(BUG.to_owned()),
+            ),
+        ];
+        for (axums, ours) in cases {
+            assert_eq!(rejection_said(axums), ours, "{axums}");
+        }
     }
 
     #[test]
