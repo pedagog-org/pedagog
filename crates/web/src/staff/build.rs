@@ -693,6 +693,42 @@ mod browser {
         crate::testing::opens_and_closes_all(&root, 3).await;
     }
 
+    /// Every verdict badge fits its column: "Not as expected" isn't pushed
+    /// into its own padding, on a desktop or a phone.
+    #[wasm_bindgen_test]
+    async fn the_verdicts_fit_their_column() {
+        let root = page_with(
+            &[],
+            &[],
+            vec![
+                reference("append", Status::Pass, Expect::Pass, true),
+                reference("pop_front", Status::Fail, Expect::Pass, false),
+            ],
+        );
+        until("the tests", || all(&root, "details.test").len() == 2).await;
+        let html = root.inner_html();
+        for width in [1100, 700, 360] {
+            let page = framed(&html, width, ".test .badge").await;
+            let list = page
+                .query_selector_all(".test > summary .badge")
+                .expect("a selector");
+            let badges: Vec<web_sys::HtmlElement> = (0..list.length())
+                .filter_map(|i| list.item(i))
+                .map(JsCast::unchecked_into)
+                .collect();
+            assert_eq!(badges.len(), 2);
+            for b in &badges {
+                let what = b.text_content().unwrap_or_default();
+                assert!(
+                    b.scroll_width() <= b.client_width(),
+                    "{what} overflows its badge at {width}px ({} > {})",
+                    b.scroll_width(),
+                    b.client_width()
+                );
+            }
+        }
+    }
+
     /// Each label sits on its value's first line, even in a row that a
     /// wrapping image reference makes taller: it's one line tall, not
     /// stretched to the row (where its text would centre).
