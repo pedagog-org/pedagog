@@ -5,6 +5,10 @@
   (`prototype/grading/sorting/`). `tests/samples-cases.yaml` has the cases, judged on results that
   pedagog-pytest really gave (`tests/results/`).
 - **Checked against:** pedagog `13a11b7` (2027-01-01).
+- **Rechecked against:** pedagog `c6f30a7` (2027-01-01) in #303. What main says otherwise is corrected in
+  place and marked *(corrected in #303)* or *(added in #303)*; nothing else changed.
+- **Handoff files:** `prototype/`, `tests/` and `screens/` are in
+  [`2027-01-01-panels-handoff/`](2027-01-01-panels-handoff/).
 - **Related:** `2026-10-14-assignment-builds.md` (validation today), `2026-10-31-nested-feedback.md`
   (rubric parts), `2026-12-29-instructor-authoring.md` (local validation).
 
@@ -111,8 +115,12 @@ policy: …
 
 ## What exists today
 
-- **Validation** is one Job after the build: `/pedagog/bin/run-tests --code /pedagog/solution`. Without
-  a solution it's `skipped`.
+- **Validation** is one Job after the build:
+  `/pedagog/bin/run-tests --code /pedagog/solution --isolation <testing.isolation>`
+  *(corrected in #303)*. Without a solution it's `skipped`.
+- **One validation per build** *(added in #303)*: `run_queue.build_id` is unique, and a build has one
+  results key (`results/<build uid>/results.yaml`). Validation has no priority of its own: it shares
+  new submissions' (`SUBMISSION_PRIORITY`, 0), ahead of regrades.
 - **`core::results::judge`** decides, for jobs and for `cargo xtask validate`.
   `solution_mismatches` compares each test's status with `@solution_expect`, `PASS` by default.
 - **`@solution_expect(Expect.FAIL)`** in a test says the solution should fail it. Samples can say the same
@@ -130,6 +138,8 @@ policy: …
   student code can't read them, even with `in-process`.
 - **One run each,** in the queue that exists, at validation's priority. Cap the count (10, say), since each
   takes up to `PEDAGOG_VALIDATION_DEADLINE`.
+  The queue holds one validation per build, with no priority of its own (see What exists today, and
+  map #286).
 - **The first sample that passes everything is the reference.** What reads the solution's results today
   (the build page, the maxima in the export, which scores are visible) keeps reading those.
 - **Judging is pure:** the samples and their results in, problems and warnings out. It goes in `core`
@@ -151,7 +161,8 @@ policy: …
   100/100 passes and the extra credit is never checked. **Default:** yes. Proposed, never answered.
 - **Q4. A sample that the `submission:` rules would refuse,** such as a starter without a required file.
   **Default:** run it anyway and warn. The starter is often incomplete on purpose.
-- **Q5. Old files.** `testing:` is in every assignment. **Default:** as with `assignment:` and `policy:`.
+- **Q5. Old files.** `testing:` is optional, so not every assignment has one *(corrected in #303; see map
+  #286)*. **Default:** as with `assignment:` and `policy:`.
   Stored uploads keep working, and new ones are refused with the lines to change.
 
 ## Risks
