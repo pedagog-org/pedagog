@@ -2,6 +2,7 @@
 //! first and says what students see, then what happened (with the api's
 //! warning).
 
+use crate::components::Said;
 use leptos::prelude::*;
 use pedagog_core::api::{Released, Unreleased};
 
@@ -140,7 +141,7 @@ fn Release(
                         None => view! {
                             {asked(ask)}
                             {move || refused.get().map(|m| view! {
-                                <div class="alert alert-fail" role="alert"><span class="ic" aria-hidden="true">"✕"</span><div class="body"><span>{m}</span></div></div>
+                                <div class="alert alert-fail" role="alert"><span class="ic" aria-hidden="true">"✕"</span><div class="body"><Said text=m/></div></div>
                             })}
                         }
                         .into_any(),

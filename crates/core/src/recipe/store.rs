@@ -419,9 +419,14 @@ impl RecipeStore {
 }
 
 fn yaml_error_message(src: &str, err: &serde_yaml::Error) -> String {
-    let msg = err.to_string();
+    let parsed = super::problem::ParseError::from_yaml(src, err);
+    let help = parsed
+        .help
+        .map(|h| format!("help: {h}\n"))
+        .unwrap_or_default();
+    let msg = parsed.message;
     let Some(loc) = err.location() else {
-        return msg;
+        return format!("{msg}\n{help}").trim_end().to_owned();
     };
     let line = loc.line();
     let col = loc.column();
@@ -442,6 +447,7 @@ fn yaml_error_message(src: &str, err: &serde_yaml::Error) -> String {
             ));
         }
     }
+    out.push_str(&help);
     out
 }
 
@@ -660,6 +666,18 @@ mod tests {
             Ok(_) => vec![],
             Err(errs) => errs.into_iter().map(|e| e.message).collect(),
         }
+    }
+
+    #[test]
+    fn a_recipe_that_doesnt_parse_says_what_where_and_how_to_fix_it() {
+        let gcc = toolchain("gcc", "13", "os-a", "addons: 5\n");
+        let errs = load_errors(&[("os/a.yaml", OS), ("toolchains/gcc.yaml", &gcc)]);
+        assert_eq!(
+            errs,
+            [
+                "addons: expected a map, found the number 5\n     3 | os: os-a\n     4 | addons: 5\n       |         ^\nhelp: write `key: value` lines, indented under this key\n"
+            ]
+        );
     }
 
     #[test]

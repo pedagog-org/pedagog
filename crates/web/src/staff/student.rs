@@ -17,7 +17,7 @@ use super::student_popups::{Pop, StudentPopups};
 use crate::cache::{Kind, invalidate, use_cached};
 use crate::components::icons::Icon;
 use crate::components::results::{OpenAll, RunNotes, StaffTestView, opens};
-use crate::components::{Failed, Loading};
+use crate::components::{Failed, Loading, Said};
 use crate::describe::size;
 use crate::shell::Shell;
 
@@ -584,7 +584,7 @@ fn Page(
                 </div>
             })}
             {move || refused.get().map(|m| view! {
-                <div class="alert alert-fail" role="alert"><span class="ic" aria-hidden="true">"✕"</span><div class="body"><span>{m}</span></div></div>
+                <div class="alert alert-fail" role="alert"><span class="ic" aria-hidden="true">"✕"</span><div class="body"><Said text=m/></div></div>
             })}
             {regrading.then(|| view! {
                 <div class="alert alert-info"><span class="ic" aria-hidden="true">"●"</span><div class="body">
