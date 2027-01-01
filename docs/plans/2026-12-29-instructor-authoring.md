@@ -89,7 +89,13 @@ phase 2: hammer lsp ◄─ the same extension (+ language client, commands), Neo
 - **Recipe store** loads every `*.yaml` under `toolchains/` and the other kinds' folders, at
   any depth (`WalkDir`, `store.rs:64`). Other extensions are ignored. So a template's
   `tests/io/cases.yaml` under a helper's folder would load as a toolchain recipe and fail,
-  on every pedagog that doesn't skip `versions/` (Q34).
+  on every pedagog that still walks at any depth (Q34).
+- **Recipe depths are already uniform** (recipes@76d1aa1): `os/<id>.yaml` and
+  `registries/<id>.yaml` at depth 1, `platforms/<os>/<kind>.yaml` and
+  `packages/<registry>/<x>.yaml` at 2, `toolchains/<os>/<id>/<n>.yaml` at 3.
+- **Test fixtures don't follow those depths:** about 45 in-code fixtures in core, hammer
+  and jobs write `toolchains/gcc.yaml`, `toolchains/{id}-{version}.yaml`,
+  `platforms/workspace.yaml` and the like, at depth 1.
 - **Recipe structs allow new keys:** `ToolchainRecipe` and `PlatformRecipe` don't use
   `deny_unknown_fields`, so older pedagogs ignore `info:`, `template:` and `schemas:`.
 - **The recipes repo has no CI** (no `.github/`).
@@ -223,8 +229,9 @@ phase 2: hammer lsp ◄─ the same extension (+ language client, commands), Neo
       tests/io/cases.yaml: versions/1/cases.schema.json
   ```
 
-  - `RecipeStore::load` skips `versions/` folders when it looks for recipes (Q34), and
-    checks that the named files exist and parse.
+  - `RecipeStore::load` reads recipes only at each folder's fixed depth (Q34, below), so
+    `versions/<n>/…` is never read as a recipe. It checks that the named files exist and
+    parse.
   - `ToolchainRecipe` and `PlatformRecipe` have no `deny_unknown_fields`, so older pedagogs
     ignore the new keys.
 - **Pinning, end to end:**
@@ -235,11 +242,35 @@ phase 2: hammer lsp ◄─ the same extension (+ language client, commands), Neo
     python-pytest's `main` dropping v1's code changes nothing here. v1 goes only through a
     yank of `1.yaml`.
   - A patch bump of `<n>.yaml` (a new tag) refreshes `versions/<n>/` in the same PR.
+- **Recipes load at a fixed depth (Q34, decided).** `RecipeStore::collect_dir`
+  (`store.rs:59`) reads `.yaml` only at each folder's depth, through `WalkDir`'s
+  `min_depth`/`max_depth`:
+  - `os/<id>.yaml`, `registries/<id>.yaml`: depth 1;
+  - `platforms/<os>/<kind>.yaml`, `packages/<registry>/<x>.yaml`: depth 2;
+  - `toolchains/<os>/<id>/<n>.yaml`: depth 3.
+  - Anything deeper isn't a recipe. That's where `versions/<n>/…` lives, with no special
+    case and nothing asked of authors.
+  - A `.yaml` **shallower** than its folder's depth is a load error, so a misplaced recipe
+    isn't silently ignored:
+
+    ```text
+    error: toolchains/ubuntu-22/foo.yaml isn't where a toolchain recipe goes
+      --> recipes/toolchains/ubuntu-22/foo.yaml
+      = note: toolchain recipes sit three folders down, at toolchains/<os>/<id>/<version>.yaml;
+              this one is two folders down, so it would never be loaded
+      = help: move it to toolchains/ubuntu-22/foo/<version>.yaml
+    ```
+
+  - **Tests pin the depths:** a table test in `store.rs`, one row per folder, with a recipe
+    at its depth (loads), one shallower (the error above) and one deeper (an invalid
+    `versions/1/template/tests/io/cases.yaml`, ignored). The ~45 fixtures at depth 1 move
+    to their real depths, so every fixture exercises them too.
+  - It deploys before recipes gains any `versions/` folder (Steps, Rollback).
 - **Recipes CI checks the copy (Q33, decided):** each `versions/<n>/` must match, by sha256,
   the files in the python-pytest release that `<n>.yaml` pins. python-pytest puts each
-  framework's `template/` and schemas in that release's bundle, under `authoring/` (Q35), so
-  the check unpacks the bundle the recipe already pins by sha256 and compares file by file.
-  It's the recipes repo's first CI workflow.
+  framework's `template/` and schemas in that release's bundle, under `authoring/` (Q35,
+  decided), so the check unpacks the bundle the recipe already pins by sha256 and compares
+  file by file. It's the recipes repo's first CI workflow.
 - **By hand, or from an example:** the docs show the folder layout, a generated minimal
   `assignment.yml`, and `pedagog-org/examples`.
 - **Web UI:** the upload page already takes a new assignment as a folder or an archive. No
@@ -410,8 +441,9 @@ phase 2: hammer lsp ◄─ the same extension (+ language client, commands), Neo
     `**/assignment.yml` (and each framework file's pattern) to the instance's URL or the
     structural schema. Documented in `docs/authoring/editors.md`.
   - **JetBrains:** a JSON Schema mapping in the IDE, by file pattern, documented the same
-    way. Its mappings are kept per project, in the IDE's own `.idea/` (Q38, to confirm in
-    the spike).
+    way. The IDE keeps it per project, in its own `.idea/` (Q38, decided): JetBrains'
+    file, usually git-ignored, never one pedagog writes. JetBrains only; VS Code stays
+    zero-config through the extension.
 
 ### 3. The extension, thin: `pedagog.pedagog-authoring`
 
@@ -442,7 +474,9 @@ phase 2: hammer lsp ◄─ the same extension (+ language client, commands), Neo
   - then the fuller schema for each context is fetched:
     - signed in, or a `course.yml` naming an `api:`: the instance's public
       `/api/schemas/…`, with an `ETag`;
-    - with local recipes (`HAMMER_RECIPES`, Q36): the local hammer, `hammer schema`;
+    - with local recipes (`HAMMER_RECIPES`, Q36, decided): the local hammer, `hammer schema`.
+      Local recipes, when set, win over the signed-in instance, in hammer and the
+      extension alike;
   - chosen per context, as Q7 intended, but by the extension.
   - It reads only `api` from hammer's sign-in file, never the token: the schemas are
     public.
@@ -460,7 +494,8 @@ phase 2: hammer lsp ◄─ the same extension (+ language client, commands), Neo
   - Open VSX, namespace `pedagog`, with an `OVSX_PAT` secret (code-server and VSCodium);
   - Microsoft's Marketplace, publisher `pedagog`, with a `VSCE_PAT` secret (desktop VS Code).
   - The user creates both publisher accounts and tokens (step 11b).
-  - Packaging and publishing use `@vscode/vsce` and `ovsx`, pinned, run in CI only (Q37).
+  - Packaging and publishing use `@vscode/vsce` and `ovsx`, pinned, run in the release CI
+    job only (Q37, decided).
 - **code-server:** the same extension from Open VSX.
 
 ### 4. Testing locally
@@ -769,6 +804,13 @@ other editors keep their one-time setting, and the server reuses it.
   hammer, which has it.
 - **A separate release asset for the authoring files** (Q35): one more file to pin; the
   bundle is already pinned by sha256.
+- **The store skipping `versions/` folders** (Q34): a special case that any other folder
+  of helper files would need too. Fixed depth needs nothing of authors.
+- **A VS Code setting `pedagog.recipes`** (Q36): VS Code only, and hammer and the
+  extension could disagree. `HAMMER_RECIPES` serves both.
+- **An xtask that zips the VSIX and posts to Open VSX's API** (Q37): the Marketplace has no
+  documented publish API besides `vsce`.
+- **No schema in JetBrains** (Q38): JetBrains authors would get no completion at all.
 - **The api with its own recipes:** jobs has them, and proxying is the existing pattern.
 - **Our own Actions build matrix:** dist generates and maintains the targets, installers and
   formula.
@@ -819,11 +861,14 @@ other editors keep their one-time setting, and the server reuses it.
   recognised only if it has `id` and one of `environment`, `testing` or `files`.
 - **The sign-in file holds a token.** The extension reads only `api` from it and never
   sends the token; the schemas it fetches are public.
-- **`versions/` folders break older recipe stores:** the template's `cases.yaml` would load
-  as a toolchain recipe. The store's skip lands before any pedagog pins recipes with a
-  `versions/` folder (Q34).
-- **JetBrains' one-time mapping may be per project** (`.idea/`), so not quite "nothing in
-  the course" there (Q38).
+- **`versions/` folders break older recipe stores:** they walk at any depth, so the
+  template's `cases.yaml` would load as a toolchain recipe. Fixed-depth loading (step 2) is
+  deployed before any pedagog pins recipes with a `versions/` folder (Q34).
+- **A recipe at the wrong depth would be ignored** under fixed-depth loading. One that's
+  too shallow is a load error with a `help:` line; one that's too deep looks like a helper's
+  files, which is the price of needing no special case.
+- **JetBrains' one-time mapping is per project** (`.idea/`, Q38), so a JetBrains author
+  repeats it in each course folder. The docs show it; pedagog never writes it.
 - **The thin extension ships before the student extension** (#273) may: whichever comes
   first writes the shared glue module, and the other adapts to it.
 - **The Marketplace and Open VSX accounts and tokens** (phase 1) and **phase 2's npm
@@ -838,8 +883,9 @@ other editors keep their one-time setting, and the server reuses it.
   (until it's rebuilt); other editors lose completion. If #266 has landed reading
   `schemas.options`, revert together or keep the walker.
 - **The new recipe keys** (`info`, `template`, `schemas`): older pedagogs ignore them.
-- **`versions/` folders:** older pedagogs don't skip them (Q34), so revert the recipes
-  change (keys and folders) before reverting the store's skip, never after.
+- **`versions/` folders and fixed-depth loading:** older pedagogs read them as recipes
+  (Q34), so revert the recipes change (keys and folders, and the submodule pin) before
+  reverting fixed-depth loading, never after. The moved test fixtures load either way.
 - **The upload refusal of unknown top-level keys:** revert; stored uploads were never
   affected.
 - **`hammer new` / `test` / `--open`:** revert. Nothing stored changes.
@@ -863,10 +909,10 @@ other editors keep their one-time setting, and the server reuses it.
 
 | # | Where (branch) | What | Agent h | After |
 | --- | --- | --- | --- | --- |
-| 1 | scratch | Spike: schemars 1.x on `AssignmentYaml`; 2020-12 vs draft-07 in VS Code, code-server and JetBrains (hover, completion, unknown keys, `if`/`then`); Red Hat YAML's `registerContributor` with a `pedagog-schema://` scheme (does it re-validate open files when the schema changes? if not, re-register), and a watcher on the sign-in file outside the workspace; JetBrains' schema mapping (per project or per IDE, Q38); podman and docker with `--build-context` + `RUN --mount`; `dist plan` for the six targets; web wasm size with and without the feature; `inquire` on Windows | 2.5 | — |
-| 2 | pedagog `feat/assignment-schema` | core `schema` feature, derives and hand impls, author-facing descriptions and their lint, `cargo xtask schema`, checked-in copy and staleness test, `schema_agrees_with_serde`, fixtures validate; upload refuses unknown top-level/`environment` keys (Q1); the recipe store skips `versions/` folders, with a test (Q34) | 6.25 | 1 |
+| 1 | scratch | Spike: schemars 1.x on `AssignmentYaml`; 2020-12 vs draft-07 in VS Code, code-server and JetBrains (hover, completion, unknown keys, `if`/`then`); Red Hat YAML's `registerContributor` with a `pedagog-schema://` scheme (does it re-validate open files when the schema changes? if not, re-register), and a watcher on the sign-in file outside the workspace; JetBrains' per-project schema mapping, for the docs (Q38); podman and docker with `--build-context` + `RUN --mount`; `dist plan` for the six targets; web wasm size with and without the feature; `inquire` on Windows | 2.5 | — |
+| 2 | pedagog `feat/assignment-schema` | core `schema` feature, derives and hand impls, author-facing descriptions and their lint, `cargo xtask schema`, checked-in copy and staleness test, `schema_agrees_with_serde`, fixtures validate; upload refuses unknown top-level/`environment` keys (Q1); recipes load at each folder's fixed depth, with a friendly error for a shallower `.yaml`, a depth table test, and the ~45 depth-1 fixtures in core, hammer and jobs moved to real depths (Q34) | 7 | 1 |
 | 3 | python-pytest `feat/options-schema` | `options.schema.json` (pytest, c-cpp), `cases.schema.json`, `template/` per framework; tests: schema vs parser (Python `jsonschema`, test-only), template solution passes and starter doesn't; each framework's `template/` and schemas in the release bundle under `authoring/` (Q35) | 4.25 | c-cpp parts after #19–#22 |
-| 4 | recipes `feat/helper-discovery` | `info`, `template`, `schemas` on pedagog-pytest 1–3 (and pedagog-c-cpp 1 when it lands), `info` on platforms; `versions/<n>/` copied from the pinned release; the repo's first CI workflow: each `versions/<n>/` matches its pinned bundle by sha256 (Q33) | 1.75 | 2 (the skip), 3 |
+| 4 | recipes `feat/helper-discovery` | `info`, `template`, `schemas` on pedagog-pytest 1–3 (and pedagog-c-cpp 1 when it lands), `info` on platforms; `versions/<n>/` copied from the pinned release; the repo's first CI workflow: each `versions/<n>/` matches its pinned bundle by sha256 (Q33) | 1.75 | 2 (fixed depth, deployed), 3 |
 | 5 | pedagog `feat/instance-schema` | Load and check the new recipe keys; `assignment_schema(store)` with `examples` from recipes; jobs `/internal/schemas/…`; public `/api/schemas/…`; `GET /api/recipes`; `hammer schema` (stdout: `assignment.yml` and framework files); tests. Amend #266 to read `schemas.options` | 5 | 2, 4 |
 | 5b | pedagog `feat/vscode-authoring` | The thin extension: `crates/vscode-authoring` (wasm-bindgen, shared glue, no npm dependencies); recognition; `registerContributor` with `pedagog-schema://` from memory; embedded structural schema; the instance's schemas with `ETag`, or `hammer schema` for local recipes; watchers (files, recipes, `course.yml`, the sign-in file, focus re-check); `extensionDependencies` on Red Hat YAML; VSIX build; release CI to Open VSX and the Marketplace (Q29); tests | 5 | 2, 5 |
 | 6 | pedagog `docs/authoring` | Pages, including `editors.md` (the extension; one-time settings for Neovim, Helix, Zed, JetBrains); `cargo xtask authoring-docs` (framework pages from recipes) and its staleness test; tested snippets; ARCHITECTURE, README | 5.5 | 2, 5 |
@@ -879,13 +925,13 @@ other editors keep their one-time setting, and the server reuses it.
 | 11b | user, then agent | User: the Open VSX namespace `pedagog` and an `OVSX_PAT`; the Marketplace publisher `pedagog` and a `VSCE_PAT` (both as Actions secrets, with expiry reminders). Agent: push `vscode-authoring-v0.1.0`; install from each registry in VS Code and code-server; check offline, signed in, and with local recipes | 1 | 5b |
 | 12 | pedagog | `cargo xtask review` on kind: schemas, `/api/recipes`, the extension in code-server (recognition, schemas, a sign-in switch), a sandbox run, `hammer test` and `--open` on two examples; GLOSSARY | 2 | 5, 5b, 9 |
 
-- **Phase 1: about 58.5 agent hours** (was 50; 41 before that):
+- **Phase 1: about 59 agent hours** (59.25; was 50, and 41 before that):
   - +5: the thin extension (step 5b);
   - +1: publishing it, with the user's accounts and tokens (step 11b);
   - +1: `versions/<n>/` and the recipes repo's first CI check (Q33);
   - +0.5 each: the contributor-API spike, `editors.md`, the extension in review;
-  - +0.25 each: the authoring files in python-pytest's bundle, the store's skip of
-    `versions/`;
+  - +1: fixed-depth recipe loading, its error and test, and moving the fixtures (Q34);
+  - +0.25: the authoring files in python-pytest's bundle;
   - −0.25: no schema lines in `hammer new`.
 - **Before that (50 over 41):** discovery +4.75, `--open` +3, Docker as its own step +1,
   links and the version refusal +1, no c-cpp templates in hammer −1.
@@ -896,7 +942,7 @@ other editors keep their one-time setting, and the server reuses it.
   - then three lines: schema (2 → 5 → 5b → 11b, and 5 → 6, 7), local testing (8 → 8b, 9;
     step 8 needs `/api/recipes` from 5 unless it's run with `--recipes`) and release
     (10 → 11);
-  - step 4 merges only after step 2's skip of `versions/` is deployed (Q34);
+  - step 4 merges only after step 2's fixed-depth loading is deployed (Q34);
   - the release line can ship first;
   - the c-cpp halves of steps 3 and 4 wait on python-pytest #19–#23.
 
@@ -915,7 +961,7 @@ other editors keep their one-time setting, and the server reuses it.
 - **Phase 2: about 23.5 agent hours** (was 26.5): the extension's crate, VSIX build and
   publishing moved to phase 1 (−2.5), the schema-line quick fix is gone (−0.25), and
   editor pages start in phase 1 (−0.25).
-- **Total for both phases: about 82 agent hours** (was 76.5).
+- **Total for both phases: about 83 agent hours** (82.75; was 76.5).
 
 ## Decisions (2026-12-31, from the user)
 
@@ -998,38 +1044,22 @@ other editors keep their one-time setting, and the server reuses it.
 - **Q32:** JetBrains through LSP4IJ, plus a docs snippet.
 - **Q33 (new):** recipes CI checks that each `versions/<n>/` matches the files in the
   python-pytest tagged release that `<n>.yaml` pins, by comparing hashes.
+- **Q34 (new):** recipes load at each folder's fixed depth, not through a `versions/` skip.
+  The user: "i feel that fixed depth is the solution that is most resilient and requires
+  nothing of authors." A `.yaml` shallower than its folder's depth is a friendly load
+  error; deeper files aren't recipes. It deploys before recipes gains `versions/`.
+- **Q35 (new):** the authoring files go inside the pinned release bundle, under
+  `authoring/`.
+- **Q36 (new):** local recipes come from `HAMMER_RECIPES`, and win over the signed-in
+  instance in both hammer and the extension.
+- **Q37 (new):** `@vscode/vsce` and `ovsx`, pinned, in the release CI job only.
+- **Q38 (new):** JetBrains uses the IDE's own per-project mapping in `.idea/`, and the docs
+  show the one-time setup. JetBrains only; VS Code stays zero-config through the
+  extension.
 
 ## Open questions
 
-Each is worded so that "yes" takes the recommendation. All were raised by the 2027-01-01
-changes.
-
-- **Q34. The recipe store skips `versions/` folders, in step 2, deployed before recipes
-  step 4 merges?** Today the store loads every `*.yaml` at any depth, so a template's
-  `tests/io/cases.yaml` would load as a toolchain recipe and fail. Landing the skip early
-  means no pedagog PR that bumps the submodule can pick up a `versions/` folder first. The
-  alternatives: land it with step 5 and hold every other recipes bump until then, or have
-  the store load only `<os>/<id>/<version>.yaml` at a fixed depth (a wider change).
-- **Q35. python-pytest puts each framework's `template/` and schemas in its release bundle,
-  under `authoring/`,** so Q33's check compares `versions/<n>/` with the bundle `<n>.yaml`
-  already pins by sha256? The bundle grows by a few KB and is vended into images, which
-  ignore it. The alternative is a separate release asset per framework: one more file to
-  pin, and the check would trust the tag rather than a pinned hash.
-- **Q36. The extension's local recipes come from `HAMMER_RECIPES`, as hammer's do, and win
-  over the signed-in instance when set,** in both hammer and the extension, so the two
-  agree? VS Code reads the login shell's environment on macOS and Linux, so a line in the
-  shell profile is enough, with no editor setting. The alternatives: a user-level VS Code
-  setting `pedagog.recipes` (one setting, but VS Code only), or the instance winning
-  (then local recipes need signing out).
-- **Q37. Package and publish the extension with `@vscode/vsce` and `ovsx`,** npm CLI tools
-  pinned and run with `npx` in the release job only (never in the VSIX)? They're the
-  registries' own tools. The alternative is an xtask that zips the VSIX and posts it to
-  Open VSX's API; the Marketplace has no documented publish API besides `vsce`.
-- **Q38. JetBrains keeps its one-time schema mapping where the IDE puts it,** which is per
-  project in `.idea/` if the spike confirms, and the docs say so? `.idea/` is JetBrains'
-  own and usually not committed, so nothing pedagog writes goes in the course. The
-  alternative is no schema in JetBrains at all, leaving it to LSP4IJ in phase 2, which
-  gives no schema completion (Q31).
+- None. Q1–Q38 are decided.
 
 ## New dependencies
 
@@ -1040,9 +1070,10 @@ changes.
   - Python `jsonschema` (python-pytest, test-only; Q6);
   - `inquire` (hammer; Q22);
   - phase 2: `lsp-server` + `lsp-types` (hammer; Q26), `saphyr-parser` (hammer; Q27), npm
-    `vscode-languageclient` (the extension, bundled in the VSIX; Q28).
-- **Asked here:**
-  - npm `@vscode/vsce` and `ovsx`, CI tools in the extension's release job only (Q37).
+    `vscode-languageclient` (the extension, bundled in the VSIX; Q28);
+  - npm `@vscode/vsce` and `ovsx`: CI-only, pinned, in the extension's release job; never
+    bundled or needed locally (Q37).
+- **Asked here:** none.
 - **None otherwise:**
   - Windows paths use environment variables;
   - `pedagog-validate` and `crates/vscode-authoring` are in the workspace;
