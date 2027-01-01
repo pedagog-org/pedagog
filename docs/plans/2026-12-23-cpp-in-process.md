@@ -7,9 +7,11 @@ It ships before the rewriter-based mode of the
 serves as that mode's **cross-check**: the same tests on the same code, run both ways, must
 give the same results.
 
-- **Status:** Q1–Q19 and Q21–Q22 decided 2027-01-01 (under each question). Q1/Q2, Q11, Q12,
+- **Status:** Q1–Q19 and Q21–Q25 decided 2027-01-01 (under each question). Q1/Q2, Q11, Q12,
   Q13, Q15 and Q17 changed the design. **Q20 is open, awaiting the user's validation
-  design**; Q23–Q24 are new, each with a recommendation. Nothing here is built.
+  design.** Q25 (c-cpp 1.0.0 without `process`) was overtaken: 1.0.0 was already released
+  with `process`. **Q26 is new and open** (when the c-cpp rename ships, and in which
+  release), with a recommendation. Nothing here is built.
 - **Renamed (Q1/Q2, Q17, Q18): a clean break.** The isolation values are `isolated` (the
   default) and `in-process`, everywhere: assignment.yml, pedagog, the wire to frameworks,
   the launchers and the docs. `process` is dropped with no alias or translation: nothing
@@ -18,9 +20,10 @@ give the same results.
   anything that would work first and is much easier", then "we can compare in process vs not
   to make sure tests act the same".
 - **Builds on:** python-pytest #19–#23 (pedagog-c-cpp: options, the runner server, the build,
-  I/O tests, 1.0.0), recipes #31 (the `pedagog-c-cpp:1` recipe), and the `INSECURE_` /
-  `insecure::` spellings (Q159).
-- **Questions** are numbered Q1–Q24 here, under Open questions; each has a recommendation.
+  I/O tests, 1.0.0; merged, and 1.0.0 released 2026-12-30 as tag `c-cpp-v1.0.0`), recipes
+  #31 (the `pedagog-c-cpp:1` recipe at 1.0.0; merged 2027-01-01 and in pedagog main's
+  recipes pin), and the `INSECURE_` / `insecure::` spellings (Q159).
+- **Questions** are numbered Q1–Q26 here, under Open questions; each has a recommendation.
   Numbers above 100 (Q134, Q159, Q176, Q191) are the C/C++ plan's decisions.
 
 ## Rationale
@@ -78,7 +81,8 @@ give the same results.
     the wire: pedagog passes `isolated` to frameworks (Q17), and `PEDAGOG_ISOLATION` is
     `isolated` or `in-process` (Q18).
   - The launchers take only the new values (`choices=("isolated", "in-process")`), and ship
-    in the same release as pedagog's rename (P1 with P2's recipes bump, one PR).
+    in the same release as pedagog's rename (P1 with P2's recipes bump, one PR). pedagog-c-cpp
+    1.0.0 is already released with `process` (Q25), so its rename is a later 1.x too (Q26).
   - A build made before that release bakes a launcher that refuses `isolated`, so it must be
     rebuilt. Nothing uses pedagog yet, so that's accepted.
   - **Where the rename lands:**
@@ -143,10 +147,10 @@ give the same results.
   - grading: `on` by default (Q12), unless `testing.cross_check.grading: false`;
   - the framework cross-checks only what it can (unit tests with both modes available); for
     anything else `on` does nothing.
-- **`--isolation` (Q23, open):** today pedagog passes it on the command line too. With no
-  back-compat, it would exist only for frameworks that predate the variables, so the
-  recommendation is that pedagog sets only the variables; the launchers keep the flag for
-  authors running `run-tests` by hand.
+- **`--isolation` (Q23, decided):** today pedagog passes only the flag (k8s `grade.rs` and
+  `validate.rs` run `run-tests --code … --isolation process`; no `PEDAGOG_ISOLATION` is set).
+  From P3 pedagog sets only the two variables and stops passing the flag; the launchers keep
+  the flag for authors running `run-tests` by hand, where it wins over the variable.
 - **Platform change:** k8s `grade.rs` and `validate.rs` add the two variables; jobs picks
   them per run; core gains `testing.cross_check` (Q19), stored with the build's settings;
   tests. About 3 h (step P3).
@@ -462,12 +466,42 @@ Recommendations are worded so "yes" accepts.
   launchers keep the flag for authors running `run-tests` by hand, where the flag wins over
   the variable. (Alternative: keep passing both, always equal: harmless, but two channels
   for one value.) Recommended: yes; it's part of P3's k8s change, no extra hours.
+  - **Decided (2027-01-01):** yes. pedagog sets only `PEDAGOG_ISOLATION` and
+    `PEDAGOG_CROSS_CHECK` and stops passing `run-tests --isolation`; the launchers keep the
+    flag for hand runs, where it wins.
 - **Q24. The launchers' releases** (new, from the clean break): the launchers that refuse
   `process` ship as the next minor releases on the existing recipe lines (pedagog-pytest
   3.x, pedagog-c-cpp 1.x; both recipes' entries bumped), not as new majors, since nothing
   uses them yet? (Alternative: new majors, `pedagog-pytest:4` and `pedagog-c-cpp:2`, which
   is semver-correct for a refused value but adds recipe files and makes every example and
   assignment change its toolchain line.) Recommended: yes, minors on the existing lines.
+  - **Decided (2027-01-01):** yes. The renamed launchers ship as minors on the existing
+    lines, pedagog-pytest 3.x and pedagog-c-cpp 1.x.
+- **Q25. pedagog-c-cpp 1.0.0's launcher** (new): switch its `choices=("process",
+  "in-process")` to `isolated`/`in-process` before 1.0.0 is released, so it never ships the
+  old term? Recommended: yes.
+  - **Decided (2027-01-01):** yes, but **overtaken**: 1.0.0 was already released on
+    2026-12-30 (python-pytest #23, tag `c-cpp-v1.0.0`, launcher `choices=("process",
+    "in-process")`, default `process`), and recipes #31 pins it. A release can't be changed,
+    so 1.0.0 ships `process`, and c-cpp's rename is a later 1.x (Q26). Nothing breaks today:
+    1.0.0 accepts the `--isolation process` pedagog sends.
+- **Q26. When c-cpp's rename ships, and in which release** (new, from Q25): a c-cpp that
+  refuses `process` fails every C/C++ run (argparse exits 2) under a pedagog that still sends
+  `--isolation process`, and a pedagog that sends `isolated` fails every run of c-cpp 1.0.0
+  the same way. So c-cpp's renamed release must reach pedagog's recipes pin in the same PR as
+  P1. Options:
+  - **(a) P1 first, with a rename-only c-cpp minor (recommended):** P2 releases pedagog-pytest
+    3.3.0 and pedagog-c-cpp 1.1.0 (the rename only), and P1 bumps recipes to both. P1 and P2
+    land before A1, so A1–A8 and P5 are written against the final spelling and P1 waits on
+    nothing. Cost: one more c-cpp release, and Q8's numbers shift by one (in-process becomes
+    1.2.0, isolated 1.3.0; the plan's "1.1"/"1.2" are renumbered when this is decided).
+  - **(b) Together with the in-process release:** c-cpp's rename rides in A5's 1.1.0, and P1
+    lands in the same PR as A6's recipe bump. No extra release and no renumbering, but P1
+    (and pedagog-pytest's rename with it) waits for A1–A5, about 20 hours.
+  - **(c) P1 first, with a c-cpp 1.0.1:** as (a), but a patch keeps Q8's numbers. A refused
+    value in a patch goes against Q24's minors.
+  - Recommended: (a). The rename is small (P1 + P2, 4 hours), independent of the in-process
+    work, and doing it first means nothing after it is written with `process`.
 
 ## Risks
 
@@ -484,6 +518,11 @@ Recommendations are worded so "yes" accepts.
   `isolated` to frameworks (Q17). A build made before the release bakes a launcher that
   refuses `isolated`, so it must be rebuilt; P1 and P2's recipes bump land in one PR so no
   new build gets a mismatched launcher. Accepted: nothing uses pedagog yet.
+- **Ordering (Q25, Q26):** pedagog-c-cpp 1.0.0 is released with `process` and is in pedagog's
+  recipes pin, and today's k8s passes `--isolation process` (no `PEDAGOG_ISOLATION`). A c-cpp
+  that refuses `process` must not reach the recipes pin before P1, and P1 must not land
+  without it: either side alone fails every C/C++ run with exit 2. Q26 recommends P1 and P2
+  first, with a rename-only pedagog-c-cpp 1.1.0 in P1's recipes bump.
 
 ## Rollback
 
@@ -506,7 +545,9 @@ Recommendations are worded so "yes" accepts.
 ## Steps (PRs)
 
 **Agent hours.** Steps 1–3 of the C/C++ plan are merged (#236, #237, #239); 4–7 are
-python-pytest #19–#23 and 8 is recipes #31, all open, and unchanged here.
+python-pytest #19–#23 and 8 is recipes #31, all merged (pedagog-c-cpp 1.0.0 released
+2026-12-30, with `process`; Q25), and unchanged here. **Order (Q26, recommended):** P2 and P1
+first, then A1–A8 and P5.
 
 ### In-process first (pedagog-c-cpp 1.1.0)
 
@@ -520,11 +561,11 @@ python-pytest #19–#23 and 8 is recipes #31, all open, and unchanged here.
 | A6 | recipes | `pedagog-c-cpp:1` at 1.1.0 | 0.5 |
 | A7 | examples (plan #259) | `avl-cpp` and `allocator-c`, with `isolation: in-process` | 2 |
 | A8 | pedagog `test/in-process-e2e` | ARCHITECTURE; a pointer atop the C/C++ plan; submodule bumps; the kind e2e grades `avl-cpp` in-process (passing, crashing, non-compiling, and a forging submission that passes, as documented), and the same assignment under the default `isolated` with the warning | 1.5 |
-| P2 | python-pytest `feat/isolated-spelling`, then recipes | both launchers take only `isolated`/`in-process` (flag and `PEDAGOG_ISOLATION`); `plugin.py`; tests; README "Isolated"; corpus titles; the next minor release of each (Q24); recipes: both entries bumped and the comments that say `process` (merge commit) | 1.5 |
+| P2 | python-pytest `feat/isolated-spelling`, then recipes | both launchers take only `isolated`/`in-process` (flag and `PEDAGOG_ISOLATION`), c-cpp's included, since 1.0.0 shipped `process` (Q25); `plugin.py`; tests; README "Isolated"; corpus titles; the next minor release of each (Q24; c-cpp's per Q26); recipes: both entries bumped and the comments that say `process` (merge commit) | 1.5 |
 | P1 | pedagog `refactor/isolated` | the rename (Q1/Q2), a clean break: core's `Isolation` (no alias), problem messages, describe, the store migration (values and `CHECK`s) and `.sqlx`, jobs' texts and testdata, k8s passing `isolated` (Q17), api and web tests, tests; ARCHITECTURE, GLOSSARY; P2's recipes bump in the same PR | 2.5 |
 | P5 | pedagog `feat/ran-in-process` | `run.isolation` read from `results.yaml` (Q21), recorded per run and build (migration), the warning with the build's upload warnings and in `hammer upload`, and the "In-process (insecure)" badge on the staff build page and run details | 2.5 |
 
-About **30.5 hours** to graded unit tests, after the open stack merges (was 22.5: +3 A2's
+About **30.5 hours** to graded unit tests, after the (now merged) stack (was 22.5: +3 A2's
 parallel private compiles, the fallback and the reported mode; +6.5 the platform's P1, P2
 and P5; −1.5 A8, whose badge moved to P5). The clean break moves half an hour from P1 (no
 aliases or wire mapping) to P2 (the recipes bump that lands with P1).
@@ -555,7 +596,7 @@ trades the grading option, now P3's, for reading the variable).
 
 ### Totals
 
-- **About 90 agent hours** after the open stack (was 74): 30.5 to graded unit tests (A1–A8,
+- **About 90 agent hours** after the merged stack (was 74): 30.5 to graded unit tests (A1–A8,
   P1, P2, P5) and 59.5 for the isolated mode and the cross-check (steps 10–19, B1, B2, P3,
   P4), against 56 for steps 10–19 as planned. The platform's changes (P1–P5) are 14.5 of
   it. P4's 5 hours may change with Q20.
