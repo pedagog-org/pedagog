@@ -36,6 +36,7 @@ fn main() -> Result<()> {
     // clap's own formatter.
     // Let clap handle all parse errors and help/version output — it formats them well on its own.
     let cli = Cli::try_parse().unwrap_or_else(|e| e.exit());
+    let _ = miette::set_hook(Box::new(|d| Box::new(handler(d).build())));
 
     match cli.command {
         Command::Plan(args) => run_plan(args),
@@ -173,6 +174,16 @@ fn check_every_target(
 /// its help, or the warning for a valid list.
 fn check_packages(assignment: &AssignmentYaml, store: &RecipeStore) -> Result<Option<String>> {
     pedagog_validate::check::packages(assignment, store).map_err(|e| miette!("{e}"))
+}
+
+/// miette's handler, but a message with a snippet (`--> file:line:col`) isn't
+/// wrapped: the path stays whole and the `^` under its column.
+fn handler(diagnostic: &dyn miette::Diagnostic) -> miette::MietteHandlerOpts {
+    let snippet = diagnostic
+        .to_string()
+        .lines()
+        .any(|l| l.trim_start().starts_with("--> "));
+    miette::MietteHandlerOpts::new().wrap_lines(!snippet)
 }
 
 fn parse_report(err: &ParseError, path: &Path) -> Report {
@@ -1545,6 +1556,50 @@ fn warning_text(message: &str, help: &str, handler: GraphicalReportHandler) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `report` as hammer prints an error, `width` columns wide.
+    fn drawn(report: &Report, width: usize) -> String {
+        struct Drawn<'a>(&'a Report, usize);
+        impl std::fmt::Debug for Drawn<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                use miette::ReportHandler;
+                handler(self.0.as_ref())
+                    .width(self.1)
+                    .force_graphical(true)
+                    .color(false)
+                    .unicode(true)
+                    .build()
+                    .debug(self.0.as_ref(), f)
+            }
+        }
+        format!("{:?}", Drawn(report, width))
+    }
+
+    #[test]
+    fn a_snippets_lines_are_not_wrapped() {
+        let path = Path::new("/a/long/path/to/the/course/toolchains-string/assignment.yml");
+        let source = "name: a name long enough to go past forty columns";
+        let err = AssignmentYaml::parse(source).unwrap_err();
+        let drawn = drawn(&parse_report(&err, path), 40);
+        for whole in [
+            format!("--> {}:1:1", path.display()),
+            format!("1 | {source}"),
+        ] {
+            assert!(drawn.lines().any(|l| l.ends_with(&whole)), "{drawn}");
+        }
+    }
+
+    #[test]
+    fn prose_still_wraps() {
+        let drawn = drawn(
+            &miette!(
+                "the api refused the upload because the course is archived and takes no new versions"
+            ),
+            40,
+        );
+        assert!(drawn.lines().count() > 1, "{drawn}");
+        assert!(drawn.lines().all(|l| l.chars().count() <= 40), "{drawn}");
+    }
 
     #[test]
     fn a_warnings_bullets_each_get_a_line() {
