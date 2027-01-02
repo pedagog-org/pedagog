@@ -1,6 +1,8 @@
 # Manual grading: a rubric that staff score, and the page they do it on
 
-- **Status:** draft for review. Nothing here is implemented in Pedagog.
+- **Status:** decided, except the parser for `show: file::function` (a dependency question, asked before
+  step 5 starts) and which step carries the rubric-change choices (see Steps). Q1 decided 2027-01-02 in #295, Q2–Q9 in #296, rubric paths in #290 (map #286); each
+  is under its question. Nothing here is implemented in Pedagog.
 - **What exists:** a prototype (`prototype/grading/rubric.py`), two rubrics (`prototype/grading/m1/rubric.yml`
   and the one in `prototype/grading/sorting/assignment.yml`), cases in `tests/rubric-cases.yaml`, and a
   working mockup of the page (`screens/5-milestone-staff.png`, `screens/source/Grading.dc.html`).
@@ -56,13 +58,15 @@ items, up to 8 deep, as parts of a test can.
 
 | Field | On | |
 | --- | --- | --- |
-| `id`, `name` | Both | Required. An id is unique in its group and has no dots. The path `code.names` is what scores are saved under |
+| `id`, `name` | Both | Required. An id is unique in its group, and may have dots but not slashes (#290). The path `code/names` is what scores are saved under |
 | `points` | Both | What it's out of. On a group and the whole rubric it's a check: the items have to add up to it |
 | `extra_credit` | Item | Beyond `points`, or instead of it |
 | `levels` | Item | Scores with a description |
 | `guidance` | Both, and the rubric | For staff. Text, or a file that starts with `./` |
 | `comments` | Item | Saved comments. `{name}` is a blank to fill in |
 | `show` | Both, and the rubric | Files to open. An item's own replaces its group's |
+| `visibility` | Both | `{ score, feedback }`, as on test parts: `visible`, `hidden`, `after_end` or `after_publish`. Only tightens from group to item. Default `after_publish` (#296) |
+| `visibility: { rubric }` | The rubric | Students see the rubric's names, points and levels from the start; `after_publish` hides them until release (#296) |
 
 **Levels.** A symbol says which scores around a level it also describes, up to the next level.
 
@@ -84,9 +88,10 @@ items, up to 8 deep, as parts of a test can.
 
 - **Names and patterns:** `analysis.md`, `"*.py"`. A pattern that starts with `*` needs quotes.
 - **`sorts.py::sort_by`** opens at that function. Lines differ between students, so there are no line
-  numbers.
+  numbers. Functions are found in Python, C, C++ and Rust (#296).
 - **It's where to start, not a limit.** Graders can open any other file. Without `show`, they see them all.
-- **Missing:** "Not submitted", or the top of the file with "`sort_by` not found".
+- **Missing:** "Not submitted", or the top of the file with "`sort_by` not found". Files in other languages
+  open at the top the same way.
 
 **What's refused and what's a warning**
 
@@ -98,10 +103,19 @@ items, up to 8 deep, as parts of a test can.
 | Two levels that claim the same scores | `show` names a file that no sample submission has |
 | Levels, comments or extra credit on a group | |
 | Guidance in a file that isn't there | |
+| A rubric on an assignment whose `which_attempt_counts` isn't `latest`, at upload and when the policy is edited online (#296) | |
 
 ## What students see
 
-- **Names, points and levels,** and once graded, their scores and the comments sent to them.
+- **The rubric's names, points and levels from the start** (#296 Q4). `scoring.manual.visibility:
+  { rubric: after_publish }` hides them until release.
+- **Their scores and the comments sent to them** follow each item's `visibility` (#296): `{ score,
+  feedback }`, as on test parts, `visible | hidden | after_end | after_publish`. It only tightens from
+  group to item, and the default is `after_publish`. A hidden score is left out of the student's total,
+  as a hidden part's is.
+- **"Staff grading: not graded yet"** until the submission's grading is finished (no longer a draft) and
+  released.
+- **Late work is shown as late,** with nothing taken off (#296 Q6).
 - **Never `guidance`, `show`, or saved comments nobody sent.** The server leaves them out of every reply.
   Hiding them on the page isn't enough. `Rubric.for_students` in the prototype is the list of what goes.
 
@@ -181,35 +195,87 @@ It's the page with the panels: panels above or to the left, the rubric below or 
   Panels claims 0037 too, and #263, the storage sweep and instructor authoring plan migrations as well
   (see map #286).
 - **Checked by the server:** the path exists, and the score is from 0 to the most it can earn.
+- **Who writes** (#295): instructors and graders write scores and comments, and every score and comment
+  records who wrote it and when. Graders still don't change assignments, policies, release or members.
+  Students see nothing until an instructor releases.
+- **Draft state** (#296): per submission. A submission is a draft until every item is scored.
+- **Two graders on one submission** (#296 Q7): the last save wins per item. The history keeps both, and
+  the page shows who changed it last and what it was.
+- **The submission that counts** (#296):
+  - A rubric needs `which_attempt_counts: latest` (Q3). The combination is refused at upload and when
+    the policy is edited online, with a friendly error ("a rubric needs `which_attempt_counts: latest`…
+    help: use `latest`, or remove `scoring.manual`").
+  - A later counting submission is graded from scratch, for now (Q2). The earlier submission keeps its
+    scores.
 - **Totals:** tests plus staff, shown apart as well: "Tests 30 / 32 · Staff 8 / 8". Until staff are done,
-  students see "Staff grading: not graded yet".
+  students see "Staff grading: not graded yet". A hidden item's score is left out of the student's total.
+- **Late work** (#296 Q6): shown as late, with nothing taken off. Penalties get their own plan.
 - **Files:** a viewer for text comes first, as plain text, read-only, from the stored submission.
   `show` picks the file. Images and PDFs can share what panels use.
 - **hammer:** `hammer rubric check <file>`, and `hammer grade show|set` with the same permissions.
   `export.csv` gains the staff total, and each item with `?items`.
 
+## Rubric changes after grading starts (decided 2027-01-02, #296 Q5)
+
+- **Wording and guidance edits change nothing.**
+- **Removed item:** say so on each submission that had a score for it (`code/header` was removed; this
+  submission had 3 / 3).
+- **Added item:** say so; the submission has one more to grade.
+- **Range change** (`points` or `extra_credit`): staff choose **per item**:
+  - **Map:** a piecewise-linear map through three anchors (0, max and max + extra credit), each editable.
+    A picture shows each old value → new value, extra credit included. Mapped scores stay exact, not
+    rounded.
+  - **Back to draft, flagged:** the submission reopens, with a marker on the item (`range changed 5 → 4:
+    review`).
+  - **Leave as is:** only when every score still fits the new range.
+- **When:** a popup at upload, before the build starts. Cancelling it cancels the build.
+  - **hammer:** a terminal prompt with the same choices and preview.
+  - **A non-interactive run** is refused, with help to pass `--rubric-changes map|draft|leave`.
+
 ## Questions to answer first
+
+All decided: Q1 on 2027-01-02 in #295, Q2–Q9 on 2027-01-02 in #296 (map #286).
 
 - **Q1. May graders write?** Scoring is their job, but the roles table says they change nothing.
   They already regrade and submit for students (see What exists today, and map #286).
   **Default:** yes, scores and comments. The same question as Q5 in the panels plan.
+  - **Decided (2027-01-02, #295):** yes, within grading. Graders write scores and comments. They still
+    don't change assignments, policies, release or members, and students see nothing until an
+    instructor releases. Every score and comment records who wrote it and when. ARCHITECTURE's roles
+    table is fixed to match. Rejected: a per-course switch; grader scores pending an instructor's
+    approval.
 - **Q2. What if another submission counts later?** The score was for the earlier one. **Default:** it stays
   there. The new one starts with those scores as a draft, and says where they came from.
+  - **Decided (2027-01-02, #296), changed:** graded from scratch, for now. The earlier submission keeps
+    its scores.
 - **Q3. Does `which_attempt_counts: highest` look at staff scores?** **Default:** no, only the tests. Staff
   grade the one that counts.
+  - **Decided (2027-01-02, #296), changed:** a rubric needs `which_attempt_counts: latest`. The
+    combination is refused at upload and when the policy is edited online, with a friendly error.
 - **Q4. When do students see the rubric, and their scores?** **Default:** names, points and levels from the
-  start, with a setting to hide them. Scores and comments on release. The first half was proposed and
-  never answered.
+  start, with a setting to hide them. Scores and comments on release.
+  - **Decided (2027-01-02, #296):** the rubric from the start; `scoring.manual.visibility: { rubric:
+    after_publish }` hides it. Scores and comments follow each item's `visibility: { score, feedback }`
+    (the user's addition), default `after_publish`. See "What students see".
 - **Q5. The rubric changes after grading starts.** **Default:** a new description or guidance changes nothing.
   If an item is removed, or a score no longer fits, those submissions go back to draft and the page says
   why.
+  - **Decided (2027-01-02, #296), changed:** see "Rubric changes after grading starts": removed and added
+    items are reported; a range change is chosen per item (map, back to draft flagged, or leave as is),
+    at upload, before the build starts.
 - **Q6. Points off for late work.** The pictures show "1 day late: 10% off", and nothing in the format says
   so. **Default:** show that it's late and take nothing off. Its own plan.
+  - **Decided (2027-01-02, #296):** yes. Penalties get their own plan.
 - **Q7. Two graders on one submission.** **Default:** the last save wins for each item, and the history has
   both. Averages and a second opinion are for later.
+  - **Decided (2027-01-02, #296):** yes. The page shows who changed it last and what it was.
 - **Q8. Functions in other languages.** `::` needs a parser. The prototype only ever found Python's.
   **Default:** Python first, and other files open at the top.
+  - **Decided (2027-01-02, #296), changed:** Python, C, C++ and Rust from the start. Other files open at
+    the top with "`name` not found". The parser is a dependency question (for example tree-sitter and its
+    grammars), to ask before the step starts.
 - **Q9. Can graders save their own comments?** Only the rubric's are in the mockup. **Default:** later.
+  - **Decided (2027-01-02, #296):** later.
 
 Teams, and with them Adjust members, wait for the teams plan (Q3 in the panels plan). An assignment that's
 only a rubric, like a presentation, waits for assignments with nothing to build (Q2 there).
@@ -240,15 +306,20 @@ One PR each, in order. Ask before starting one.
 
 1. **Read and check a rubric** (`feat/rubric-core`), with `hammer rubric check`.
    - **Tests:** every case in `tests/rubric-cases.yaml`.
-2. **Save scores** (`feat/staff-scores`): the migration, endpoints, history, totals, the export. Needs Q1, Q2
-   and Q5.
+2. **Save scores** (`feat/staff-scores`): the migration, endpoints, history, totals, the export, the draft
+   state, and refusing a rubric without `which_attempt_counts: latest` (at upload and online).
    - **Tests:** who can do what. Nothing staff-only in a student's reply. The migration down and up.
 3. **The grading page** (`feat/web-grading`): the rubric, the bar, comments, keys, drafts.
    - **Tests:** each behavior under The page, by keyboard alone, and at phone width.
-4. **What students see** (`feat/web-staff-scores`): the rubric, then scores and comments on release. Needs Q4.
-5. **Files** (`feat/web-submission-files`): the viewer, then `show`, then functions in Python.
+4. **What students see** (`feat/web-staff-scores`): the rubric, then scores and comments by each item's
+   `visibility`.
+5. **Files** (`feat/web-submission-files`): the viewer, then `show`, then functions in Python, C, C++ and
+   Rust. Ask about the parser dependency before starting.
 6. **Guidance as Markdown,** with the renderer that panels need (Q10 there). Plain text until then.
 7. **Adjust members,** with teams.
+
+**Not placed yet:** which step carries the rubric-change choices (the upload popup, hammer's prompt and
+`--rubric-changes`, #296 Q5). Open.
 
 Words for `GLOSSARY.md`: rubric, level, guidance, saved comment, staff score. "Rubric item" already means a
 part of a test, so decide what to call each.
