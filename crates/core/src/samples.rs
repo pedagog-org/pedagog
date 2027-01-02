@@ -332,16 +332,12 @@ fn warnings(ran: &[(&Sample, &Results, Tree)]) -> Vec<Note> {
             "a test nobody passes may be impossible: check it, or add a sample that passes it",
         ));
     }
-    // A sample that passes nothing worth points, like most starters, fails
-    // every test without showing what one checks.
-    let failing: Vec<&Tree> = ran
-        .iter()
-        .map(|(_, _, tree)| tree)
-        .filter(|tree| tree.passes_some_points())
-        .collect();
     let never: Vec<&str> = tests
         .iter()
-        .filter(|t| !failing.iter().any(|tree| got(tree, t) == Some(Got::Fail)))
+        .filter(|t| {
+            !ran.iter()
+                .any(|(_, _, tree)| got(tree, t) == Some(Got::Fail))
+        })
         .map(String::as_str)
         .collect();
     if !never.is_empty() {
@@ -474,8 +470,6 @@ struct Node {
     /// What it's worth at full marks, extra credit included.
     max: f64,
     extra: bool,
-    /// The test is only extra credit.
-    only_extra: bool,
 }
 
 impl Node {
@@ -519,7 +513,6 @@ impl Tree {
             score,
             max,
             extra,
-            only_extra,
         };
         if t.status == Status::Skip {
             self.nodes.push(node(Got::Skip, t.score, t.max, false));
@@ -562,7 +555,6 @@ impl Tree {
             score: item.score,
             max: item.max,
             extra: item.extra_credit != ExtraCredit::None,
-            only_extra: t.extra_credit_worth().is_some(),
         });
         let own = item.steps.iter().all(|s| {
             s.result
@@ -593,12 +585,6 @@ impl Tree {
 
     fn passes_every_test(&self) -> bool {
         self.tests().all(|i| self.nodes[i].got == Got::Pass)
-    }
-
-    /// Whether it passes a test that's worth points, not only extra credit.
-    fn passes_some_points(&self) -> bool {
-        self.tests()
-            .any(|i| self.nodes[i].got == Got::Pass && !self.nodes[i].only_extra)
     }
 
     /// What kept it from full marks, extra credit included: the deepest tests

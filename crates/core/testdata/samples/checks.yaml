@@ -13,7 +13,7 @@
   starter: true
   errors: []
   warnings:
-    - "no sample fails sort, empty, pure"
+    - "no sample fails pure"
     - "no sample passes everything at full marks, extra credit included; the closest, ./samples/with-counted-extra/ (110/110), missed pure"
   reference: ./solution/
 
@@ -52,12 +52,12 @@
     - "the closest, ./samples/with-bonus/ (105/100), missed key"
   reference: ./solution/
 
-- name: the starter is implied when it isn't listed
+- name: the starter is implied when it isn't listed, and what it fails counts
   suite: sorting
   starter: true
   errors: []
   warnings:
-    - "no sample fails sort, empty, key, pure"
+    - "no sample fails key, pure"
     - "the closest, ./solution/ (100/100), missed key, pure"
     - "no sample checks the points. ./solution/ scored 100/100"
   reference: ./solution/
