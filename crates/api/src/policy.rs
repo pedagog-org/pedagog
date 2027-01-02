@@ -697,7 +697,7 @@ pub(crate) mod tests {
         let up = record_upload(pool, a.id, "tree", "k", 1).await?;
         let settings = BuildSettings {
             platform: PlatformKind::Upload,
-            isolation: Isolation::Process,
+            isolation: Isolation::Isolated,
             egress: r#"{"mode":"deny"}"#.into(),
             submission: "{}".into(),
         };
@@ -754,7 +754,7 @@ pub(crate) mod tests {
         let up = record_upload(pool, a.id, "tree2", "k2", 1).await?;
         let settings = BuildSettings {
             platform: PlatformKind::Workspace,
-            isolation: Isolation::Process,
+            isolation: Isolation::Isolated,
             egress: r#"{"mode":"deny"}"#.into(),
             submission: "{}".into(),
         };

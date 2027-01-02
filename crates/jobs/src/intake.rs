@@ -1123,6 +1123,34 @@ mod tests {
             checked.warnings
         );
     }
+
+    #[test]
+    fn an_unknown_isolation_is_refused_listing_the_modes() {
+        let original = std::fs::read_to_string(fixture().join("assignment.yml")).unwrap();
+        for value in ["process", "in_process"] {
+            let yml = original.replace(
+                "framework: pytest:2",
+                &format!("framework: pytest:2\n  isolation: {value}"),
+            );
+            let err =
+                check_upload(&example(&[], Some(&yml)), &LIMITS, &recipes(), REGISTRY).unwrap_err();
+            assert_eq!(err.status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(
+                err.error
+                    .contains(&format!("`{value}` isn't one of the values here")),
+                "{}",
+                err.error
+            );
+            assert!(
+                err.error
+                    .contains("the modes are `isolated` (the default) and `in-process`"),
+                "{}",
+                err.error
+            );
+            assert!(!err.error.contains("did you mean"), "{}", err.error);
+        }
+    }
+
     #[test]
     fn pytest_module_names_that_clash_are_warnings() {
         let checked = check_upload(

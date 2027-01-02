@@ -464,7 +464,7 @@ mod tests {
         .await?
         .expect("taken");
         let mut conn = pool.acquire().await?;
-        subs::start_grading(&mut conn, acc.run_id, "g", Isolation::Process).await?;
+        subs::start_grading(&mut conn, acc.run_id, "g", Isolation::Isolated).await?;
         let first = results(1.0, "", "");
         subs::finish_run(
             pool,

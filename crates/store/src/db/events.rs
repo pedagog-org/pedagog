@@ -94,7 +94,7 @@ mod tests {
             &mut conn,
             acc.run_id,
             "job",
-            pedagog_core::recipe::assignment::Isolation::Process,
+            pedagog_core::recipe::assignment::Isolation::Isolated,
         )
         .await?;
         assert!(

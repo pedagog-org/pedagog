@@ -1105,7 +1105,7 @@ pub(crate) mod tests {
         let up = record_upload(pool, a.id, "tree-lab", "k-lab", 1).await?;
         let settings = BuildSettings {
             platform: PlatformKind::Workspace,
-            isolation: Isolation::Process,
+            isolation: Isolation::Isolated,
             egress: r#"{"mode":"deny"}"#.into(),
             submission: "{}".into(),
         };

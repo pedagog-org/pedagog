@@ -155,7 +155,7 @@ async fn applied(pool: &PgPool) -> Result<Vec<i64>, MigrateError> {
 pub(crate) fn test_settings() -> crate::BuildSettings {
     crate::BuildSettings {
         platform: crate::PlatformKind::Upload,
-        isolation: crate::Isolation::Process,
+        isolation: crate::Isolation::Isolated,
         egress: r#"{"mode":"deny"}"#.into(),
         submission: "{}".into(),
     }
@@ -196,6 +196,89 @@ pub(crate) fn test_build<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Refuses two migrations with one number, as when two branches each took
+    /// the next free number (plans don't claim numbers: a PR takes one at merge).
+    fn unique_numbers<'a>(files: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
+        let mut names: std::collections::BTreeMap<&str, std::collections::BTreeSet<&str>> =
+            Default::default();
+        for file in files {
+            let stem = file
+                .strip_suffix(".up.sql")
+                .or_else(|| file.strip_suffix(".down.sql"))
+                .unwrap_or(file);
+            if let Some((number, _)) = stem.split_once('_') {
+                names.entry(number).or_default().insert(stem);
+            }
+        }
+        let next = names
+            .keys()
+            .filter_map(|n| n.parse::<u32>().ok())
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let clashes: Vec<String> = names
+            .iter()
+            .filter(|(_, stems)| stems.len() > 1)
+            .map(|(number, stems)| {
+                let stems: Vec<String> = stems.iter().map(|s| format!("`{s}`")).collect();
+                format!(
+                    "error: migrations share the number {number}: {}\n  \
+                     --> crates/store/migrations/\n  \
+                     = note: sqlx knows a migration by its number, so only one of them can apply\n  \
+                     = help: rebase on origin/main, then renumber this branch's migration to {next:04} \
+                     (its .up.sql and .down.sql) and run `cargo xtask db-prepare`",
+                    stems.join(" and ")
+                )
+            })
+            .collect();
+        if clashes.is_empty() {
+            Ok(())
+        } else {
+            Err(clashes.join("\n"))
+        }
+    }
+
+    #[test]
+    fn migration_numbers_are_unique() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        let files: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        if let Err(clashes) = unique_numbers(files.iter().map(String::as_str)) {
+            panic!("\n{clashes}");
+        }
+    }
+
+    #[test]
+    fn two_migrations_with_one_number_are_refused_with_the_next_free_one() {
+        assert_eq!(
+            unique_numbers([
+                "0036_uids.up.sql",
+                "0036_uids.down.sql",
+                "0037_isolated.up.sql",
+                "0037_isolated.down.sql",
+            ]),
+            Ok(())
+        );
+        let err = unique_numbers([
+            "0036_uids.up.sql",
+            "0037_isolated.up.sql",
+            "0037_isolated.down.sql",
+            "0037_teams.up.sql",
+            "0037_teams.down.sql",
+        ])
+        .unwrap_err();
+        assert_eq!(
+            err,
+            "error: migrations share the number 0037: `0037_isolated` and `0037_teams`\n  \
+             --> crates/store/migrations/\n  \
+             = note: sqlx knows a migration by its number, so only one of them can apply\n  \
+             = help: rebase on origin/main, then renumber this branch's migration to 0038 \
+             (its .up.sql and .down.sql) and run `cargo xtask db-prepare`"
+        );
+    }
 
     /// The schema outside sqlx's own table, one line per object, and each
     /// table's row count (a down must undo the rows its up inserted too).

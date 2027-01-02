@@ -250,7 +250,7 @@ mod tests {
         let build = current_build(&pool, "ll", "img-a").await?;
         let acc = submit(&pool, "s1", build).await?;
         let mut conn = pool.acquire().await?;
-        start_grading(&mut conn, acc.run_id, "g", crate::Isolation::Process).await?;
+        start_grading(&mut conn, acc.run_id, "g", crate::Isolation::Isolated).await?;
         finish_run(
             &pool,
             acc.run_id,

@@ -620,7 +620,7 @@ mod tests {
             has_solution: true,
             settings: crate::settings::RunSettings {
                 platform: pedagog_core::recipe::platform::PlatformKind::Upload,
-                isolation: pedagog_core::recipe::assignment::Isolation::Process,
+                isolation: pedagog_core::recipe::assignment::Isolation::Isolated,
                 egress: pedagog_k8s::validate::Egress::Deny,
                 submission: Default::default(),
             },

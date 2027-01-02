@@ -583,7 +583,7 @@ Assignment: hw1
         );
         assert!(
             out.contains(
-                "testing: pytest:1 (isolation: process; options in /pedagog/framework.yaml)"
+                "testing: pytest:1 (isolation: isolated; options in /pedagog/framework.yaml)"
             ),
             "{out}"
         );
@@ -599,7 +599,7 @@ Assignment: hw1
         ));
         assert!(
             out.contains(
-                "testing: c-cpp:1 (isolation: process; options in /pedagog/framework.yaml)"
+                "testing: c-cpp:1 (isolation: isolated; options in /pedagog/framework.yaml)"
             ),
             "{out}"
         );
