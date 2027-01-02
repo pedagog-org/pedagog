@@ -165,7 +165,8 @@ policy: …
 - **`platform: upload`** is short for `{ kind: upload }`. The map form stays for params.
 - **No alias for `testing.framework`** (Q5). An upload using it is refused with the line to change.
 - **Unknown keys:** #278 owns the refusal (its step 2, with did-you-mean), at the top level and under
-  `environment`. Its known top-level keys gain `validation:` and `scoring:` (#294).
+  `environment`. `validation:` joins its known top-level keys when step 3 ships, and `scoring:` with
+  manual grading (#294; clarified 2027-01-02, asked after #307).
 
 ## What exists today
 
@@ -315,9 +316,9 @@ One PR each, in order. Ask before starting one.
    `/` paths, `cannot_submit` and the warnings above.
    - **Tests:** every case in `tests/samples-cases.yaml`, on `tests/results/`, their paths written with
      `/`.
-2. **Unknown blocks are errors:** dropped. #278's step 2 owns it, and its known top-level keys gain
-   `validation:` and `scoring:` (#294).
-3. **Running samples** (`feat/validation-samples`): the schema, intake cutting each sample's archive
+2. **Unknown blocks are errors:** dropped. #278's step 2 owns it (#294).
+3. **Running samples** (`feat/validation-samples`): the schema, with `validation:` added to #278's
+   known top-level keys, intake cutting each sample's archive
    into `samples/`, the `validation_runs` table and one Job per sample through `fetch-context`, the
    submission rules, the implied starter, cross-check on every sample when it's on, the build's rolled-up
    status and the reference.

@@ -358,8 +358,9 @@ phase 2: hammer lsp ◄─ the same extension (+ language client, commands), Neo
   `deny_unknown_fields`.
 - **Unknown keys at the top level and in `environment:`:** the schema refuses them
   (`additionalProperties: false`). New uploads refuse them too, with did-you-mean, using the
-  schema's property list, while stored uploads rebuild as they are (Q1, decided). The known
-  top-level keys include `validation:` and `scoring:` (#294).
+  schema's property list, while stored uploads rebuild as they are (Q1, decided).
+  `validation:` and `scoring:` join the known keys when the features behind them ship (#294;
+  see Amendments).
 - **The schema matches where it can:**
   - `session:`/`snapshot:`/`policy.workspace` only on workspace assignments, as `if kind =
     upload then session: false`;
@@ -914,7 +915,7 @@ other editors keep their one-time setting, and the server reuses it.
 | # | Where (branch) | What | Agent h | After |
 | --- | --- | --- | --- | --- |
 | 1 | scratch | Spike: schemars 1.x on `AssignmentYaml`; 2020-12 vs draft-07 in VS Code, code-server and JetBrains (hover, completion, unknown keys, `if`/`then`); Red Hat YAML's `registerContributor` with a `pedagog-schema://` scheme (does it re-validate open files when the schema changes? if not, re-register), and a watcher on the sign-in file outside the workspace; JetBrains' per-project schema mapping, for the docs (Q38); podman and docker with `--build-context` + `RUN --mount`; `dist plan` for the six targets; web wasm size with and without the feature; `inquire` on Windows | 2.5 | — |
-| 2 | pedagog `feat/assignment-schema` | core `schema` feature, derives and hand impls, author-facing descriptions and their lint, `cargo xtask schema`, checked-in copy and staleness test, `schema_agrees_with_serde`, fixtures validate; upload refuses unknown top-level/`environment` keys (Q1; known top-level keys include `validation:` and `scoring:`, #294); recipes load at each folder's fixed depth, with a friendly error for a shallower `.yaml`, a depth table test, and the ~45 depth-1 fixtures in core, hammer and jobs moved to real depths (Q34) | 7 | 1 |
+| 2 | pedagog `feat/assignment-schema` | core `schema` feature, derives and hand impls, author-facing descriptions and their lint, `cargo xtask schema`, checked-in copy and staleness test, `schema_agrees_with_serde`, fixtures validate; upload refuses unknown top-level/`environment` keys (Q1); recipes load at each folder's fixed depth, with a friendly error for a shallower `.yaml`, a depth table test, and the ~45 depth-1 fixtures in core, hammer and jobs moved to real depths (Q34) | 7 | 1 |
 | 3 | python-pytest `feat/options-schema` | `options.schema.json` (pytest, c-cpp), `cases.schema.json`, `template/` per framework; tests: schema vs parser (Python `jsonschema`, test-only), template solution passes and starter doesn't; each framework's `template/` and schemas in the release bundle under `authoring/` (Q35) | 4.25 | c-cpp parts after #19–#22 |
 | 4 | recipes `feat/helper-discovery` | `info`, `template`, `schemas` on pedagog-pytest 1–3 (and pedagog-c-cpp 1 when it lands), `info` on platforms; `versions/<n>/` copied from the pinned release; the repo's first CI workflow: each `versions/<n>/` matches its pinned bundle by sha256 (Q33) | 1.75 | 2 (fixed depth, deployed), 3 |
 | 5 | pedagog `feat/instance-schema` | Load and check the new recipe keys; `assignment_schema(store)` with `examples` from recipes; jobs `/internal/schemas/…`; public `/api/schemas/…`; `GET /api/recipes`; `hammer schema` (stdout: `assignment.yml` and framework files); tests. Amend #266 to read `schemas.options` | 5 | 2, 4 |
@@ -1070,9 +1071,11 @@ These follow map decisions #288 and #294; nothing else changed.
   `environment.framework.options`. `testing:` stays, holding only `isolation` and
   `cross_check`. `testing.framework` gets no alias (#294 Q5).
 - **`platform` accepts a string short form (#288):** `platform: upload` for `{ kind: upload }`.
-- **Known top-level keys gain `validation:` and `scoring:` (#294).** This plan's step 2 owns
-  refusing unknown keys; the validation-samples plan's `fix/unknown-blocks` step is dropped as
-  a duplicate.
+- **`validation:` and `scoring:` become known top-level keys (#294) only when the features
+  behind them ship:** the validation-samples and manual-grading steps that add each key add it
+  to the known list (clarified 2027-01-02, asked after #307). Step 2 doesn't list them. This
+  plan's step 2 owns refusing unknown keys; the validation-samples plan's `fix/unknown-blocks`
+  step is dropped as a duplicate.
 - **Recognising `assignment.yml` by its top-level keys still works:** `id` and one of
   `environment`, `testing` or `files`.
 
