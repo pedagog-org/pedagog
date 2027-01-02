@@ -334,7 +334,13 @@ One PR each, in order. Ask before starting one.
    retired with a friendly error giving the `except:` line (Q1), in pedagog-pytest and its docs. Then
    the examples get samples.
 
-Words for `GLOSSARY.md`: sample. Check "validation" still reads right.
+Words for `GLOSSARY.md`, added with step 3, which ships samples (#302):
+
+- **Sample:** a submission the author includes with an assignment, with what it should get. Validation
+  grades every sample and fails the build if one doesn't get it. The solution and the starter are
+  samples. _Avoid_: test case, fixture.
+- **Build:** "…validated against its samples" (was "against the reference solution").
+- #263's Isolated, In-process and Cross-check stay as they are.
 
 ## Rollback
 
