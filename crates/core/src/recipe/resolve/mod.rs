@@ -2095,6 +2095,26 @@ mod tests {
         );
     }
 
+    /// The rules in VS Code 1.151's built workbench.css that link its icon.
+    const CODE_ICON_RULES: [&str; 6] = [
+        ".monaco-workbench .part.banner .icon-container.custom-icon",
+        ".file-icons-enabled .show-file-icons .vscode_getting_started_page-name-file-icon.file-icon:before",
+        ".update-tooltip .product-logo",
+        r".file-icons-enabled .show-file-icons .vs_code_editor_walkthrough\.md-name-file-icon.md-ext-file-icon.ext-file-icon.markdown-lang-file-icon.file-icon:before",
+        ".onboarding-a-signin-brand-icon",
+        ".monaco-workbench .part.titlebar>.titlebar-container>.titlebar-left>.window-appicon:not(.codicon)",
+    ];
+
+    /// A workbench.css with these rules linking the icon, among others.
+    fn workbench_css(rules: &[&str]) -> String {
+        let mut css = String::from(".monaco-workbench .part.editor{color:red}");
+        for rule in rules {
+            css.push_str(rule);
+            css.push_str(r#"{width:16px;background-image:url("../../../../media/code-icon.svg")}"#);
+        }
+        css
+    }
+
     #[test]
     fn the_workbench_shows_the_pedagog_logo_in_place_of_vs_codes() {
         let Some(store) = load_store() else {
@@ -2108,51 +2128,95 @@ mod tests {
         let logo = heredoc(&platform_step(&plan, "Write the Pedagog logo"), "SVG");
         let dir = scratch("pedagog-logo");
         let media = dir.join("media");
-        let script = platform_step(&plan, "Put the Pedagog logo in the workbench")
-            .replace(
-                "/usr/lib/code-server/lib/vscode/out/media",
-                &media.display().to_string(),
-            )
-            .replace(
-                "/usr/share/pedagog/logo.svg",
-                &dir.join("logo.svg").display().to_string(),
-            );
-        std::fs::write(dir.join("logo.svg"), &logo).unwrap();
+        let css = dir.join("vs/code/browser/workbench/workbench.css");
+        let script = platform_step(&plan, "Put the Pedagog logo in the workbench").replace(
+            "/usr/lib/code-server/lib/vscode/out",
+            &dir.display().to_string(),
+        );
         std::fs::write(dir.join("step"), script).unwrap();
-        let run = || {
+        std::fs::create_dir_all(css.parent().unwrap()).unwrap();
+        let run = |rules: &[&str]| {
+            std::fs::write(&css, workbench_css(rules)).unwrap();
             std::process::Command::new("sh")
                 .arg(dir.join("step"))
                 .output()
                 .unwrap()
         };
+        let fails_saying = |out: std::process::Output, why: &str| {
+            assert!(!out.status.success(), "{out:?}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.starts_with("code-server's workbench has changed: ") && stderr.contains(why),
+                "{why}: {stderr}"
+            );
+        };
         let variants = ["dark", "light", "hcDark", "hcLight"];
 
-        // A code-server that no longer ships one of them fails the build.
+        // A code-server whose workbench no longer matches fails the build.
         std::fs::create_dir_all(&media).unwrap();
         std::fs::write(media.join("code-icon.svg"), "vs code").unwrap();
-        let missing = run();
-        assert!(!missing.status.success(), "{missing:?}");
-        assert!(
-            String::from_utf8_lossy(&missing.stderr).contains("letterpress-dark.svg"),
-            "{missing:?}"
-        );
-
+        fails_saying(run(&CODE_ICON_RULES), "letterpress-dark.svg");
         for v in variants {
             std::fs::write(media.join(format!("letterpress-{v}.svg")), "vs code").unwrap();
         }
-        let out = run();
+        let seven = [&CODE_ICON_RULES[..], &[".a-new-rule"]].concat();
+        fails_saying(run(&seven), "7 rules link code-icon.svg");
+        let mut renamed = CODE_ICON_RULES;
+        renamed[5] = ".monaco-workbench .part.titlebar .window-appicon";
+        fails_saying(run(&renamed), &format!("no rule {}", CODE_ICON_RULES[5]));
+
+        let out = run(&CODE_ICON_RULES);
         assert!(out.status.success(), "{out:?}");
-        assert_eq!(
-            std::fs::read_to_string(media.join("code-icon.svg")).unwrap(),
-            logo
-        );
-        // The watermark is the logo's shape, each theme's in its colour.
+
+        // The logo's shapes, each with its colours fixed: the light theme's
+        // ink and bars, or the dark's. None follows the OS's scheme.
         let shape: Vec<&str> = logo
             .lines()
             .filter_map(|l| l.trim().strip_prefix("<rect "))
             .map(|r| r.split_once(r#"" "#).unwrap().1)
             .collect();
         assert_eq!(shape.len(), 4, "{logo}");
+        for (file, ink, bar) in [
+            ("code-icon.svg", "#e9ebef", "#a3b1ff"),
+            ("code-icon-light.svg", "#151920", "#2a3fb3"),
+        ] {
+            assert!(logo.contains(ink) && logo.contains(bar), "{file}: {logo}");
+            let rects: String = shape
+                .iter()
+                .zip([ink, bar, bar, ink])
+                .map(|(rect, fill)| format!(r#"<rect fill="{fill}" {rect}"#))
+                .collect();
+            assert_eq!(
+                std::fs::read_to_string(media.join(file)).unwrap(),
+                format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">{rects}</svg>"#
+                ) + "\n",
+                "{file}"
+            );
+        }
+
+        // Light themes get the light icon, on each rule that links the icon.
+        let light: Vec<String> = [
+            ".monaco-workbench.vs .part.titlebar>.titlebar-container>.titlebar-left>.window-appicon:not(.codicon)",
+            ".monaco-workbench.vs.file-icons-enabled .show-file-icons .vscode_getting_started_page-name-file-icon.file-icon:before",
+            r".monaco-workbench.vs.file-icons-enabled .show-file-icons .vs_code_editor_walkthrough\.md-name-file-icon.md-ext-file-icon.ext-file-icon.markdown-lang-file-icon.file-icon:before",
+            ".monaco-workbench.vs .part.banner .icon-container.custom-icon",
+            ".monaco-workbench.vs .update-tooltip .product-logo",
+            ".monaco-workbench.vs .onboarding-a-signin-brand-icon",
+        ]
+        .iter()
+        .flat_map(|s| [s.to_string(), s.replacen(".vs", ".hc-light", 1)])
+        .collect();
+        assert_eq!(
+            std::fs::read_to_string(&css).unwrap(),
+            format!(
+                "{}\n{}{{background-image:url(\"../../../../media/code-icon-light.svg\")}}\n",
+                workbench_css(&CODE_ICON_RULES),
+                light.join(",")
+            )
+        );
+
+        // The watermark is the logo's shape, each theme's in its colour.
         for (v, colour) in variants.iter().zip([
             r#"opacity=".3""#,
             r#"opacity=".1""#,
