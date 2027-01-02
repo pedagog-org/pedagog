@@ -7,9 +7,10 @@ It ships before the rewriter-based mode of the
 serves as that mode's **cross-check**: the same tests on the same code, run both ways, must
 give the same results.
 
-- **Status:** Q1–Q19 and Q21–Q25 decided 2027-01-01 (under each question). Q1/Q2, Q11, Q12,
-  Q13, Q15 and Q17 changed the design. **Q20 is open, awaiting the user's validation
-  design.** Q25 (c-cpp 1.0.0 without `process`) was overtaken: 1.0.0 was already released
+- **Status:** Q1–Q25 decided 2027-01-01 (under each question). Q1/Q2, Q11, Q12,
+  Q13, Q15 and Q17 changed the design. **Q20 was decided by map ticket #289** (the starter is
+  a validation sample; see `2027-01-01-validation-samples.md`), and P4 folds into that work.
+  Q25 (c-cpp 1.0.0 without `process`) was overtaken: 1.0.0 was already released
   with `process`. **Q26 is new and open** (when the c-cpp rename ships, and in which
   release), with a recommendation. Nothing here is built.
 - **Renamed (Q1/Q2, Q17, Q18): a clean break.** The isolation values are `isolated` (the
@@ -142,8 +143,8 @@ give the same results.
     either way (the cross-check, or an author trying a mode locally);
   - `PEDAGOG_CROSS_CHECK`: `on` or `off` (Q18), winning the same way.
 - **Who decides what:** jobs, per run:
-  - validation of the solution and of the starter (Q13): `on`, unless
-    `testing.cross_check.validation: false` (Q19);
+  - validation: **every sample run**, the solution and the starter included (#289): `on`,
+    unless `testing.cross_check.validation: false` (Q19);
   - grading: `on` by default (Q12), unless `testing.cross_check.grading: false`;
   - the framework cross-checks only what it can (unit tests with both modes available); for
     anything else `on` does nothing.
@@ -256,9 +257,9 @@ give the same results.
   | Where | When | A difference |
   | --- | --- | --- |
   | python-pytest CI: a corpus of test files × submissions (correct, wrong, crashing, throwing, timing out, forging) | every PR touching `c-cpp/` | fails CI; forging submissions are marked `differs` and must differ (the isolated mode catches them) |
-  | validation, on the solution and the starter (Q10, Q13) | every build whose unit tests run isolated; pedagog sets `PEDAGOG_CROSS_CHECK=on` (Q11) | a run error: the build isn't usable |
+  | validation, on every sample, the solution and the starter included (Q10, #289) | every build whose unit tests run isolated; pedagog sets `PEDAGOG_CROSS_CHECK=on` (Q11) | a run error: the build isn't usable |
   | hammer and `run-tests --cross-check` locally | when an author asks, e.g. over last term's submissions | printed |
-  | examples repo CI (plan #259) | changed examples, and weekly | through validation, which now runs the starter too (Q13) |
+  | examples repo CI (plan #259) | changed examples, and weekly | through validation, whose samples include the starter (#289) |
   | grading (Q12) | **every graded run, by default**; opt out with `testing.cross_check: { grading: false }` (Q19) | staff-only `run.output`; the student's result is the isolated one |
 
 - **Grading's cross-check runs after the graded run,** in a swept runner folder, and its
@@ -266,22 +267,23 @@ give the same results.
   reach, so it must not run before a run that counts.
 - **Its cost (Q12):** each graded unit-test run also runs in-process, so grading takes about
   twice as long on the Pis, from 1.2. The opt-out is the escape hatch (see Risks).
-- **The starter at validation (Q13, changed):** a platform change. **Q20 is open**, awaiting
-  the user's fuller validation design (2027-01-01); this section stands until then.
-  - After the solution's run, validation runs `run-tests --code /pedagog/starter` (the image
-    already has the starter) with `PEDAGOG_CROSS_CHECK=on`, uploading to its own key
-    (`results/<build uid>/starter.yaml`).
-  - **Its results aren't expected to pass.** They're kept on the build (a `starter_results`
-    column) and shown to staff on the build page ("the starter scores 0 / 40").
-  - **Only a cross-check difference fails validation** (Q10). A starter run that can't run
-    at all (exit 2) is a staff warning on the build page, not a failure (Q20).
-  - Every build with a starter gets the run, whatever the framework (Q20). About 5 h
-    (step P4).
+- **The starter at validation (Q13, changed; Q20 decided by #289):** the starter is just
+  another validation sample (`2027-01-01-validation-samples.md`). The separate starter run,
+  its `results/<build uid>/starter.yaml` key and the `starter_results` column are replaced
+  by samples; where sample results are kept is #292's and #293's.
+  - **Every sample run cross-checks** when `testing.cross_check.validation` is on. A
+    difference between in-process and isolated results fails the build.
+  - **Implied when it isn't listed:** if the image has a starter and `validation:` doesn't
+    list `./starter/`, pedagog adds it with no expectation on its results. It must run (a
+    starter that can't run, exit 2, is a staff warning, not a failure); under cross-check,
+    its two runs must agree; and a warning if it passes every test.
+  - **A listed starter** gets the expectations its entry gives, like any sample.
+  - **Step P4 folds into the samples work** (#289).
 
 ### Interaction with pedagog and its docs
 
 - **pedagog stays framework-agnostic:** isolation is already a generic field; the two
-  environment variables (Q11), the starter's validation run (Q13) and the reported mode
+  environment variables (Q11), cross-checking every validation sample (#289) and the reported mode
   (Q21) are generic too. Nothing in the renderer, platforms or OS layers changes.
 - **ARCHITECTURE:** the frameworks table says what `in-process` means per framework (Python:
   student modules in pytest's process, as `grader`; C/C++: tests compiled into the student's
@@ -442,9 +444,14 @@ Recommendations are worded so "yes" accepts.
   framework; its results are kept and shown to staff but never expected to pass; only a
   cross-check difference fails validation, and a starter run that can't run at all (exit 2)
   is a staff warning? Recommended: yes.
-  - **Open, awaiting the user's validation design (2027-01-01):** the user has fuller
-    information on how validation should work and will provide it. The starter-run design
-    above is unchanged until then.
+  - **Decided (2027-01-01, #289), changed:** the starter is just another validation sample.
+    The separate starter run, its `starter.yaml` key and the `starter_results` column are
+    replaced by samples; P4 folds into the samples work. Every sample run cross-checks when
+    `testing.cross_check.validation` is on. An unlisted starter is implied, with no
+    expectation on its results: it must run (exit 2 is a staff warning), its two runs must
+    agree under cross-check, and it warns if it passes every test. Rejected: keeping this
+    fixed starter run alongside samples; checking the starter only when listed; an implied
+    `expect: fail` or `score: 0`.
 - **Q21. The mode a run actually used:** the framework reports it in `results.yaml`
   (`run.isolation`, with a reason when it isn't what was asked), and pedagog records it per
   run and build and warns and badges from it, since intake can't know what a framework can
@@ -511,7 +518,8 @@ Recommendations are worded so "yes" accepts.
   measure in the burn-in (#166).
 - **False alarms in grading:** undefined behaviour in a student's code can make the modes
   differ. Only staff see it; the student's result is the isolated one.
-- **The starter's validation run** adds a run per build (Q13, Q20).
+- **The starter's validation run** adds a run per build (Q13): it's a validation sample,
+  implied when unlisted (#289).
 - **In-process under `isolated` (Q2):** until 1.2, an author who leaves the default gets
   in-process grading. The warning and the badge say so.
 - **The rename is a clean break:** stored rows change (a migration), and pedagog passes
@@ -538,8 +546,8 @@ Recommendations are worded so "yes" accepts.
   `'process'` back and restores the old `CHECK`s, go together: there's no alias, so pedagog,
   the stored rows and the launchers' spelling must match. Builds made in between are
   rebuilt.
-- **The starter's run:** reverting P4 stops it; the `starter_results` column is dropped by the
-  down migration.
+- **The starter's run:** part of the validation-samples work (#289); its rollback is that
+  plan's.
 - **The badge:** a web-only revert.
 
 ## Steps (PRs)
@@ -585,20 +593,21 @@ The C/C++ plan's steps, re-estimated:
 | 16 | `feat/c-cpp-measure` | done in A4; left: the runner side's `insecure` message and `EXPECT_SAME` through the validator | 1.5 (4) |
 | B1 | new: `feat/c-cpp-cross-check` | both modes, pairing, the allowed differences, the repeat for nondeterminism, the error, `PEDAGOG_CROSS_CHECK` (Q11), grading's run after the graded one | 4 |
 | P3 | pedagog `feat/test-env` | `PEDAGOG_ISOLATION` and `PEDAGOG_CROSS_CHECK` on every test container (k8s `grade.rs`, `validate.rs`), chosen by jobs per run; `--isolation` dropped from the command (Q23); `testing.cross_check` in core with friendly errors, stored with the build's settings (Q19); tests | 3 |
-| P4 | pedagog `feat/validate-starter` | **awaiting Q20**; as planned today: the starter's validation run (Q13, Q20): a second run after the solution's, its own results key, `starter_results` on the build (migration), settling it, the staff build page's line and warning; tests; the kind e2e's validation shows a starter | 5 |
+| P4 | ~~pedagog `feat/validate-starter`~~ | **folded into the validation-samples work** (#289): the starter is a sample, with no separate run, key or `starter_results` column | 0 (5) |
 | B2 | new: `test/c-cpp-corpus` | the corpus and its CI job, with `differs` for forging submissions; steps 11–16 add their cases within their own hours | 3 |
 | 17 | `feat/c-cpp-release` | 1.2.0 | 3 |
 | 18 | recipes | libclang 18; the examples exist (A7): drop their `isolation: in-process` | 1.5 (3) |
 | 19 | pedagog `test/c-cpp-e2e` | the e2e exists (A8); add the isolated mode, with the forging submission failing | 2.5 (3) |
 
-About **59.5 hours** for the isolated mode and the cross-check (was 51.5: +3 P3, +5 P4; B1
-trades the grading option, now P3's, for reading the variable).
+About **54.5 hours** for the isolated mode and the cross-check (was 51.5: +3 P3; B1 trades
+the grading option, now P3's, for reading the variable). P4's 5 hours moved to the
+validation-samples work (#289).
 
 ### Totals
 
-- **About 90 agent hours** after the merged stack (was 74): 30.5 to graded unit tests (A1–A8,
-  P1, P2, P5) and 59.5 for the isolated mode and the cross-check (steps 10–19, B1, B2, P3,
-  P4), against 56 for steps 10–19 as planned. The platform's changes (P1–P5) are 14.5 of
-  it. P4's 5 hours may change with Q20.
+- **About 85 agent hours** after the merged stack (was 74): 30.5 to graded unit tests (A1–A8,
+  P1, P2, P5) and 54.5 for the isolated mode and the cross-check (steps 10–19, B1, B2, P3),
+  against 56 for steps 10–19 as planned. The platform's changes (P1–P3, P5) are 9.5 of it.
+  P4 moved to the validation-samples work (#289).
 - **Graded unit tests after about 30.5 hours** instead of about 56.
 - The HSPT problems (I/O only) are unaffected.
