@@ -65,8 +65,6 @@ items, up to 8 deep, as parts of a test can.
 | `guidance` | Both, and the rubric | For staff. Text, or a file that starts with `./` |
 | `comments` | Item | Saved comments. `{name}` is a blank to fill in |
 | `show` | Both, and the rubric | Files to open. An item's own replaces its group's |
-| `visibility` | Both | `{ score, feedback }`, as on test parts: `visible`, `hidden`, `after_end` or `after_publish`. Only tightens from group to item. Default `after_publish` (#296) |
-| `visibility: { rubric }` | The rubric | Students see the rubric's names, points and levels from the start; `after_publish` hides them until release (#296) |
 
 **Levels.** A symbol says which scores around a level it also describes, up to the next level.
 
@@ -107,12 +105,9 @@ items, up to 8 deep, as parts of a test can.
 
 ## What students see
 
-- **The rubric's names, points and levels from the start** (#296 Q4). `scoring.manual.visibility:
-  { rubric: after_publish }` hides them until release.
-- **Their scores and the comments sent to them** follow each item's `visibility` (#296): `{ score,
-  feedback }`, as on test parts, `visible | hidden | after_end | after_publish`. It only tightens from
-  group to item, and the default is `after_publish`. A hidden score is left out of the student's total,
-  as a hidden part's is.
+- **The rubric's names, points and levels, always** (#296 Q4). Nothing hides them.
+- **Their scores and the comments sent to them, on release** (#296). No per-item visibility for now
+  (2027-01-02, addendum on #296).
 - **"Staff grading: not graded yet"** until the submission's grading is finished (no longer a draft) and
   released.
 - **Late work is shown as late,** with nothing taken off (#296 Q6).
@@ -209,7 +204,7 @@ It's the page with the panels: panels above or to the left, the rubric below or 
   - A later counting submission is graded from scratch, for now (Q2). The earlier submission keeps its
     scores.
 - **Totals:** tests plus staff, shown apart as well: "Tests 30 / 32 · Staff 8 / 8". Until staff are done,
-  students see "Staff grading: not graded yet". A hidden item's score is left out of the student's total.
+  students see "Staff grading: not graded yet".
 - **Late work** (#296 Q6): shown as late, with nothing taken off. Penalties get their own plan.
 - **Files:** a viewer for text comes first, as plain text, read-only, from the stored submission.
   `show` picks the file. Images and PDFs can share what panels use.
@@ -256,9 +251,9 @@ All decided: Q1 on 2027-01-02 in #295, Q2–Q9 on 2027-01-02 in #296 (map #286).
     combination is refused at upload and when the policy is edited online, with a friendly error.
 - **Q4. When do students see the rubric, and their scores?** **Default:** names, points and levels from the
   start, with a setting to hide them. Scores and comments on release.
-  - **Decided (2027-01-02, #296):** the rubric from the start; `scoring.manual.visibility: { rubric:
-    after_publish }` hides it. Scores and comments follow each item's `visibility: { score, feedback }`
-    (the user's addition), default `after_publish`. See "What students see".
+  - **Decided (2027-01-02, #296, revised by its addendum):** the rubric (names, points, levels) is always
+    shown, with no option to hide it. Every manual score and comment appears on release. No per-item
+    visibility for now. See "What students see".
 - **Q5. The rubric changes after grading starts.** **Default:** a new description or guidance changes nothing.
   If an item is removed, or a score no longer fits, those submissions go back to draft and the page says
   why.
@@ -301,6 +296,11 @@ only a rubric, like a presentation, waits for assignments with nothing to build 
 - **Groups as headings with no points.** A group that checks its total catches a changed item.
 - **"Best 2 of 3", or a cap on extra credit.** Wait for an assignment that needs one.
 - **Brackets at the ends of a level's range** on the bar. One short tick says it with less.
+- **Per-item visibility, for later:** rubric items and groups taking `visibility: { score, feedback }` as
+  test parts do (`visible | hidden | after_end | after_publish`, tightening from group to item, default
+  `after_publish`), and `scoring.manual.visibility: { rubric: after_publish }` to hide the rubric. Not
+  for now: the rubric is always shown and scores and comments appear on release (2027-01-02, addendum
+  on #296).
 - **The rubric as its own version,** changed without a build, a regrade or outdated results. A rubric
   change is a normal upload instead (2027-01-02, asked after #307).
 
@@ -318,8 +318,7 @@ One PR each, in order. Ask before starting one.
    - **Tests:** who can do what. Nothing staff-only in a student's reply. The migration down and up.
 3. **The grading page** (`feat/web-grading`): the rubric, the bar, comments, keys, drafts.
    - **Tests:** each behavior under The page, by keyboard alone, and at phone width.
-4. **What students see** (`feat/web-staff-scores`): the rubric, then scores and comments by each item's
-   `visibility`.
+4. **What students see** (`feat/web-staff-scores`): the rubric, then scores and comments on release.
 5. **Files** (`feat/web-submission-files`): the viewer, then `show`, then functions in Python, C, C++ and
    Rust. Ask about the parser dependency before starting.
 6. **Guidance as Markdown,** with the renderer that panels need (Q10 there). Plain text until then.
