@@ -1,7 +1,8 @@
 # Instructor authoring: `hammer new`, YAML autocomplete, local tests, installing hammer, docs, and a language server
 
-- **Status:** draft, revised with the answers of 2026-12-31 and 2027-01-01 (Decisions).
-  Nothing here is implemented.
+- **Status:** draft, revised with the answers of 2026-12-31 and 2027-01-01 (Decisions), and
+  amended on 2027-01-02 to follow map decisions #288 and #294 (Amendments). Nothing here is
+  implemented.
 - **Two phases:**
   - Phase 1 ships first: `hammer new`, the JSON Schema, `hammer test` (with `--open`),
     `hammer test --server`, releases, `docs/authoring/`, and a thin VS Code extension that
@@ -224,7 +225,7 @@ phase 2: hammer lsp ◄─ the same extension (+ language client, commands), Neo
   info: "C and C++: unit tests and I/O tests"
   template: versions/1/template/              # what `hammer new` copies
   schemas:
-    options: versions/1/options.schema.json   # testing.framework.options
+    options: versions/1/options.schema.json   # environment.framework.options
     files:
       tests/io/cases.yaml: versions/1/cases.schema.json
   ```
@@ -357,7 +358,8 @@ phase 2: hammer lsp ◄─ the same extension (+ language client, commands), Neo
   `deny_unknown_fields`.
 - **Unknown keys at the top level and in `environment:`:** the schema refuses them
   (`additionalProperties: false`). New uploads refuse them too, with did-you-mean, using the
-  schema's property list, while stored uploads rebuild as they are (Q1, decided).
+  schema's property list, while stored uploads rebuild as they are (Q1, decided). The known
+  top-level keys include `validation:` and `scoring:` (#294).
 - **The schema matches where it can:**
   - `session:`/`snapshot:`/`policy.workspace` only on workspace assignments, as `if kind =
     upload then session: false`;
@@ -388,8 +390,10 @@ phase 2: hammer lsp ◄─ the same extension (+ language client, commands), Neo
     these;
   - **`environment.platform.params`:** per (OS, kind), `if os = … and kind = … then
     params: {…}`, from the platform recipe's `ParamDef`s (types, `values`, `regex`,
-    defaults, `info`, and for runtime params, `label` and `group`);
-  - **`testing.framework`:** an `enum` of every helper's `<id>:<major>`, with its `info`;
+    defaults, `info`, and for runtime params, `label` and `group`). `platform` also takes a
+    string short form, `platform: upload` for `{ kind: upload }`; the map form stays for
+    params (#288);
+  - **`environment.framework`:** an `enum` of every helper's `<id>:<major>`, with its `info`;
   - **framework options:** `if framework.id = X then options: <X's options.schema.json>`,
     inlined under `$defs`. A framework with no options schema gets `{type: object}`.
 - **Tests:** a fixture store gives the expected enums and conditionals; the real recipes'
@@ -460,7 +464,7 @@ phase 2: hammer lsp ◄─ the same extension (+ language client, commands), Neo
   - an `assignment.yml` with a `course.yml` at or above it, or with an assignment's
     top-level keys (`id` and `environment`, `testing` or `files`);
   - `tests/io/cases.yaml`, and other paths a framework's `schemas.files` names, inside such
-    an assignment; the framework comes from its `assignment.yml`'s `testing.framework`.
+    an assignment; the framework comes from its `assignment.yml`'s `environment.framework`.
 - **Schemas in memory:**
   - registered with Red Hat YAML's schema-contributor API
     (`registerContributor`), under a `pedagog-schema://` scheme that the extension answers
@@ -910,7 +914,7 @@ other editors keep their one-time setting, and the server reuses it.
 | # | Where (branch) | What | Agent h | After |
 | --- | --- | --- | --- | --- |
 | 1 | scratch | Spike: schemars 1.x on `AssignmentYaml`; 2020-12 vs draft-07 in VS Code, code-server and JetBrains (hover, completion, unknown keys, `if`/`then`); Red Hat YAML's `registerContributor` with a `pedagog-schema://` scheme (does it re-validate open files when the schema changes? if not, re-register), and a watcher on the sign-in file outside the workspace; JetBrains' per-project schema mapping, for the docs (Q38); podman and docker with `--build-context` + `RUN --mount`; `dist plan` for the six targets; web wasm size with and without the feature; `inquire` on Windows | 2.5 | — |
-| 2 | pedagog `feat/assignment-schema` | core `schema` feature, derives and hand impls, author-facing descriptions and their lint, `cargo xtask schema`, checked-in copy and staleness test, `schema_agrees_with_serde`, fixtures validate; upload refuses unknown top-level/`environment` keys (Q1); recipes load at each folder's fixed depth, with a friendly error for a shallower `.yaml`, a depth table test, and the ~45 depth-1 fixtures in core, hammer and jobs moved to real depths (Q34) | 7 | 1 |
+| 2 | pedagog `feat/assignment-schema` | core `schema` feature, derives and hand impls, author-facing descriptions and their lint, `cargo xtask schema`, checked-in copy and staleness test, `schema_agrees_with_serde`, fixtures validate; upload refuses unknown top-level/`environment` keys (Q1; known top-level keys include `validation:` and `scoring:`, #294); recipes load at each folder's fixed depth, with a friendly error for a shallower `.yaml`, a depth table test, and the ~45 depth-1 fixtures in core, hammer and jobs moved to real depths (Q34) | 7 | 1 |
 | 3 | python-pytest `feat/options-schema` | `options.schema.json` (pytest, c-cpp), `cases.schema.json`, `template/` per framework; tests: schema vs parser (Python `jsonschema`, test-only), template solution passes and starter doesn't; each framework's `template/` and schemas in the release bundle under `authoring/` (Q35) | 4.25 | c-cpp parts after #19–#22 |
 | 4 | recipes `feat/helper-discovery` | `info`, `template`, `schemas` on pedagog-pytest 1–3 (and pedagog-c-cpp 1 when it lands), `info` on platforms; `versions/<n>/` copied from the pinned release; the repo's first CI workflow: each `versions/<n>/` matches its pinned bundle by sha256 (Q33) | 1.75 | 2 (fixed depth, deployed), 3 |
 | 5 | pedagog `feat/instance-schema` | Load and check the new recipe keys; `assignment_schema(store)` with `examples` from recipes; jobs `/internal/schemas/…`; public `/api/schemas/…`; `GET /api/recipes`; `hammer schema` (stdout: `assignment.yml` and framework files); tests. Amend #266 to read `schemas.options` | 5 | 2, 4 |
@@ -1056,6 +1060,21 @@ other editors keep their one-time setting, and the server reuses it.
 - **Q38 (new):** JetBrains uses the IDE's own per-project mapping in `.idea/`, and the docs
   show the one-time setup. JetBrains only; VS Code stays zero-config through the
   extension.
+
+## Amendments (2027-01-02, from map #286)
+
+These follow map decisions #288 and #294; nothing else changed.
+
+- **`framework` moves under `environment` (#288).** Schema paths and the framework-options
+  conditional are `environment.framework`; `options.schema.json` maps to
+  `environment.framework.options`. `testing:` stays, holding only `isolation` and
+  `cross_check`. `testing.framework` gets no alias (#294 Q5).
+- **`platform` accepts a string short form (#288):** `platform: upload` for `{ kind: upload }`.
+- **Known top-level keys gain `validation:` and `scoring:` (#294).** This plan's step 2 owns
+  refusing unknown keys; the validation-samples plan's `fix/unknown-blocks` step is dropped as
+  a duplicate.
+- **Recognising `assignment.yml` by its top-level keys still works:** `id` and one of
+  `environment`, `testing` or `files`.
 
 ## Open questions
 
