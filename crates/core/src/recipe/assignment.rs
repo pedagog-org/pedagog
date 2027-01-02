@@ -346,7 +346,7 @@ impl Testing {
 pub const HELPER_PREFIX: &str = "pedagog-";
 
 /// Whether student code shares the test harness's process. Written
-/// `process` / `in-process` everywhere: YAML, the launcher's flag, the database.
+/// `isolated` / `in-process` everywhere: YAML, the launcher's flag, the database.
 #[derive(
     Debug,
     Clone,
@@ -364,7 +364,7 @@ pub const HELPER_PREFIX: &str = "pedagog-";
 pub enum Isolation {
     /// Student code runs as `runner` in its own process; tests can't be read from it.
     #[default]
-    Process,
+    Isolated,
     /// Student code runs inside the harness process (faster; can read the tests).
     InProcess,
 }
@@ -764,12 +764,12 @@ mod tests {
     }
 
     #[test]
-    fn testing_defaults_to_process_isolation_and_maps_to_helper() {
+    fn testing_defaults_to_isolated_and_maps_to_helper() {
         let t = assignment("testing:\n  framework: pytest:1\n")
             .unwrap()
             .testing
             .unwrap();
-        assert_eq!(t.isolation, Isolation::Process);
+        assert_eq!(t.isolation, Isolation::Isolated);
         assert_eq!(t.helper().unwrap().to_string(), "pedagog-pytest:1");
     }
 
@@ -812,11 +812,29 @@ mod tests {
             .testing
             .unwrap();
         assert_eq!(t.isolation, Isolation::InProcess);
-        assert!(assignment("testing:\n  framework: pytest:1\n  isolate: process\n").is_err());
+        assert!(assignment("testing:\n  framework: pytest:1\n  isolate: isolated\n").is_err());
         assert!(
             assignment("testing:\n  framework: pytest\n").is_err(),
             "version required"
         );
+    }
+
+    #[test]
+    fn isolation_is_spelled_isolated_or_in_process_with_no_old_spelling() {
+        let t = assignment("testing:\n  framework: pytest:1\n  isolation: isolated\n")
+            .unwrap()
+            .testing
+            .unwrap();
+        assert_eq!(t.isolation, Isolation::Isolated);
+        for (isolation, text) in [
+            (Isolation::Isolated, "isolated"),
+            (Isolation::InProcess, "in-process"),
+        ] {
+            assert_eq!(isolation.to_string(), text);
+            assert_eq!(text.parse::<Isolation>().unwrap(), isolation);
+        }
+        assert!("process".parse::<Isolation>().is_err());
+        assert!(assignment("testing:\n  framework: pytest:1\n  isolation: process\n").is_err());
     }
 
     fn selections(yaml: &str) -> Result<Vec<ToolchainSelection>, String> {

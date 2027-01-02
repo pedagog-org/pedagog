@@ -155,7 +155,7 @@ async fn applied(pool: &PgPool) -> Result<Vec<i64>, MigrateError> {
 pub(crate) fn test_settings() -> crate::BuildSettings {
     crate::BuildSettings {
         platform: crate::PlatformKind::Upload,
-        isolation: crate::Isolation::Process,
+        isolation: crate::Isolation::Isolated,
         egress: r#"{"mode":"deny"}"#.into(),
         submission: "{}".into(),
     }

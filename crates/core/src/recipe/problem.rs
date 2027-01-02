@@ -412,14 +412,14 @@ mod tests {
                 "remove it: this map takes no keys",
             ),
             (
-                "testing.isolation: unknown variant `loose`, expected `process` or `in-process`",
+                "testing.isolation: unknown variant `loose`, expected `isolated` or `in-process`",
                 "testing.isolation: `loose` isn't one of the values here",
-                "write `process` or `in-process`",
+                "write `isolated` or `in-process`",
             ),
             (
-                "testing.isolation: unknown variant `proces`, expected `process` or `in-process`",
-                "testing.isolation: `proces` isn't one of the values here",
-                "did you mean `process`? (it's `process` or `in-process`)",
+                "testing.isolation: unknown variant `isolate`, expected `isolated` or `in-process`",
+                "testing.isolation: `isolate` isn't one of the values here",
+                "did you mean `isolated`? (it's `isolated` or `in-process`)",
             ),
             (
                 "environment.toolchains: invalid type: string \"python:3.12\", expected a sequence",

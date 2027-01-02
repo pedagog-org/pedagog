@@ -236,7 +236,7 @@ mod tests {
             submission_url: "http://garage/submissions/ll/t.tgz?sig".into(),
             tree_hash: "t".into(),
             results_url: "http://garage/results?sig".into(),
-            isolation: Isolation::Process,
+            isolation: Isolation::Isolated,
             egress,
             deadline: Duration::from_secs(600),
             cpu: "1".into(),
@@ -285,7 +285,7 @@ mod tests {
                 "--code",
                 SUBMISSION_DIR,
                 "--isolation",
-                "process"
+                "isolated"
             ]
         );
         let mount = &main.volume_mounts.clone().unwrap()[0];

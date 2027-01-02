@@ -967,7 +967,7 @@ mod tests {
         let up = record_upload(pool, a.id, "tree", "k", 1).await?;
         let settings = BuildSettings {
             platform: PlatformKind::Upload,
-            isolation: Isolation::Process,
+            isolation: Isolation::Isolated,
             egress: r#"{"mode":"deny"}"#.into(),
             submission: "{}".into(),
         };
@@ -1022,7 +1022,7 @@ mod tests {
         .await?
         .expect("taken");
         let mut conn = pool.acquire().await?;
-        db::start_grading(&mut conn, acc.run_id, "g", Isolation::Process).await?;
+        db::start_grading(&mut conn, acc.run_id, "g", Isolation::Isolated).await?;
         let problems = vec!["the tests couldn't all run: SyntaxError".to_owned()];
         let outcome = match kind {
             None => RunOutcome {
@@ -1114,7 +1114,7 @@ mod tests {
         let up = record_upload(&pool, a, "tree2", "k2", 1).await?;
         let settings = BuildSettings {
             platform: PlatformKind::Upload,
-            isolation: Isolation::Process,
+            isolation: Isolation::Isolated,
             egress: r#"{"mode":"deny"}"#.into(),
             submission: "{}".into(),
         };

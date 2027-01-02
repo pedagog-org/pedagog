@@ -405,7 +405,7 @@ mod tests {
         let e = Engine("podman".into());
         let deny = NetworkSpec::default();
         let args = e
-            .run_args("c", "img", Path::new("/tmp/res"), "process", &deny)
+            .run_args("c", "img", Path::new("/tmp/res"), "isolated", &deny)
             .join(" ");
         assert_eq!(
             args,
@@ -413,10 +413,10 @@ mod tests {
              --cap-add SETUID --cap-add SETGID --cap-add CHOWN --cap-add FOWNER \
              --cap-add DAC_OVERRIDE --cap-add KILL --security-opt no-new-privileges --user 0 \
              --cpus 1 --memory 1g --volume /tmp/res:/pedagog/results:z \
-             --entrypoint /pedagog/bin/run-tests img --code /pedagog/solution --isolation process"
+             --entrypoint /pedagog/bin/run-tests img --code /pedagog/solution --isolation isolated"
         );
         // Only `mode: allow` reaches the network.
-        let allow = e.run_args("c", "img", Path::new("/r"), "process", &NetworkSpec::Allow);
+        let allow = e.run_args("c", "img", Path::new("/r"), "isolated", &NetworkSpec::Allow);
         assert!(!allow.contains(&"none".to_string()));
     }
 

@@ -1525,7 +1525,7 @@ mod tests {
         let settings = row.settings.unwrap();
         assert_eq!(
             (settings.platform, settings.isolation),
-            (PlatformKind::Upload, Isolation::Process)
+            (PlatformKind::Upload, Isolation::Isolated)
         );
         assert_eq!(serde_json_like(&settings.egress), r#"{"mode":"deny"}"#);
 

@@ -169,9 +169,9 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_process_isolation_and_no_egress() {
+    fn defaults_are_isolated_and_no_egress() {
         let settings = RunSettings::of(&assignment(""));
-        assert_eq!(settings.isolation, Isolation::Process);
+        assert_eq!(settings.isolation, Isolation::Isolated);
         assert_eq!(settings.egress, Egress::Deny);
         let stored = settings.to_stored().unwrap();
         assert_eq!(stored.egress, r#"{"mode":"deny"}"#);

@@ -550,7 +550,7 @@ mod tests {
             image: "reg:5000/pedagog/assignments/ll:abc".into(),
             init_image: "localhost/pedagog/jobs-init:dev".into(),
             results_url: "http://garage/results?sig".into(),
-            isolation: Isolation::Process,
+            isolation: Isolation::Isolated,
             egress,
             deadline: Duration::from_secs(600),
             cpu: "1".into(),
@@ -582,7 +582,7 @@ mod tests {
                 "--code",
                 "/pedagog/solution",
                 "--isolation",
-                "process"
+                "isolated"
             ]
         );
         assert_eq!(c.env.clone().unwrap()[0].name, "PEDAGOG_RESULTS_URL");

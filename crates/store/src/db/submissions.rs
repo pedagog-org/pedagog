@@ -1353,7 +1353,7 @@ pub(crate) mod tests {
     /// Grade `run` (queued) with a score of `score` out of 10.
     async fn graded(pool: &PgPool, run: i64, score: f64) -> sqlx::Result<()> {
         let mut conn = pool.acquire().await?;
-        start_grading(&mut conn, run, "job", Isolation::Process).await?;
+        start_grading(&mut conn, run, "job", Isolation::Isolated).await?;
         finish_run(
             pool,
             run,
@@ -1442,7 +1442,7 @@ pub(crate) mod tests {
         let build = current_build(&pool, "ll", "img-a").await?;
         let s1 = submit(&pool, "s1", build).await?;
         let mut conn = pool.acquire().await?;
-        start_grading(&mut conn, s1.run_id, "job", Isolation::Process).await?;
+        start_grading(&mut conn, s1.run_id, "job", Isolation::Isolated).await?;
         let prof = crate::db::accounts::upsert_user(&pool, "prof@ufl.edu", "").await?;
         let sub = get_submission(&pool, s1.submission_id).await?.unwrap();
         assert_eq!(
@@ -2023,7 +2023,7 @@ pub(crate) mod tests {
         submit(&pool, "s1", build).await?;
         let second = submit(&pool, "s1", build).await?;
         let mut conn = pool.acquire().await?;
-        start_grading(&mut conn, second.run_id, "job", Isolation::Process).await?;
+        start_grading(&mut conn, second.run_id, "job", Isolation::Isolated).await?;
         let c = counts(&pool, a, "s1").await?;
         assert_eq!(
             (c.submission_id, c.rule),
@@ -2346,8 +2346,8 @@ pub(crate) mod tests {
         );
 
         let mut conn = pool.acquire().await?;
-        assert!(start_grading(&mut conn, acc.run_id, "grade-1", Isolation::Process).await?);
-        assert!(!start_grading(&mut conn, acc.run_id, "grade-1", Isolation::Process).await?);
+        assert!(start_grading(&mut conn, acc.run_id, "grade-1", Isolation::Isolated).await?);
+        assert!(!start_grading(&mut conn, acc.run_id, "grade-1", Isolation::Isolated).await?);
         assert_eq!(grading_in_flight(&pool).await?.len(), 1);
         assert!(finish_run(&pool, acc.run_id, &graded).await?);
         assert!(!finish_run(&pool, acc.run_id, &RunOutcome::default()).await?);
@@ -2355,7 +2355,7 @@ pub(crate) mod tests {
         let run = get_run(&pool, acc.run_id).await?.unwrap();
         assert_eq!(run.status, RunStatus::Graded);
         assert_eq!((run.score, run.total), (Some(7.5), Some(10.0)));
-        assert_eq!(run.isolation, Some(Isolation::Process));
+        assert_eq!(run.isolation, Some(Isolation::Isolated));
         assert!(grading_in_flight(&pool).await?.is_empty());
         Ok(())
     }
@@ -2477,7 +2477,7 @@ pub(crate) mod tests {
         let build = current_build(&pool, "ll", "img-a").await?;
         let acc = submit(&pool, "s1", build).await?;
         let mut conn = pool.acquire().await?;
-        start_grading(&mut conn, acc.run_id, "g", Isolation::Process).await?;
+        start_grading(&mut conn, acc.run_id, "g", Isolation::Isolated).await?;
         let graded = RunOutcome {
             score: Some((5.0, 10.0)),
             results: Some("{}"),
