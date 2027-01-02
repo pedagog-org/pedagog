@@ -1,8 +1,8 @@
 # Manual grading: a rubric that staff score, and the page they do it on
 
 - **Status:** decided, except the parser for `show: file::function` (a dependency question, asked before
-  step 5 starts) and which step carries the rubric-change choices (see Steps). Q1 decided 2027-01-02 in #295, Q2–Q9 in #296, rubric paths in #290 (map #286); each
-  is under its question. Nothing here is implemented in Pedagog.
+  step 5 starts). Q1 decided 2027-01-02 in #295, Q2–Q9 in #296, rubric paths in #290 (map #286); each
+  is under its question. A rubric change is a normal upload (2027-01-02, asked after #307). Nothing here is implemented in Pedagog.
 - **What exists:** a prototype (`prototype/grading/rubric.py`), two rubrics (`prototype/grading/m1/rubric.yml`
   and the one in `prototype/grading/sorting/assignment.yml`), cases in `tests/rubric-cases.yaml`, and a
   working mockup of the page (`screens/5-milestone-staff.png`, `screens/source/Grading.dc.html`).
@@ -186,8 +186,9 @@ It's the page with the panels: panels above or to the left, the rubric below or 
 
 ## Design
 
-- **The rubric is part of the file, and its own version.** It's kept apart from the image, so changing only
-  the rubric or its guidance doesn't rebuild, regrade, or mark results outdated.
+- **The rubric is part of the file, and a change to it is a normal upload** (#296; 2027-01-02, asked
+  after #307). It builds like any change to `assignment.yml`. The range-change choices come before the
+  build starts (see "Rubric changes after grading starts").
   Dates, limits and policies are already edited online, without an upload (see map #286).
 - **What's saved:** a score and comment per submission and item path, with who and when, and a row per
   submission that says whether it's a draft. Changes go in `submission_history`. Migration 0037, or 0038
@@ -228,7 +229,8 @@ It's the page with the panels: panels above or to the left, the rubric below or 
   - **Back to draft, flagged:** the submission reopens, with a marker on the item (`range changed 5 → 4:
     review`).
   - **Leave as is:** only when every score still fits the new range.
-- **When:** a popup at upload, before the build starts. Cancelling it cancels the build.
+- **When:** a popup at upload, before the build starts (a rubric change is a normal upload, which
+  builds; 2027-01-02, asked after #307). Cancelling it cancels the build.
   - **hammer:** a terminal prompt with the same choices and preview.
   - **A non-interactive run** is refused, with help to pass `--rubric-changes map|draft|leave`.
 
@@ -240,10 +242,10 @@ All decided: Q1 on 2027-01-02 in #295, Q2–Q9 on 2027-01-02 in #296 (map #286).
   They already regrade and submit for students (see What exists today, and map #286).
   **Default:** yes, scores and comments. The same question as Q5 in the panels plan.
   - **Decided (2027-01-02, #295):** yes, within grading. Graders write scores and comments. They still
-    don't change assignments, policies, release or members, and students see nothing until an
-    instructor releases. Every score and comment records who wrote it and when. ARCHITECTURE's roles
-    table is fixed to match. Rejected: a per-course switch; grader scores pending an instructor's
-    approval.
+    don't change assignments, policies, release or members, and students see no manual scores or
+    comments until an instructor releases. Every score and comment records who wrote it and when.
+    ARCHITECTURE's roles table lists only what graders already do; these join it when they ship.
+    Rejected: a per-course switch; grader scores pending an instructor's approval.
 - **Q2. What if another submission counts later?** The score was for the earlier one. **Default:** it stays
   there. The new one starts with those scores as a draft, and says where they came from.
   - **Decided (2027-01-02, #296), changed:** graded from scratch, for now. The earlier submission keeps
@@ -299,6 +301,8 @@ only a rubric, like a presentation, waits for assignments with nothing to build 
 - **Groups as headings with no points.** A group that checks its total catches a changed item.
 - **"Best 2 of 3", or a cap on extra credit.** Wait for an assignment that needs one.
 - **Brackets at the ends of a level's range** on the bar. One short tick says it with less.
+- **The rubric as its own version,** changed without a build, a regrade or outdated results. A rubric
+  change is a normal upload instead (2027-01-02, asked after #307).
 
 ## Steps
 
@@ -306,8 +310,11 @@ One PR each, in order. Ask before starting one.
 
 1. **Read and check a rubric** (`feat/rubric-core`), with `hammer rubric check`.
    - **Tests:** every case in `tests/rubric-cases.yaml`.
-2. **Save scores** (`feat/staff-scores`): the migration, endpoints, history, totals, the export, the draft
-   state, and refusing a rubric without `which_attempt_counts: latest` (at upload and online).
+2. **Save scores, and the rubric in uploads** (`feat/staff-scores`): the migration, endpoints, history,
+   totals, the export, the draft state, `scoring:` added to #278's known top-level keys (#294), and
+   refusing a rubric without `which_attempt_counts: latest` (at upload and online). The rubric-change choices come with it (#296 Q5; 2027-01-02, asked after #307):
+   the upload page's popup before the build starts (cancelling cancels the build), hammer's prompt, and
+   the refusal of a non-interactive run with help for `--rubric-changes map|draft|leave`.
    - **Tests:** who can do what. Nothing staff-only in a student's reply. The migration down and up.
 3. **The grading page** (`feat/web-grading`): the rubric, the bar, comments, keys, drafts.
    - **Tests:** each behavior under The page, by keyboard alone, and at phone width.
@@ -317,9 +324,6 @@ One PR each, in order. Ask before starting one.
    Rust. Ask about the parser dependency before starting.
 6. **Guidance as Markdown,** with the renderer that panels need (Q10 there). Plain text until then.
 7. **Adjust members,** with teams.
-
-**Not placed yet:** which step carries the rubric-change choices (the upload popup, hammer's prompt and
-`--rubric-changes`, #296 Q5). Open.
 
 Words for `GLOSSARY.md`: rubric, level, guidance, saved comment, staff score. "Rubric item" already means a
 part of a test, so decide what to call each.
