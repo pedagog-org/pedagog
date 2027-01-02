@@ -5,8 +5,9 @@
   #286 (#287–#293; see "Decisions from the map"). Nothing here is implemented in Pedagog.
 - **What exists:** a prototype (`prototype/grading/samples.py`) and a complete example
   (`prototype/grading/sorting/`). `tests/samples-cases.yaml` has the cases, judged on results that
-  pedagog-pytest really gave (`tests/results/`). The prototype and cases still write part paths with
-  dots; the decided separator is `/` (#290).
+  pedagog-pytest really gave (`tests/results/`). They stay as handed over: the prototype and cases still
+  write part paths with dots (the decided separator is `/`, #290), and the Python tests are the
+  handoff's record, never run in CI (#310).
 - **Checked against:** pedagog `13a11b7` (2027-01-01).
 - **Rechecked against:** pedagog `c6f30a7` (2027-01-01) in #303. What main says otherwise is corrected in
   place and marked *(corrected in #303)* or *(added in #303)*; nothing else changed.
@@ -314,14 +315,20 @@ One PR each, in order. Ask before starting one.
 
 1. **The judge** (`feat/validation-samples-core`): samples and results in, problems and warnings out, with
    `/` paths, `cannot_submit` and the warnings above.
-   - **Tests:** every case in `tests/samples-cases.yaml`, on `tests/results/`, their paths written with
-     `/`.
+   - **Tests** (#310): inline Rust tests beside `results::judge`, reading `crates/core/testdata/samples/`
+     (`samples-cases.yaml` and `results/sorting|subspaces/*.yaml`): every case, its paths switched to `/`
+     as it's ported.
 2. **Unknown blocks are errors:** dropped. #278's step 2 owns it (#294).
 3. **Running samples** (`feat/validation-samples`): the schema, with `validation:` added to #278's
    known top-level keys, intake cutting each sample's archive
    into `samples/`, the `validation_runs` table and one Job per sample through `fetch-context`, the
    submission rules, the implied starter, cross-check on every sample when it's on, the build's rolled-up
    status and the reference.
+   - **A migration** (`validation_runs`, `run_queue.validation_run_id`), and the store test
+     `migration_numbers_are_unique` if not already added. Plans don't claim numbers; each PR takes the
+     next free one when it's rebased onto main just before merging (#309).
+   - **Depends on #263's isolation rename** (CHECK `process` → `isolated`), which lands before the
+     samples' cross-check (#309).
    - **The solution leaves the grading image** (#291).
    - **The storage sweep** learns the `samples/` prefix and deletes `results/validation/` leftovers
      (#293).
