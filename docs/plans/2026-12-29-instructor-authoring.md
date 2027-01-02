@@ -1,7 +1,8 @@
 # Instructor authoring: `hammer new`, YAML autocomplete, local tests, installing hammer, docs, and a language server
 
-- **Status:** draft, revised with the answers of 2026-12-31 and 2027-01-01 (Decisions).
-  Nothing here is implemented.
+- **Status:** draft, revised with the answers of 2026-12-31 and 2027-01-01 (Decisions), and
+  amended on 2027-01-02 to follow map decisions #288 and #294 (Amendments). Nothing here is
+  implemented.
 - **Two phases:**
   - Phase 1 ships first: `hammer new`, the JSON Schema, `hammer test` (with `--open`),
     `hammer test --server`, releases, `docs/authoring/`, and a thin VS Code extension that
@@ -224,7 +225,7 @@ phase 2: hammer lsp ◄─ the same extension (+ language client, commands), Neo
   info: "C and C++: unit tests and I/O tests"
   template: versions/1/template/              # what `hammer new` copies
   schemas:
-    options: versions/1/options.schema.json   # testing.framework.options
+    options: versions/1/options.schema.json   # environment.framework.options
     files:
       tests/io/cases.yaml: versions/1/cases.schema.json
   ```
@@ -358,6 +359,8 @@ phase 2: hammer lsp ◄─ the same extension (+ language client, commands), Neo
 - **Unknown keys at the top level and in `environment:`:** the schema refuses them
   (`additionalProperties: false`). New uploads refuse them too, with did-you-mean, using the
   schema's property list, while stored uploads rebuild as they are (Q1, decided).
+  `validation:`, `scoring:` and `page:` join the known keys when the features behind them ship
+  (#294, #297; see Amendments).
 - **The schema matches where it can:**
   - `session:`/`snapshot:`/`policy.workspace` only on workspace assignments, as `if kind =
     upload then session: false`;
@@ -388,8 +391,10 @@ phase 2: hammer lsp ◄─ the same extension (+ language client, commands), Neo
     these;
   - **`environment.platform.params`:** per (OS, kind), `if os = … and kind = … then
     params: {…}`, from the platform recipe's `ParamDef`s (types, `values`, `regex`,
-    defaults, `info`, and for runtime params, `label` and `group`);
-  - **`testing.framework`:** an `enum` of every helper's `<id>:<major>`, with its `info`;
+    defaults, `info`, and for runtime params, `label` and `group`). `platform` also takes a
+    string short form, `platform: upload` for `{ kind: upload }`; the map form stays for
+    params (#288);
+  - **`environment.framework`:** an `enum` of every helper's `<id>:<major>`, with its `info`;
   - **framework options:** `if framework.id = X then options: <X's options.schema.json>`,
     inlined under `$defs`. A framework with no options schema gets `{type: object}`.
 - **Tests:** a fixture store gives the expected enums and conditionals; the real recipes'
@@ -460,7 +465,7 @@ phase 2: hammer lsp ◄─ the same extension (+ language client, commands), Neo
   - an `assignment.yml` with a `course.yml` at or above it, or with an assignment's
     top-level keys (`id` and `environment`, `testing` or `files`);
   - `tests/io/cases.yaml`, and other paths a framework's `schemas.files` names, inside such
-    an assignment; the framework comes from its `assignment.yml`'s `testing.framework`.
+    an assignment; the framework comes from its `assignment.yml`'s `environment.framework`.
 - **Schemas in memory:**
   - registered with Red Hat YAML's schema-contributor API
     (`registerContributor`), under a `pedagog-schema://` scheme that the extension answers
@@ -1056,6 +1061,24 @@ other editors keep their one-time setting, and the server reuses it.
 - **Q38 (new):** JetBrains uses the IDE's own per-project mapping in `.idea/`, and the docs
   show the one-time setup. JetBrains only; VS Code stays zero-config through the
   extension.
+
+## Amendments (2027-01-02, from map #286)
+
+These follow map decisions #288 and #294; nothing else changed.
+
+- **`framework` moves under `environment` (#288).** Schema paths and the framework-options
+  conditional are `environment.framework`; `options.schema.json` maps to
+  `environment.framework.options`. `testing:` stays, holding only `isolation` and
+  `cross_check`. `testing.framework` gets no alias (#294 Q5).
+- **`platform` accepts a string short form (#288):** `platform: upload` for `{ kind: upload }`.
+- **`validation:`, `scoring:` and `page:` become known top-level keys (#294, #297) only when
+  the features behind them ship:** the validation-samples, manual-grading and panels steps
+  that add each key add it to the known list (panels step 3 adds `page:`; clarified
+  2027-01-02, asked after #307). Step 2 doesn't list them. This
+  plan's step 2 owns refusing unknown keys; the validation-samples plan's `fix/unknown-blocks`
+  step is dropped as a duplicate.
+- **Recognising `assignment.yml` by its top-level keys still works:** `id` and one of
+  `environment`, `testing` or `files`.
 
 ## Open questions
 
