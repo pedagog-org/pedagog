@@ -64,6 +64,20 @@ for your team" card (an ad for Coder) on the Welcome page.
 
 **`/home/student/workspace`** — sets the default open folder.
 
+The Welcome page's walkthroughs stay: with nothing opening at start, students reach them
+only through Help > Welcome.
+
+### Pedagog's logo in the workbench
+
+The image replaces VS Code's own mark, files the built `workbench.css` links to:
+`out/media/code-icon.svg` (the Welcome tab's icon, the title bar's, and four more) and
+`letterpress-*.svg` (the empty editor's watermark, one per theme). The icon comes in the
+dark theme's colours, with `code-icon-light.svg` for light themes through rules appended to
+`workbench.css` (`.monaco-workbench.vs` and `.hc-light`, the element VS Code puts the
+theme's class on). It follows VS Code's theme, not the OS's as the favicon
+(`--app-icon`) does. The build fails if `workbench.css` no longer has exactly the rules
+the step covers.
+
 ### Flags we considered but do not use
 
 | Flag | Reason not used |
