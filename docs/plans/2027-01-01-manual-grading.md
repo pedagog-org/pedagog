@@ -190,10 +190,9 @@ It's the page with the panels: panels above or to the left, the rubric below or 
   build starts (see "Rubric changes after grading starts").
   Dates, limits and policies are already edited online, without an upload (see map #286).
 - **What's saved:** a score and comment per submission and criterion path, with who and when, and a row per
-  submission that says whether it's a draft. Changes go in `submission_history`. Migration 0037, or 0038
-  after panels.
-  Panels claims 0037 too, and #263, the storage sweep and instructor authoring plan migrations as well
-  (see map #286).
+  submission that says whether it's a draft. Changes go in `submission_history` (new kinds need the
+  migration, since its `kind` has a CHECK list). In a migration; plans don't claim numbers, and each PR
+  takes the next free one when it's rebased onto main just before merging (#309).
 - **Checked by the server:** the path exists, and the score is from 0 to the most it can earn.
 - **Who writes** (#295): instructors and graders write scores and comments, and every score and comment
   records who wrote it and when. Graders still don't change assignments, policies, release or members.
@@ -208,12 +207,30 @@ It's the page with the panels: panels above or to the left, the rubric below or 
   - A later counting submission is graded from scratch, for now (Q2). The earlier submission keeps its
     scores.
 - **Totals:** tests plus staff, shown apart as well: "Tests 30 / 32 · Staff 8 / 8". Until staff are done,
-  students see "Staff grading: not graded yet".
+  students see "Staff grading: not graded yet". See "Export and results pages".
 - **Late work** (#296 Q6): shown as late, with nothing taken off. Penalties get their own plan.
 - **Files:** a viewer for text comes first, as plain text, read-only, from the stored submission.
   `show` picks the file. Images and PDFs can share what panels use.
 - **hammer:** `hammer rubric check <file>`, and `hammer grade show|set` with the same permissions.
-  `export.csv` gains the staff total, and each criterion with `?criteria`.
+
+## Export and results pages (decided 2027-01-02, #308)
+
+- **`export.csv`'s four stage columns stay test-only.** Staff scores get their own columns:
+
+  ```
+  …,everything (32),staff (18),staff_status,total (50),counted_at,…
+  ```
+
+  - `staff_status`: `not graded | draft | finished | released`.
+  - `staff` is blank until staff grading is finished.
+  - `total` = `everything` + `staff`, filled once staff grading is finished.
+- **`?criteria`** adds a column per criterion (path and max, e.g. `code/names (5)`, `compare (+5)`), like
+  `?tests`. Off by default.
+- **Results pages:**
+  - the staff list gets Staff (score with ✓, "draft (n to grade)", or —) and Total columns;
+  - students see "Staff grading: not graded yet" until release, then Staff and Total.
+- **An assignment with no environment** (#298) shows and exports staff columns only, with no test or
+  stage columns.
 
 ## Rubric changes after grading starts (decided 2027-01-02, #296 Q5)
 
@@ -306,6 +323,8 @@ only a rubric, like a presentation, is unblocked by #298: `environment` becomes 
   `after_publish`), and `scoring.manual.visibility: { rubric: after_publish }` to hide the rubric. Not
   for now: the rubric is always shown and scores and comments appear on release (2027-01-02, addendum
   on #296).
+- **Folding staff scores into `after_release` and `everything`; always including the criterion columns;
+  a Staff column with no Total; empty test columns for assignments with no environment** (#308).
 - **The rubric as its own version,** changed without a build, a regrade or outdated results. A rubric
   change is a normal upload instead (2027-01-02, asked after #307).
 
@@ -314,16 +333,20 @@ only a rubric, like a presentation, is unblocked by #298: `environment` becomes 
 One PR each, in order. Ask before starting one.
 
 1. **Read and check a rubric** (`feat/rubric-core`), with `hammer rubric check`.
-   - **Tests:** every case in `tests/rubric-cases.yaml`.
-2. **Save scores, and the rubric in uploads** (`feat/staff-scores`): the migration, endpoints, history,
-   totals, the export, the draft state, `scoring:` added to #278's known top-level keys (#294), and
+   - **Tests** (#310): inline Rust tests reading `crates/core/testdata/rubric/rubric-cases.yaml`, every
+     case, switched to the new spellings (`criteria:`, `/` paths) as it's ported. The Python copies stay
+     in the handoff as its record and never run in CI.
+2. **Save scores, and the rubric in uploads** (`feat/staff-scores`): the migration, and the store test
+   `migration_numbers_are_unique` if not already added (#309); endpoints, history, totals, the export's
+   staff columns and `?criteria` (#308), the draft state, `scoring:` added to #278's known top-level keys (#294), and
    refusing a rubric without `which_attempt_counts: latest` (at upload and online). The rubric-change choices come with it (#296 Q5; 2027-01-02, asked after #307):
    the upload page's popup before the build starts (cancelling cancels the build), hammer's prompt, and
    the refusal of a non-interactive run with help for `--rubric-changes map|draft|leave`.
    - **Tests:** who can do what. Nothing staff-only in a student's reply. The migration down and up.
 3. **The grading page** (`feat/web-grading`): the rubric, the bar, comments, keys, drafts.
    - **Tests:** each behavior under The page, by keyboard alone, and at phone width.
-4. **What students see** (`feat/web-staff-scores`): the rubric, then scores and comments on release.
+4. **What students see** (`feat/web-staff-scores`): the rubric, then scores and comments on release;
+   the results pages' Staff and Total columns, staff only without an environment (#308).
 5. **Files** (`feat/web-submission-files`): the viewer, then `show`, then functions in Python, C, C++ and
    Rust. Ask about the parser dependency before starting.
 6. **Guidance as Markdown,** with the renderer that panels need (Q10 there). Plain text until then.
