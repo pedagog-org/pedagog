@@ -359,8 +359,8 @@ phase 2: hammer lsp ◄─ the same extension (+ language client, commands), Neo
 - **Unknown keys at the top level and in `environment:`:** the schema refuses them
   (`additionalProperties: false`). New uploads refuse them too, with did-you-mean, using the
   schema's property list, while stored uploads rebuild as they are (Q1, decided).
-  `validation:` and `scoring:` join the known keys when the features behind them ship (#294;
-  see Amendments).
+  `validation:`, `scoring:` and `page:` join the known keys when the features behind them ship
+  (#294, #297; see Amendments).
 - **The schema matches where it can:**
   - `session:`/`snapshot:`/`policy.workspace` only on workspace assignments, as `if kind =
     upload then session: false`;
@@ -1071,9 +1071,10 @@ These follow map decisions #288 and #294; nothing else changed.
   `environment.framework.options`. `testing:` stays, holding only `isolation` and
   `cross_check`. `testing.framework` gets no alias (#294 Q5).
 - **`platform` accepts a string short form (#288):** `platform: upload` for `{ kind: upload }`.
-- **`validation:` and `scoring:` become known top-level keys (#294) only when the features
-  behind them ship:** the validation-samples and manual-grading steps that add each key add it
-  to the known list (clarified 2027-01-02, asked after #307). Step 2 doesn't list them. This
+- **`validation:`, `scoring:` and `page:` become known top-level keys (#294, #297) only when
+  the features behind them ship:** the validation-samples, manual-grading and panels steps
+  that add each key add it to the known list (panels step 3 adds `page:`; clarified
+  2027-01-02, asked after #307). Step 2 doesn't list them. This
   plan's step 2 owns refusing unknown keys; the validation-samples plan's `fix/unknown-blocks`
   step is dropped as a duplicate.
 - **Recognising `assignment.yml` by its top-level keys still works:** `id` and one of
