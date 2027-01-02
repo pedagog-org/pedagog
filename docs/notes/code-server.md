@@ -41,6 +41,7 @@ code-server \
   --disable-file-uploads \
   --disable-update-check \
   --disable-workspace-trust \
+  --disable-getting-started-override \
   /home/student/workspace
 ```
 
@@ -58,7 +59,24 @@ versioned; in-container updates are not permitted.
 opening an untrusted folder. Removes friction without a meaningful security tradeoff in a
 container environment.
 
+**`--disable-getting-started-override`** — leaves out code-server's "Deploy code-server
+for your team" card (an ad for Coder) on the Welcome page.
+
 **`/home/student/workspace`** — sets the default open folder.
+
+The Welcome page's walkthroughs stay: with nothing opening at start, students reach them
+only through Help > Welcome.
+
+### Pedagog's logo in the workbench
+
+The image replaces VS Code's own mark, files the built `workbench.css` links to:
+`out/media/code-icon.svg` (the Welcome tab's icon, the title bar's, and four more) and
+`letterpress-*.svg` (the empty editor's watermark, one per theme). The icon comes in the
+dark theme's colours, with `code-icon-light.svg` for light themes through rules appended to
+`workbench.css` (`.monaco-workbench.vs` and `.hc-light`, the element VS Code puts the
+theme's class on). It follows VS Code's theme, not the OS's as the favicon
+(`--app-icon`) does. The build fails if `workbench.css` no longer has exactly the rules
+the step covers.
 
 ### Flags we considered but do not use
 
@@ -161,12 +179,17 @@ duplicated here. Machine settings are only for settings that have no policy equi
 {
   "extensions.autoUpdate": false,
   "extensions.autoCheckUpdates": false,
-  "workbench.startupEditor": "readme",
+  "workbench.startupEditor": "none",
   "workbench.secondarySideBar.defaultVisibility": "hidden",
   "workbench.tips.enabled": false,
   "workbench.welcomePage.walkthroughs.openOnInstall": false
 }
 ```
+
+`pedagog-start` sets `workbench.startupEditor` at each session's start: `readme` when
+the workspace has a README (a file whose name starts with `readme`, any case, as VS Code
+looks), else `none`. VS Code's `readme` alone would open the Welcome page when there's no
+README.
 
 ### What students can still change
 
