@@ -1,0 +1,108 @@
+# Whole validations: every sample of an upload judged together, on results/<suite>/, with the
+# assignment's warnings and its reference. Ported from the handoff's test_grading.py (the first
+# four), then added in pedagog.
+#
+# `validation:` is the block as written (left out: the upload has none); `from:` reads it from a
+# file here instead. `starter:` says whether the upload has ./starter/ (implied when not listed).
+# `errors` are "<folder>: <problem>" (or the assignment's own problems) and `warnings` are each
+# sample's ("<folder>: <warning>"), then the assignment's. Every line has to come up, in order.
+
+- name: the handoff's complete example
+  suite: sorting
+  from: sorting.yml
+  starter: true
+  errors: []
+  warnings:
+    - "no sample fails pure"
+    - "no sample passes everything at full marks, extra credit included; the closest, ./samples/with-counted-extra/ (110/110), missed pure"
+  reference: ./solution/
+
+- name: without validation, the solution has to pass
+  suite: sorting
+  starter: false
+  errors: []
+  warnings:
+    - "no sample fails sort, empty, key, pure"
+    - "the closest, ./solution/ (100/100), missed key, pure"
+    - "no sample checks the points. ./solution/ scored 100/100\nhelp: to keep it that way, add `score: 100/100`"
+  reference: ./solution/
+
+- name: a test nobody passes
+  suite: subspaces
+  validation:
+    - {path: ./samples/wrong-det-sign/, expect: fail, except: [subspaces, cramer/singular], score: 27/32}
+  starter: false
+  errors: []
+  warnings:
+    - "no sample passes det, cramer"
+    - "no sample fails subspaces"
+    - "the closest, ./samples/wrong-det-sign/ (27/32), missed det, cramer/two/solution, cramer/three/solution"
+  reference: null
+
+- name: a sample that gets the wrong score fails the build
+  suite: sorting
+  validation:
+    - {path: ./solution/, score: 100/100}
+    - {path: ./samples/with-bonus/, score: 110/100}
+  starter: false
+  errors: ["./samples/with-bonus/: expected 110/100, got 105/100"]
+  warnings:
+    - "no sample fails sort, empty, key, pure"
+    - "no scored sample earns the extra credit in key"
+    - "the closest, ./samples/with-bonus/ (105/100), missed key"
+  reference: ./solution/
+
+- name: the starter is implied when it isn't listed, and what it fails counts
+  suite: sorting
+  starter: true
+  errors: []
+  warnings:
+    - "no sample fails key, pure"
+    - "the closest, ./solution/ (100/100), missed key, pure"
+    - "no sample checks the points. ./solution/ scored 100/100"
+  reference: ./solution/
+  samples: [./solution/, ./starter/]
+
+- name: every subspaces sample does as it should
+  suite: subspaces
+  validation:
+    - {path: ./solution/, score: 34/32}
+    - {path: ./starter/, expect: fail, score: 0/32}
+    - {path: ./samples/one-null-vector/, except: [subspaces/bases/a/null, subspaces/bases/b/null, subspaces/bases/d/null]}
+    - {path: ./samples/rounded-det/}
+    - {path: ./samples/rounds-solution/, except: [cramer/two/solution], score: 33/32}
+    - {path: ./samples/rref-changes-input/, expect: {det: pass, cramer: pass, subspaces: fail}}
+    - {path: ./samples/wrong-det-sign/, expect: fail, except: [subspaces, cramer/singular]}
+    - {path: ./samples/syntax-error/, expect: cannot_run}
+  starter: true
+  errors: []
+  warnings: []
+  reference: ./solution/
+
+- name: without a solution, the reference is the first sample that passes every test
+  suite: subspaces
+  validation:
+    - {path: ./samples/rref-changes-input/, expect: {det: pass, cramer: pass, subspaces: fail}}
+    - {path: ./samples/rounded-det/}
+  starter: false
+  errors: []
+  warnings:
+    - "no sample fails det, cramer"
+    - "no sample checks the points. ./samples/rref-changes-input/ scored 32.5/32"
+  reference: ./samples/rounded-det/
+
+- name: the implied starter's warnings are its own
+  suite: sorting
+  validation:
+    - {path: ./solution/, score: 100/100}
+    - {path: ./samples/broken-extra/, except: [key], score: 100/110}
+    - {path: ./samples/with-counted-extra/, score: 110/110}
+    - {path: ./samples/with-bonus/, score: 105/100}
+  starter: true
+  starter_results: solution
+  errors: []
+  warnings:
+    - "./starter/: the starter passes every test"
+    - "no sample fails sort, empty, pure"
+    - "the closest, ./samples/with-counted-extra/ (110/110), missed pure"
+  reference: ./solution/

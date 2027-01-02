@@ -15,4 +15,5 @@ pub mod session;
 pub mod store;
 pub mod submission;
 pub mod toolchain;
+pub mod validation;
 pub mod yank;

@@ -126,8 +126,8 @@ validation:
 **Warnings**
 
 - **No sample passes a test.** A test nobody has ever passed may be impossible.
-- **No sample fails a test** *(Q2)*. A test that never fails may check nothing. Samples that fail
-  everything, like the starter, don't count.
+- **No sample fails a test** *(Q2; revised 2027-01-02)*. A test that never fails may check nothing. Every
+  sample counts, the starter and samples that earn no points included.
 - **No scored sample earns some extra credit** *(Q3)*. With only the solution scored, 100/100 passes and
   the extra credit is never checked.
 - **No sample passes everything at full marks, extra credit included** *(added 2027-01-02, #294)*. It
@@ -260,6 +260,8 @@ All decided 2027-01-02 in #294.
 - **Q2. A warning when no sample fails a test?** A test that never fails may check nothing. Ignore samples
   that fail everything, such as the starter, or it never comes up. **Default:** yes.
   - **Decided (2027-01-02, #294):** yes. Samples that fail everything don't count.
+  - **Revised (2027-01-02, asked in #313):** every sample counts, the starter and samples that earn no
+    points included.
 - **Q3. A warning when no scored sample earns some extra credit?** With only the solution scored,
   100/100 passes and the extra credit is never checked. **Default:** yes.
   - **Decided (2027-01-02, #294):** yes. Also new: a warning when no sample passes everything at full

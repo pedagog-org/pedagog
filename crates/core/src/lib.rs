@@ -7,6 +7,7 @@ pub mod names;
 pub mod python;
 pub mod recipe;
 pub mod results;
+pub mod samples;
 pub mod snapshot;
 pub mod terminals;
 pub mod text;

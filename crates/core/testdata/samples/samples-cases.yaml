@@ -1,0 +1,81 @@
+# Sample submissions as data, judged on results the real pedagog-pytest gave, in results/<suite>/.
+# Ported from docs/plans/2027-01-01-panels-handoff/tests/samples-cases.yaml, with part paths
+# written with `/` (#290). `sorting` is the handoff's prototype/grading/sorting; `subspaces` is
+# examples/subspaces-python, with samples made for this.
+#
+# `says: []` means the sample does what it should. Otherwise every line has to come up, in order,
+# as part of a problem (a mistake in the sample itself is one problem). `warns` is the same for
+# the sample's own warnings. A sample's results are results/<suite>/<its folder, `/` as `-`>.yaml;
+# `results:` names another file, and `run:` says the run didn't get that far:
+# `{refused: <rule>}`, `accepted` or `{disagreed: <report>}`. `implied: <folder>` is the starter
+# pedagog adds when `validation:` doesn't list it.
+
+# ---- one result for everything, and exceptions
+- {suite: subspaces, sample: {path: ./solution/}, says: []}
+- {suite: subspaces, sample: {path: ./starter/, expect: fail}, says: []}
+- {suite: subspaces, sample: {path: ./samples/one-null-vector/, expect: pass, except: [subspaces/bases/a/null, subspaces/bases/b/null, subspaces/bases/d/null]}, says: []}
+- suite: subspaces        # one exception left out
+  sample: {path: ./samples/one-null-vector/, expect: pass, except: [subspaces/bases/a/null, subspaces/bases/b/null]}
+  says: ["subspaces/bases/d/null/count: expected pass, got fail"]
+- suite: subspaces        # it's right for c, where one vector is the answer
+  sample: {path: ./samples/one-null-vector/, expect: pass, except: ["subspaces/bases/*/null"]}
+  says: ["subspaces/bases/c/null: expected fail, got pass"]
+- {suite: subspaces, sample: {path: ./samples/wrong-det-sign/, expect: fail, except: [subspaces, cramer/singular]}, says: []}
+- {suite: sorting, sample: {path: ./samples/broken-extra/, expect: pass, except: [key]}, says: []}
+- {suite: sorting, sample: {path: ./solution/, expect: pass, except: [nope]}, says: [no test or part is called nope]}
+
+# ---- a list of results
+- {suite: subspaces, sample: {path: ./samples/rref-changes-input/, expect: {det: pass, cramer: pass, subspaces: fail}}, says: []}
+- {suite: subspaces, sample: {path: ./samples/rref-changes-input/, expect: {det: pass, subspaces: fail}}, says: [cramer isn't listed]}
+- {suite: subspaces, sample: {path: ./samples/rounds-solution/, expect: {cramer/two/shape: pass, cramer/two/solution: fail}, unlisted: ignore}, says: []}
+- suite: subspaces        # listing a part doesn't cover the ones beside it
+  sample: {path: ./samples/rounds-solution/, expect: {det: pass, subspaces: pass, cramer/two/shape: pass, cramer/two/solution: fail}}
+  says: ["not listed: cramer"]
+- {suite: subspaces, sample: {path: ./samples/wrong-det-sign/, expect: {cramer/single: pass}, unlisted: ignore}, says: [no test or part is called cramer/single]}
+
+# ---- scores, with both kinds of extra credit
+- {suite: sorting, sample: {path: ./solution/, score: 100/100}, says: []}
+- {suite: sorting, sample: {path: ./samples/with-counted-extra/, score: 110/110}, says: []}
+- {suite: sorting, sample: {path: ./samples/with-bonus/, score: 105/100}, says: []}
+- {suite: sorting, sample: {path: ./samples/with-bonus/, score: 110/100}, says: ["expected 110/100, got 105/100"]}
+
+# ---- tests that can't run
+- {suite: sorting, sample: {path: ./samples/syntax-error/, expect: cannot_run}, says: []}
+- {suite: sorting, sample: {path: ./samples/syntax-error/}, says: [the tests couldn't run]}
+- {suite: sorting, sample: {path: ./solution/, expect: cannot_run}, says: [the tests ran]}
+
+# ---- mistakes in the sample itself (pedagog's words, rustc-style, in place of the handoff's)
+- {suite: sorting, sample: {path: ./solution/, expect: passes}, says: ["`expect: passes` isn't something a sample can get"]}
+- {suite: sorting, sample: {path: ./solution/, expect: {sort: ok}}, says: ["`sort: ok` isn't a result"]}
+- {suite: sorting, sample: {path: ./solution/, exept: [key]}, says: ["unknown key `exept`"]}
+- {suite: sorting, sample: {path: ./solution/, unlisted: ignore}, says: ["`unlisted` goes with a result for each test"]}
+- {suite: sorting, sample: {path: ./samples/syntax-error/, expect: cannot_run, score: 0/100}, says: ["a sample that can't run has no score"]}
+
+# ---- added in pedagog: paths with dots, the submission rules (#294), cross-check and the starter (#289)
+- suite: subspaces        # dots are ids' own, so the handoff's spelling names nothing
+  sample: {path: ./samples/rounds-solution/, expect: {cramer.two.shape: pass}, unlisted: ignore}
+  says: ["no test or part is called cramer.two.shape\nhelp: part paths put `/` between ids: did you mean `cramer/two/shape`?"]
+- {suite: sorting, sample: {path: ./solution/, except: [keys]}, says: ["no test or part is called keys\nhelp: did you mean `key`?"]}
+- {suite: sorting, sample: {path: ./starter/, expect: cannot_submit}, run: {refused: "sorts.py is required"}, says: []}
+- {suite: sorting, sample: {path: ./solution/, expect: cannot_submit}, run: accepted, says: [the submission rules accepted it]}
+- {suite: sorting, sample: {path: ./solution/, expect: cannot_submit}, says: [the submission rules accepted it]}
+- suite: sorting
+  sample: {path: ./starter/, expect: {sort: fail}, unlisted: ignore}
+  run: {refused: "analysis.md is required"}
+  says: ["the submission rules refused it: analysis.md is required\nhelp: to run it anyway, add `submission_rules: ignore`"]
+- suite: sorting
+  sample: {path: ./solution/}
+  run: {disagreed: "the two modes disagree on `sort`"}
+  says: ["its isolated and in-process runs disagree:\nthe two modes disagree on `sort`"]
+- {suite: sorting, implied: ./starter/, says: []}
+- suite: sorting          # the starter passes everything: students get full marks for nothing
+  implied: ./starter/
+  results: solution
+  says: []
+  warns: ["full marks without changing anything\nhelp: if that's intended, list it:\n  - path: ./starter/\n    expect: pass"]
+- {suite: sorting, implied: ./starter/, results: samples-syntax-error, says: [], warns: ["the starter can't run:\nsamples/syntax-error/sorts.py, line 1: SyntaxError"]}
+- suite: sorting
+  implied: ./starter/
+  run: {refused: "analysis.md is required"}
+  says: ["the submission rules refused the starter: analysis.md is required\nhelp: to run it anyway, list it:\n  - path: ./starter/\n    submission_rules: ignore"]
+- {suite: sorting, implied: ./starter/, run: {disagreed: differ}, says: ["its isolated and in-process runs disagree"]}
