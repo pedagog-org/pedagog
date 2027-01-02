@@ -1,0 +1,33 @@
+# The `validation:` block of the handoff's complete example
+# (docs/plans/2027-01-01-panels-handoff/prototype/grading/sorting/assignment.yml).
+validation:
+  # No extra credit.
+  - path: ./solution/
+    expect: pass
+    score: 100/100
+
+  # Extra credit that counts toward the total once attempted.
+  - path: ./samples/with-counted-extra/
+    expect: pass
+    score: 110/110
+
+  # Extra credit on top of the total.
+  - path: ./samples/with-bonus/
+    expect: pass
+    score: 105/100
+
+  # Tries the counted extra credit and gets it wrong.
+  - path: ./samples/broken-extra/
+    expect: pass
+    except: [key]
+    score: 100/110
+
+  # Only testing one thing: tests that aren't listed are ignored.
+  - path: ./starter/
+    expect:
+      sort: fail
+    unlisted: ignore        # default: error
+
+  # The tests can't run at all.
+  - path: ./samples/syntax-error/
+    expect: cannot_run
