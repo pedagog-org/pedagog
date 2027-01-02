@@ -1,0 +1,172 @@
+{
+ "lab-1": {
+  "due": "2027-01-22",
+  "variables": {
+   "next_lab": {
+    "key": "lab-2",
+    "topic": "Adders",
+    "closes": "2027-02-05",
+    "room": "NEB 281"
+   }
+  },
+  "filled, staff": [
+   "\n[Sign-offs]",
+   "Most of the grade",
+   "  Logic gates in NEB 281",
+   "  ☑ Every input gives the right output (8 points)",
+   "Everything for this lab",
+   "  Logic gates in NEB 281",
+   "  ☑ Circuit is wired neatly (2 points)",
+   "  ☑ Every input gives the right output (8 points)",
+   "Next time",
+   "  Next is Adders"
+  ],
+  "filled, students": [
+   "\n[Sign-offs]",
+   "Most of the grade",
+   "  Logic gates in NEB 281",
+   "  ☑ Every input gives the right output (8 points)",
+   "Everything for this lab",
+   "  Logic gates in NEB 281",
+   "  ☑ Circuit is wired neatly (2 points)",
+   "  ☑ Every input gives the right output (8 points)",
+   "Next time",
+   "  Next is Adders"
+  ],
+  "empty, staff": [
+   "\n[Sign-offs]",
+   "Most of the grade",
+   "  Logic gates in NEB 281",
+   "  ☐ Every input gives the right output (8 points)",
+   "Everything for this lab",
+   "  Logic gates in NEB 281",
+   "  ☐ Circuit is wired neatly (2 points)",
+   "  ☐ Every input gives the right output (8 points)",
+   "Next time",
+   "  Next is Adders"
+  ],
+  "empty, students": [
+   "\n[Sign-offs]",
+   "Most of the grade",
+   "  Logic gates in NEB 281",
+   "  ☐ Every input gives the right output (8 points)",
+   "Everything for this lab",
+   "  Logic gates in NEB 281",
+   "  ☐ Circuit is wired neatly (2 points)",
+   "  ☐ Every input gives the right output (8 points)",
+   "Next time",
+   "  Next is Adders"
+  ]
+ },
+ "lab-2": {
+  "due": "2027-02-05",
+  "variables": {
+   "next_lab": {
+    "key": "lab-3",
+    "topic": "State machines",
+    "closes": "2027-02-26",
+    "room": "Larsen 234"
+   }
+  },
+  "filled, staff": [
+   "\n[Sign-offs]",
+   "Most of the grade",
+   "  Adders in NEB 281",
+   "  ☑ Adds any two 4-bit numbers (10 points)",
+   "Everything for this lab",
+   "  Adders in NEB 281",
+   "  ☑ Adds any two 4-bit numbers (10 points)",
+   "Next time",
+   "  Next is State machines"
+  ],
+  "filled, students": [
+   "\n[Sign-offs]",
+   "Most of the grade",
+   "  Adders in NEB 281",
+   "  ☑ Adds any two 4-bit numbers (10 points)",
+   "Everything for this lab",
+   "  Adders in NEB 281",
+   "  ☑ Adds any two 4-bit numbers (10 points)",
+   "Next time",
+   "  Next is State machines"
+  ],
+  "empty, staff": [
+   "\n[Sign-offs]",
+   "Most of the grade",
+   "  Adders in NEB 281",
+   "  ☐ Adds any two 4-bit numbers (10 points)",
+   "Everything for this lab",
+   "  Adders in NEB 281",
+   "  ☐ Adds any two 4-bit numbers (10 points)",
+   "Next time",
+   "  Next is State machines"
+  ],
+  "empty, students": [
+   "\n[Sign-offs]",
+   "Most of the grade",
+   "  Adders in NEB 281",
+   "  ☐ Adds any two 4-bit numbers (10 points)",
+   "Everything for this lab",
+   "  Adders in NEB 281",
+   "  ☐ Adds any two 4-bit numbers (10 points)",
+   "Next time",
+   "  Next is State machines"
+  ]
+ },
+ "lab-3": {
+  "due": "2027-02-26",
+  "variables": {
+   "next_lab": {
+    "topic": "nothing, this was the last one"
+   }
+  },
+  "filled, staff": [
+   "\n[Sign-offs]",
+   "Most of the grade",
+   "  State machines in Larsen 234",
+   "  ☑ Reaches every state (6 points)",
+   "Everything for this lab",
+   "  State machines in Larsen 234",
+   "  ☑ State diagram matches the circuit (4 points)",
+   "  ☑ Reaches every state (6 points)",
+   "Next time",
+   "  Next is nothing, this was the last one"
+  ],
+  "filled, students": [
+   "\n[Sign-offs]",
+   "Most of the grade",
+   "  State machines in Larsen 234",
+   "  ☑ Reaches every state (6 points)",
+   "Everything for this lab",
+   "  State machines in Larsen 234",
+   "  ☑ State diagram matches the circuit (4 points)",
+   "  ☑ Reaches every state (6 points)",
+   "Next time",
+   "  Next is nothing, this was the last one"
+  ],
+  "empty, staff": [
+   "\n[Sign-offs]",
+   "Most of the grade",
+   "  State machines in Larsen 234",
+   "  ☐ Reaches every state (6 points)",
+   "Everything for this lab",
+   "  State machines in Larsen 234",
+   "  ☐ State diagram matches the circuit (4 points)",
+   "  ☐ Reaches every state (6 points)",
+   "Next time",
+   "  Next is nothing, this was the last one"
+  ],
+  "empty, students": [
+   "\n[Sign-offs]",
+   "Most of the grade",
+   "  State machines in Larsen 234",
+   "  ☐ Reaches every state (6 points)",
+   "Everything for this lab",
+   "  State machines in Larsen 234",
+   "  ☐ State diagram matches the circuit (4 points)",
+   "  ☐ Reaches every state (6 points)",
+   "Next time",
+   "  Next is nothing, this was the last one"
+  ]
+ }
+}

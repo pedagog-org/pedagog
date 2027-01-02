@@ -1,0 +1,18 @@
+# PROPOSED: a connector of this course's own. It only calculates, so a script is all it needs.
+connector: questions
+version: "1"
+os: ubuntu-22
+toolchains: [python:3.12]
+
+secret: none
+network: none
+
+gets:
+  questions:
+    run: questions.py
+    params:
+      members: { type: list, info: "the team" }
+      commits: { type: list, info: "their commits" }
+    returns:
+      type: list
+      of: string

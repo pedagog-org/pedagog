@@ -1,0 +1,92 @@
+format: 3
+submission-id: null
+run-id: null
+sanitizes-errors: true
+run:
+  status: complete
+  output-sanitized: ''
+summary:
+  score: 110.0
+  total: 110.0
+tests:
+- id: sort
+  node: tests/test_sorts.py::test_sort
+  name: Sorts
+  status: pass
+  score: 70.0
+  max: 70.0
+  items:
+  - id: sort
+    name: Sorts
+    score: 70.0
+    max: 70.0
+    clamp:
+    - 0.0
+    - 70.0
+    extra-credit: none
+    attempted: true
+    steps:
+    - result: pass
+      points: 70.0
+      worth: 70.0
+      reason: numbers
+- id: empty
+  node: tests/test_sorts.py::test_empty
+  name: Handles an empty list
+  status: pass
+  score: 30.0
+  max: 30.0
+  items:
+  - id: empty
+    name: Handles an empty list
+    score: 30.0
+    max: 30.0
+    clamp:
+    - 0.0
+    - 30.0
+    extra-credit: none
+    attempted: true
+    steps:
+    - result: pass
+      points: 30.0
+      worth: 30.0
+      reason: empty
+- id: key
+  node: tests/test_sorts.py::test_key
+  name: Sorts by a key
+  status: pass
+  score: 10.0
+  max: 10.0
+  items:
+  - id: key
+    name: Sorts by a key
+    score: 10.0
+    max: 10.0
+    clamp:
+    - 0.0
+    - 10.0
+    extra-credit: attempted-work
+    attempted: true
+    steps:
+    - result: pass
+      points: 10.0
+      worth: 10.0
+      reason: by length
+- id: pure
+  node: tests/test_sorts.py::test_pure
+  name: Leaves the input unchanged
+  status: pass
+  score: 0.0
+  max: 0.0
+  items:
+  - id: pure
+    name: Leaves the input unchanged
+    score: 0.0
+    max: 5.0
+    clamp:
+    - 0.0
+    - 5.0
+    extra-credit: bonus
+    attempted: false
+    steps: []
+artifacts: []

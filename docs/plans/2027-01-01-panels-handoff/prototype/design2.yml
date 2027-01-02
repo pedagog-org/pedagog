@@ -1,0 +1,305 @@
+# yaml-language-server: $schema=./schema.json
+# CEN 4908C, Computer Engineering Design 2, Spring 2027
+# PROPOSED format. Dates come from the syllabus calendar, which calls them estimates.
+# Checks are condensed from each handout. Those dated before their group are suggestions.
+#
+# The comment beside a field says what it can be, the first time it's used.
+include: shared.yml                     # path to another file in this format
+course: CEN4908C                        # text, the course in Pedagog
+
+# ---------------------------------------------------------------------- constants
+# Your own names for values, used as ${name}. A value is text, a number, true or false, a
+# date, a list of them, or names with values. None of these names mean anything to Pedagog.
+constants:
+  first_day: 2027-01-11
+  weeks: [2027-01-22, 2027-01-29, 2027-02-05, 2027-02-12, 2027-02-26,
+          2027-03-05, 2027-03-12, 2027-03-26, 2027-04-02, 2027-04-09]
+  peer_evaluations: [2027-02-05, 2027-02-26, 2027-03-26, 2027-04-09]
+  presentation_reviews: [2027-02-19, 2027-04-16, 2027-04-21]
+
+  # Names with values. The fields are yours too. Pedagog doesn't know what any of them mean.
+  milestones:
+    m3:
+      title: "M3: Alpha Build"
+      due: 2027-01-29
+      note: About 80 hours each by then
+      work_from: ${first_day}           # what its commits are counted from
+    t1:
+      title: "T1: Alpha Test Plan"
+      due: 2027-01-29
+      work_from: ${first_day}
+    m4:
+      title: "M4: Beta Build"
+      due: 2027-02-12
+      note: About 105 hours each by then
+      work_from: ${milestones.m3.due}
+    t2:
+      title: "T2: Beta Test Plan"
+      due: 2027-02-12
+      work_from: ${milestones.m3.due}
+    r3:
+      title: "R3: Preliminary Report"
+      due: 2027-02-12
+      work_from: ${milestones.m3.due}
+    p2:
+      title: "P2: Beta Presentation"
+      due: 2027-02-15
+      note: Presentations run until February 18
+      work_from: ${milestones.m3.due}
+    m5:
+      title: "M5: Release Candidate"
+      due: 2027-03-12
+      note: About 130 hours each by then
+      work_from: ${milestones.m4.due}
+    m6:
+      title: "M6: Production Release"
+      due: 2027-04-09
+      note: About 150 hours each by then
+      work_from: ${milestones.m5.due}
+    r4:
+      title: "R4: Final Report"
+      due: 2027-04-09
+      work_from: ${milestones.m5.due}
+    p3:
+      title: "P3: Post-Mortem Presentation"
+      due: 2027-04-12
+      note: Presentations run until April 20
+      work_from: ${milestones.m6.due}
+
+# ---------------------------------------------------------------------- variables
+# Like constants, but worked out from the assignment these panels are on. It's the only one they
+# know about: ${assignment.id} and ${assignment.due} are its own.
+#
+# find   looks something up in a list, or in names with values:
+#   in: a list           where to look
+#   where:               what has to match; leave it out to match everything
+#     <field>: value       the field is this
+#     <field>:             or within limits, for a date or a number:
+#       from, after: x       x or later; only later
+#       until, before: x     x or earlier; only earlier
+#   pick: first | last   which one, if several match; default first
+#   else: value          what to use if nothing matches; default empty
+#
+# It gives you the thing it found, and its `index` (from 0) or `key`. For a plain value, like
+# a date, the thing itself is `value`.
+variables:
+  last_week:                            # the last check-in before this assignment is due
+    find:
+      in: ${weeks}
+      where:
+        value:                          # the field to compare; a plain value is `value`
+          before: ${assignment.due}
+      pick: last
+      else: ${first_day}                # there's none before the first check-in
+
+  this_milestone:                       # this assignment, if it's one of them
+    find:
+      in: ${milestones}
+      where:
+        key: ${assignment.id}
+      else:                             # on a check-in, there isn't one
+        work_from: ${last_week}
+
+# --------------------------------------------------------------------------- data
+data:
+  milestone-checks:                     # your name
+    type: checklist                     # tasks | text | checklist | files | list | map
+    per: team                           # course | assignment | team | student | [team, assignment] | [student, assignment]
+    read: [staff, students]             # list of: instructor, grader, staff, students
+    write: [staff]                      # list of: instructor, grader, staff, students (must also read)
+    in: ${milestones}                   # optional; where each group's key is looked up
+    # A group gets every field it finds there. A check gets every field of its group, unless it
+    # has its own. So ${group.due} is the milestone's date, and ${check.due} is the check's.
+    heading: ${group.title}, due ${group.due}  # optional; text above each group
+    note: ${group.note}                 # optional; smaller text under it
+    label: ${check.due}                 # optional; text beside each check
+    groups:                             # list of groups, each with its own checks
+      - key: m3                         # a name in `in`; also starts its checks' ids
+        checks:                         # list of checks
+          - id: use-cases               # name, unique in its group
+            # text: one line of text
+            text: Every major use case works one way through interface, data and processing
+            due: ${group.due - 1 week} # optional; any field of yours
+          - id: controls
+            text: All controls are present, usable, and show their state
+          - id: stable
+            text: No crashes in regular use
+          - id: waiting
+            text: Slow operations don't block, and say when they finish or fail
+          - id: assets
+            text: All content and assets are in place
+          - id: report
+            text: 1 to 2 page report with a link to the repository
+          - use: build-checks           # a template from shared.yml
+            with:
+              defend_by: ${group.due + 1 week}
+
+      - key: t1
+        checks:
+          - id: expected
+            text: Expected behavior is defined
+          - id: procedures
+            text: Procedures are measurable, and someone outside the team could repeat them
+
+      - key: m4
+        checks:
+          - id: tested
+            text: Alpha testing is done, including people outside the team
+            due: ${group.due - 1 week}
+          - id: use-cases
+            text: Every use case works through interface, data and processing
+          - id: edges
+            text: Edge cases are tested, and bugs in them are rare
+          - id: polish
+            text: No cosmetic software issues, and controls refined from testing
+          - id: report
+            text: 1 to 2 page report with a link to the repository
+          - use: build-checks
+            with:
+              defend_by: ${group.due + 1 week}
+
+      - key: t2
+        checks:
+          - id: results
+            text: Alpha results, what they changed, and how they shaped this plan
+          - id: procedures
+            text: Expected behavior and repeatable, measurable procedures
+
+      - key: r3
+        checks:
+          - id: background
+            text: Background cites scholarly work, not only code and tutorials
+            due: ${group.due - 1 week}
+          - id: design
+            text: Design, tools, constraints and engineering standards
+          - id: impact
+            text: Needs, impact, limitations and ethics
+          - id: results
+            text: Test results so far, and a timeline of what's done and planned
+          - id: length
+            text: At most 3,500 words, with a 200 to 300 word abstract
+
+      - key: p2
+        checks:
+          - id: plan
+            text: Updated plan is laid out by task, with dates
+            due: 2027-02-12
+          - id: demo
+            text: Live demo is ready, with a backup recording
+            due: 2027-02-12
+          - id: time
+            text: Rehearsed at 8 to 10 minutes, with everyone speaking about equally
+            due: 2027-02-12
+
+      - key: m5
+        checks:
+          - id: tested
+            text: Beta testing is done, and its lessons are in the build
+            due: ${group.due - 1 week}
+          - id: showstoppers
+            text: No bug causes a critical failure, lost data, or something that doesn't work
+          - id: bugs
+            text: Every remaining bug is documented
+          - id: failures
+            text: Handles failures gracefully
+          - id: report
+            text: 1 to 2 page report with a link to the repository
+          - use: build-checks
+            with:
+              # The week after is Spring Break, so two weeks.
+              defend_by: ${group.due + 2 weeks}
+
+      - key: m6
+        checks:
+          - id: tested
+            text: Another round of testing with people outside the team is done
+            due: ${group.due - 1 week}
+          - id: complete
+            text: Every feature is complete, including edge cases and failures
+          - id: clean
+            text: No crashes, glitches or cosmetic issues
+          - id: bad-input
+            text: Handles bad input and corrupted data
+          - id: report
+            text: 1 to 2 page report with a link to the repository
+          - use: build-checks
+            with:
+              defend_by: ${group.due + 1 week}
+
+      - key: r4
+        checks:
+          - id: timeline
+            text: Timeline of when each feature was finished, and how
+            due: ${group.due - 1 week}
+          - id: results
+            text: Results of alpha and beta tests, with user, stress or performance testing
+          - id: unfinished
+            text: Planned features that weren't finished, and what that means
+          - id: impact
+            text: Public health, safety and welfare, and wider impacts
+          - id: length
+            text: At most 5,000 words, with a 200 to 300 word abstract
+
+      - key: p3
+        checks:
+          - id: demo
+            text: Live demo of the final version is ready, with a backup recording
+            due: 2027-04-09
+          - id: successes
+            text: At least three successes, and how the team got there
+            due: 2027-04-09
+          - id: challenges
+            text: At least three challenges, and how you'd handle them next time
+            due: 2027-04-09
+          - id: time
+            text: Rehearsed at 8 to 10 minutes, with everyone speaking about equally
+            due: 2027-04-09
+
+  other-dates:                          # your name
+    type: checklist
+    per: team
+    read: [staff, students]
+    write: [staff]
+    label: ${check.date}
+    checks:
+      - for day in ${peer_evaluations}:
+          - id: peer-${day}
+            text: Peer evaluation or status report
+            date: ${day}
+      - for day in ${presentation_reviews}:
+          - id: review-${day}
+            text: Presentation review
+            date: ${day}
+
+# -------------------------------------------------------------------------- panels
+# What shows on screen, and nothing else does. `use` takes a template, here from shared.yml.
+# You can also write a panel here in full, with a title and sections.
+panels:
+  layout:                               # list of rows, each 1 to 4 panel names
+    - [meetings, milestones]
+    - [contributions]
+
+  meetings:                             # your name
+    use: meetings                       # a template with a `panel`
+    with:                               # its inputs; anything already specified can be left out
+      also_due: other-dates
+      since: ${last_week}
+
+  milestones:
+    use: milestones
+    with:
+      checklist: milestone-checks
+      since: ${last_week}
+
+  contributions:
+    use: contributions
+    with:
+      since: ${this_milestone.work_from}
+
+  # Not in the layout, so these go under "Additional".
+  repos:
+    use: repos
+  builds:
+    use: builds
+  files:
+    use: files

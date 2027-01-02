@@ -1,0 +1,61 @@
+# PROPOSED: a new kind of recipe.
+connector: llm
+version: "1"
+os: ubuntu-22
+# Has a conversation with a language model and returns its last reply. Works with any service
+# that has the common /chat/completions address: UF's NaviGator, OpenAI, vLLM, Ollama.
+toolchains: [python:3.12]
+
+params:
+  url:
+    type: str
+    info: "the service's address, up to but not including /chat/completions"
+  model:
+    type: str
+    info: "the model's name at that service"
+  system:
+    type: str
+    default: ""
+    info: "standing instructions, sent before every conversation"
+  settings:
+    type: map
+    default: {}
+    info: "anything else the service takes, such as temperature"
+  format_by:
+    type: str
+    default: api
+    info: "how response_format is sent. api: as its own field. message: in words at the end of the last message, for a model without that setting"
+  limit:
+    type: int
+    default: 200000
+    info: "the most characters to send. Over this it fails, and never cuts quietly"
+  tries:
+    type: int
+    default: 3
+    info: "how many times to ask before failing, if it's busy or the reply has the wrong form"
+
+secret: optional                    # sent as a bearer token
+network: ${url}
+
+gets:
+  reply:
+    run: chat.py
+    params:
+      system:
+        type: str
+        default: ""
+        adds: true                  # goes after the connector's own `system`, on a new line
+        info: "more instructions, for this conversation only"
+      messages:
+        type: list
+        of: [user, assistant]       # each message is one of these, and its text
+        info: "what to say, in order. Each `user` message waits for a reply, unless you wrote one under it as `assistant`"
+    returns: declared               # the data that uses it says what type and fields to expect
+
+  conversation:                     # everything that was said, to see why it answered as it did
+    run: chat.py
+    returns:
+      type: list
+      fields:
+        who: string                 # system, user or assistant
+        text: string

@@ -1,0 +1,1659 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Pedagog course panels (proposed)",
+  "definitions": {
+    "check": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^([a-z0-9-]|\\.|\\$\\{[\\w.]+\\})+$"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\n]*$"
+        },
+        "from": {
+          "type": "string",
+          "pattern": "^tests\\.[A-Za-z0-9_][A-Za-z0-9_.-]*$",
+          "description": "tests.<test id>. Left out: staff tick it"
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ],
+      "additionalProperties": true,
+      "description": "Any other fields are yours"
+    },
+    "data": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "tasks"
+            },
+            "per": {
+              "description": "How many copies there are",
+              "oneOf": [
+                {
+                  "const": "course",
+                  "description": "One that every team shares"
+                },
+                {
+                  "const": "assignment",
+                  "description": "One that every team shares, for each check-in and milestone"
+                },
+                {
+                  "const": "team",
+                  "description": "One per team for the whole course"
+                },
+                {
+                  "const": "student",
+                  "description": "One per student for the whole course"
+                },
+                {
+                  "const": [
+                    "team",
+                    "assignment"
+                  ],
+                  "description": "A new one per team at every check-in and milestone"
+                },
+                {
+                  "const": [
+                    "student",
+                    "assignment"
+                  ],
+                  "description": "A new one per student at every check-in and milestone"
+                }
+              ]
+            },
+            "read": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "instructor",
+                  "grader",
+                  "staff",
+                  "students"
+                ]
+              },
+              "uniqueItems": true,
+              "minItems": 1,
+              "description": "Who can see it. Instructors always can"
+            },
+            "write": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "instructor",
+                  "grader",
+                  "staff",
+                  "students"
+                ]
+              },
+              "uniqueItems": true,
+              "minItems": 1,
+              "description": "Who can change it. Only roles that can read"
+            }
+          },
+          "required": [
+            "type",
+            "per",
+            "read",
+            "write"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "text"
+            },
+            "per": {
+              "description": "How many copies there are",
+              "oneOf": [
+                {
+                  "const": "course",
+                  "description": "One that every team shares"
+                },
+                {
+                  "const": "assignment",
+                  "description": "One that every team shares, for each check-in and milestone"
+                },
+                {
+                  "const": "team",
+                  "description": "One per team for the whole course"
+                },
+                {
+                  "const": "student",
+                  "description": "One per student for the whole course"
+                },
+                {
+                  "const": [
+                    "team",
+                    "assignment"
+                  ],
+                  "description": "A new one per team at every check-in and milestone"
+                },
+                {
+                  "const": [
+                    "student",
+                    "assignment"
+                  ],
+                  "description": "A new one per student at every check-in and milestone"
+                }
+              ]
+            },
+            "read": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "instructor",
+                  "grader",
+                  "staff",
+                  "students"
+                ]
+              },
+              "uniqueItems": true,
+              "minItems": 1,
+              "description": "Who can see it. Instructors always can"
+            },
+            "write": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "instructor",
+                  "grader",
+                  "staff",
+                  "students"
+                ]
+              },
+              "uniqueItems": true,
+              "minItems": 1,
+              "description": "Who can change it. Only roles that can read"
+            },
+            "names": {
+              "enum": [
+                "hidden",
+                "shown",
+                "never"
+              ],
+              "default": "hidden"
+            }
+          },
+          "required": [
+            "type",
+            "per",
+            "read",
+            "write"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "checklist"
+            },
+            "per": {
+              "description": "How many copies there are",
+              "oneOf": [
+                {
+                  "const": "course",
+                  "description": "One that every team shares"
+                },
+                {
+                  "const": "assignment",
+                  "description": "One that every team shares, for each check-in and milestone"
+                },
+                {
+                  "const": "team",
+                  "description": "One per team for the whole course"
+                },
+                {
+                  "const": "student",
+                  "description": "One per student for the whole course"
+                },
+                {
+                  "const": [
+                    "team",
+                    "assignment"
+                  ],
+                  "description": "A new one per team at every check-in and milestone"
+                },
+                {
+                  "const": [
+                    "student",
+                    "assignment"
+                  ],
+                  "description": "A new one per student at every check-in and milestone"
+                }
+              ]
+            },
+            "read": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "instructor",
+                  "grader",
+                  "staff",
+                  "students"
+                ]
+              },
+              "uniqueItems": true,
+              "minItems": 1,
+              "description": "Who can see it. Instructors always can"
+            },
+            "write": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "instructor",
+                  "grader",
+                  "staff",
+                  "students"
+                ]
+              },
+              "uniqueItems": true,
+              "minItems": 1,
+              "description": "Who can change it. Only roles that can read"
+            },
+            "checks": {
+              "$ref": "#/definitions/checks"
+            },
+            "groups": {
+              "$ref": "#/definitions/groups"
+            },
+            "in": {
+              "type": "string",
+              "pattern": "^\\$\\{[^}]+\\}$",
+              "description": "Names with values, where each group's key is looked up"
+            },
+            "heading": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Text above each group"
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Smaller text under the heading"
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Text beside each check"
+            }
+          },
+          "required": [
+            "type",
+            "per",
+            "read",
+            "write"
+          ],
+          "additionalProperties": false,
+          "oneOf": [
+            {
+              "required": [
+                "checks"
+              ]
+            },
+            {
+              "required": [
+                "groups"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "files"
+            },
+            "per": {
+              "description": "How many copies there are",
+              "oneOf": [
+                {
+                  "const": "course",
+                  "description": "One that every team shares"
+                },
+                {
+                  "const": "assignment",
+                  "description": "One that every team shares, for each check-in and milestone"
+                },
+                {
+                  "const": "team",
+                  "description": "One per team for the whole course"
+                },
+                {
+                  "const": "student",
+                  "description": "One per student for the whole course"
+                },
+                {
+                  "const": [
+                    "team",
+                    "assignment"
+                  ],
+                  "description": "A new one per team at every check-in and milestone"
+                },
+                {
+                  "const": [
+                    "student",
+                    "assignment"
+                  ],
+                  "description": "A new one per student at every check-in and milestone"
+                }
+              ]
+            },
+            "read": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "instructor",
+                  "grader",
+                  "staff",
+                  "students"
+                ]
+              },
+              "uniqueItems": true,
+              "minItems": 1,
+              "description": "Who can see it. Instructors always can"
+            },
+            "paths": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "pattern": "^(?!/)(?!.*\\.\\.).+$"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "per",
+            "read",
+            "paths"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "per": {
+              "description": "How many copies there are",
+              "oneOf": [
+                {
+                  "const": "course",
+                  "description": "One that every team shares"
+                },
+                {
+                  "const": "assignment",
+                  "description": "One that every team shares, for each check-in and milestone"
+                },
+                {
+                  "const": "team",
+                  "description": "One per team for the whole course"
+                },
+                {
+                  "const": "student",
+                  "description": "One per student for the whole course"
+                },
+                {
+                  "const": [
+                    "team",
+                    "assignment"
+                  ],
+                  "description": "A new one per team at every check-in and milestone"
+                },
+                {
+                  "const": [
+                    "student",
+                    "assignment"
+                  ],
+                  "description": "A new one per student at every check-in and milestone"
+                }
+              ]
+            },
+            "read": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "instructor",
+                  "grader",
+                  "staff",
+                  "students"
+                ]
+              },
+              "uniqueItems": true,
+              "minItems": 1,
+              "description": "Who can see it. Instructors always can"
+            },
+            "type": {
+              "enum": [
+                "list",
+                "map"
+              ]
+            },
+            "write": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "instructor",
+                  "grader",
+                  "staff",
+                  "students"
+                ]
+              },
+              "uniqueItems": true,
+              "minItems": 1,
+              "description": "Who can change it. Only roles that can read"
+            },
+            "fields": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {
+                "pattern": "^[a-z][a-z0-9_]*$"
+              },
+              "additionalProperties": {
+                "enum": [
+                  "string",
+                  "integer",
+                  "number",
+                  "bool",
+                  "date",
+                  "url",
+                  "list",
+                  "diff"
+                ]
+              }
+            },
+            "of": {
+              "enum": [
+                "string",
+                "integer",
+                "number",
+                "bool",
+                "date",
+                "url",
+                "list",
+                "diff"
+              ]
+            }
+          },
+          "required": [
+            "per",
+            "read",
+            "type",
+            "write"
+          ],
+          "additionalProperties": false,
+          "oneOf": [
+            {
+              "required": [
+                "fields"
+              ]
+            },
+            {
+              "required": [
+                "of"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "per": {
+              "description": "How many copies there are",
+              "oneOf": [
+                {
+                  "const": "course",
+                  "description": "One that every team shares"
+                },
+                {
+                  "const": "assignment",
+                  "description": "One that every team shares, for each check-in and milestone"
+                },
+                {
+                  "const": "team",
+                  "description": "One per team for the whole course"
+                },
+                {
+                  "const": "student",
+                  "description": "One per student for the whole course"
+                },
+                {
+                  "const": [
+                    "team",
+                    "assignment"
+                  ],
+                  "description": "A new one per team at every check-in and milestone"
+                },
+                {
+                  "const": [
+                    "student",
+                    "assignment"
+                  ],
+                  "description": "A new one per student at every check-in and milestone"
+                }
+              ]
+            },
+            "read": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "instructor",
+                  "grader",
+                  "staff",
+                  "students"
+                ]
+              },
+              "uniqueItems": true,
+              "minItems": 1,
+              "description": "Who can see it. Instructors always can"
+            },
+            "fetch": {
+              "type": "object",
+              "properties": {
+                "connector": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+                },
+                "get": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[a-z0-9_-]+$"
+                    },
+                    {
+                      "type": "array",
+                      "minItems": 1,
+                      "uniqueItems": true,
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9_-]+$"
+                      }
+                    }
+                  ]
+                },
+                "options": {
+                  "type": "object"
+                },
+                "using": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[\\w.-]+$"
+                  }
+                },
+                "response_format": {
+                  "description": "What the reply has to be",
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^\\$\\{templates\\.[a-z0-9-]+\\.inputs\\.[a-z0-9_]+\\}$",
+                      "description": "The type of a template's input"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "text",
+                            "list",
+                            "map"
+                          ]
+                        },
+                        "fields": {
+                          "type": "object",
+                          "minProperties": 1,
+                          "propertyNames": {
+                            "pattern": "^[a-z][a-z0-9_]*$"
+                          },
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "enum": [
+                                  "string",
+                                  "integer",
+                                  "number",
+                                  "bool",
+                                  "date",
+                                  "url",
+                                  "diff",
+                                  "list"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "type": {
+                                    "enum": [
+                                      "string",
+                                      "integer",
+                                      "number",
+                                      "bool",
+                                      "date",
+                                      "url",
+                                      "diff",
+                                      "list"
+                                    ]
+                                  },
+                                  "info": {
+                                    "type": "string",
+                                    "description": "What it is. An LLM is told this"
+                                  },
+                                  "from": {
+                                    "type": "number"
+                                  },
+                                  "until": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": [
+                                  "type"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          }
+                        },
+                        "of": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "string",
+                                "integer",
+                                "number",
+                                "bool",
+                                "date",
+                                "url",
+                                "diff",
+                                "list"
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "enum": [
+                                    "string",
+                                    "integer",
+                                    "number",
+                                    "bool",
+                                    "date",
+                                    "url",
+                                    "diff",
+                                    "list"
+                                  ]
+                                },
+                                "info": {
+                                  "type": "string",
+                                  "description": "What it is. An LLM is told this"
+                                },
+                                "from": {
+                                  "type": "number"
+                                },
+                                "until": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "type"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "for": {
+                          "type": "string",
+                          "pattern": "^\\$\\{[^}]+\\}$",
+                          "description": "A list of things with an id. Exactly these have to be there"
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "connector",
+                "get"
+              ],
+              "additionalProperties": false
+            },
+            "refresh": {
+              "type": "object",
+              "properties": {
+                "when": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "submitted",
+                          "daily",
+                          "changed"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^(\\d{4}-\\d{2}-\\d{2}|\\$\\{[\\w.]+( [+-] \\d+ (day|week)s?)?\\})$",
+                        "description": "2027-03-12, or ${m1_due - 1 week}"
+                      }
+                    ]
+                  }
+                },
+                "by": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": {
+                    "enum": [
+                      "instructor",
+                      "grader",
+                      "staff"
+                    ]
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "per",
+            "read",
+            "fetch"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "section": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\n]*$"
+        },
+        "show": {
+          "type": "string",
+          "pattern": "^([a-z0-9]+(-[a-z0-9]+)*(\\.[a-z0-9_-]+)?|\\$\\{[a-z_]\\w*\\})$"
+        },
+        "done": {
+          "enum": [
+            "show",
+            "hide"
+          ],
+          "default": "show"
+        },
+        "history": {
+          "enum": [
+            "hidden",
+            "last",
+            "all"
+          ],
+          "default": "last"
+        },
+        "where": {
+          "type": "object",
+          "minProperties": 1
+        },
+        "empty": {
+          "type": "string",
+          "description": "hide, or text to show"
+        },
+        "folded": {
+          "type": "boolean",
+          "default": false
+        },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "open": {
+          "$ref": "#/definitions/open"
+        },
+        "alert": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[^\\n]*$"
+            },
+            "tone": {
+              "enum": [
+                "info",
+                "warn"
+              ]
+            },
+            "points": {}
+          },
+          "required": [
+            "title",
+            "points"
+          ],
+          "additionalProperties": false
+        },
+        "items": {
+          "$ref": "#/definitions/items"
+        },
+        "text": {
+          "type": "string"
+        },
+        "facts": {
+          "type": "array"
+        },
+        "table": {
+          "type": "object",
+          "required": [
+            "columns",
+            "rows"
+          ]
+        },
+        "only_on": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9*.-]+$"
+          },
+          "description": "Assignment ids, where * is anything. Left out, it shows on all of them"
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "show"
+          ]
+        },
+        {
+          "required": [
+            "alert"
+          ]
+        },
+        {
+          "required": [
+            "items"
+          ]
+        },
+        {
+          "required": [
+            "text"
+          ]
+        },
+        {
+          "required": [
+            "facts"
+          ]
+        },
+        {
+          "required": [
+            "table"
+          ]
+        }
+      ]
+    },
+    "panel": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\n]*$"
+        },
+        "release": {
+          "anyOf": [
+            {
+              "enum": [
+                "visible",
+                "hidden",
+                "after_end",
+                "after_publish"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          ],
+          "default": "hidden"
+        },
+        "sections": {
+          "$ref": "#/definitions/sections"
+        },
+        "use": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "description": "A template with a panel"
+        },
+        "with": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "title",
+            "sections"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "use"
+                ]
+              },
+              {
+                "required": [
+                  "with"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "use"
+          ],
+          "not": {
+            "required": [
+              "sections"
+            ]
+          }
+        }
+      ]
+    },
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/check"
+          },
+          {
+            "type": "object",
+            "minProperties": 1,
+            "maxProperties": 1,
+            "additionalProperties": false,
+            "patternProperties": {
+              "^for [a-z_]\\w* in \\$\\{[\\w.]+\\}$": {
+                "$ref": "#/definitions/checks"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "use": {
+                "type": "string",
+                "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+              },
+              "with": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "use"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    "sections": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/section"
+          },
+          {
+            "type": "object",
+            "minProperties": 1,
+            "maxProperties": 1,
+            "additionalProperties": false,
+            "patternProperties": {
+              "^for [a-z_]\\w* in \\$\\{[\\w.]+\\}$": {
+                "$ref": "#/definitions/sections"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "use": {
+                "type": "string",
+                "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+              },
+              "with": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "use"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    "group": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "description": "A name in the data's `in`"
+        },
+        "checks": {
+          "$ref": "#/definitions/checks"
+        }
+      },
+      "required": [
+        "key",
+        "checks"
+      ],
+      "additionalProperties": true,
+      "description": "Any other fields are yours"
+    },
+    "groups": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/group"
+          },
+          {
+            "type": "object",
+            "minProperties": 1,
+            "maxProperties": 1,
+            "additionalProperties": false,
+            "patternProperties": {
+              "^for [a-z_]\\w* in \\$\\{[\\w.]+\\}$": {
+                "$ref": "#/definitions/groups"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "use": {
+                "type": "string",
+                "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+              },
+              "with": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "use"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    "item": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "meter": {
+          "type": "object",
+          "properties": {
+            "value": {},
+            "labels": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "value",
+            "labels"
+          ],
+          "additionalProperties": false
+        },
+        "show": {
+          "type": "string",
+          "pattern": "^([a-z0-9]+(-[a-z0-9]+)*(\\.[a-z0-9_-]+)?|\\$\\{[a-z_]\\w*\\})$"
+        },
+        "where": {
+          "type": "object",
+          "minProperties": 1
+        },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "empty": {
+          "type": "string"
+        },
+        "open": {
+          "$ref": "#/definitions/open"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "additionalProperties": false
+    },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/item"
+          },
+          {
+            "type": "object",
+            "minProperties": 1,
+            "maxProperties": 1,
+            "additionalProperties": false,
+            "patternProperties": {
+              "^for [a-z_]\\w* in \\$\\{[\\w.]+\\}$": {
+                "$ref": "#/definitions/items"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "use": {
+                "type": "string",
+                "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+              },
+              "with": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "use"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    "find": {
+      "type": "object",
+      "description": "Looks something up in a list, or in names with values",
+      "properties": {
+        "in": {},
+        "where": {
+          "type": "object",
+          "minProperties": 1
+        },
+        "pick": {
+          "enum": [
+            "first",
+            "last"
+          ],
+          "default": "first"
+        },
+        "else": {}
+      },
+      "required": [
+        "in"
+      ],
+      "additionalProperties": false
+    },
+    "constant": {
+      "anyOf": [
+        {
+          "type": [
+            "string",
+            "number",
+            "boolean"
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/constant"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/constant"
+          }
+        }
+      ]
+    },
+    "open": {
+      "description": "What a row opens to",
+      "type": "object",
+      "required": [
+        "show"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "show": {
+          "type": "string",
+          "pattern": "^([a-z0-9]+(-[a-z0-9]+)*(\\.[a-z0-9_-]+)?|\\$\\{[a-z_]\\w*\\})$"
+        },
+        "empty": {
+          "description": "Said when there's nothing",
+          "type": "string"
+        },
+        "where": {
+          "type": "object",
+          "minProperties": 1
+        },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "open": {
+          "$ref": "#/definitions/open"
+        },
+        "done": {
+          "enum": [
+            "show",
+            "hide"
+          ],
+          "default": "show"
+        },
+        "history": {
+          "enum": [
+            "hidden",
+            "last",
+            "all"
+          ],
+          "default": "last"
+        }
+      }
+    }
+  },
+  "type": "object",
+  "properties": {
+    "include": {
+      "type": "string"
+    },
+    "course": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\n]*$"
+    },
+    "data": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/data"
+      }
+    },
+    "panels": {
+      "type": "object",
+      "properties": {
+        "layout": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+            },
+            "minItems": 1,
+            "maxItems": 4
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/panel"
+      }
+    },
+    "constants": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/constant"
+      }
+    },
+    "connectors": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "use": {
+            "type": "string",
+            "pattern": "^(\\./.+|[a-z0-9-]+:[a-z0-9.]+)$"
+          },
+          "secret": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]*$"
+          },
+          "options": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "use"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "templates": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "inputs": {
+            "type": "object",
+            "minProperties": 1,
+            "propertyNames": {
+              "pattern": "^[a-z][a-z0-9_]*$"
+            },
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "enum": [
+                        "tasks",
+                        "text",
+                        "checklist",
+                        "files",
+                        "list",
+                        "map"
+                      ]
+                    },
+                    "data": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9-]+(\\.[a-z0-9_-]+)?$",
+                      "description": "Already specified, unless `with` gives another"
+                    },
+                    "fields": {
+                      "type": "object",
+                      "minProperties": 1,
+                      "propertyNames": {
+                        "pattern": "^[a-z][a-z0-9_]*$"
+                      },
+                      "additionalProperties": {
+                        "anyOf": [
+                          {
+                            "enum": [
+                              "string",
+                              "integer",
+                              "number",
+                              "bool",
+                              "date",
+                              "url",
+                              "diff",
+                              "list"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "enum": [
+                                  "string",
+                                  "integer",
+                                  "number",
+                                  "bool",
+                                  "date",
+                                  "url",
+                                  "diff",
+                                  "list"
+                                ]
+                              },
+                              "info": {
+                                "type": "string",
+                                "description": "What it is. An LLM is told this"
+                              },
+                              "from": {
+                                "type": "number"
+                              },
+                              "until": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    },
+                    "of": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "string",
+                            "integer",
+                            "number",
+                            "bool",
+                            "date",
+                            "url",
+                            "diff",
+                            "list"
+                          ]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "enum": [
+                                "string",
+                                "integer",
+                                "number",
+                                "bool",
+                                "date",
+                                "url",
+                                "diff",
+                                "list"
+                              ]
+                            },
+                            "info": {
+                              "type": "string",
+                              "description": "What it is. An LLM is told this"
+                            },
+                            "from": {
+                              "type": "number"
+                            },
+                            "until": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "type"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "for": {
+                      "type": "string",
+                      "pattern": "^\\$\\{[^}]+\\}$",
+                      "description": "A list of things with an id. Exactly these have to be there"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "enum": [
+                        "string",
+                        "integer",
+                        "number",
+                        "bool",
+                        "date",
+                        "url"
+                      ]
+                    },
+                    "value": {
+                      "description": "Already specified, unless `with` gives another"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "checks": {
+            "$ref": "#/definitions/checks"
+          },
+          "sections": {
+            "$ref": "#/definitions/sections"
+          },
+          "panel": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[^\\n]*$"
+              },
+              "release": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "visible",
+                      "hidden",
+                      "after_end",
+                      "after_publish"
+                    ]
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                  }
+                ],
+                "default": "hidden"
+              },
+              "sections": {
+                "$ref": "#/definitions/sections"
+              }
+            },
+            "required": [
+              "title",
+              "sections"
+            ],
+            "additionalProperties": false
+          },
+          "data": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+            },
+            "additionalProperties": {
+              "$ref": "#/definitions/data"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "checks"
+            ]
+          },
+          {
+            "required": [
+              "sections"
+            ]
+          },
+          {
+            "required": [
+              "panel"
+            ]
+          }
+        ]
+      }
+    },
+    "variables": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "find": {
+                "$ref": "#/definitions/find"
+              }
+            },
+            "required": [
+              "find"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "not": {
+              "type": "object",
+              "required": [
+                "find"
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}

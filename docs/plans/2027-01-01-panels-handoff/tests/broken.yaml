@@ -1,0 +1,210 @@
+# Configs that must be refused, and what the error has to say. Written as data, so the same cases can
+# run against any implementation. Each starts from a good file in `prototype/`, makes each `change` once
+# (`file`, `old`, `new`), then checks `course` and expects one error containing `error`.
+#
+# The wording is the prototype's. In Pedagog, follow its rustc style: what's wrong, where (file, field,
+# line), and a `help:` line. Keep what each message tells the reader.
+
+# ---- finding things
+- name: weeks out of order
+  change: [{file: design1.yml, old: "weeks: [2027-01-22, 2027-01-29", new: "weeks: [2027-01-29, 2027-01-22"}]
+  error: "variables.last_week: compares value in a list that isn't in order of value"
+- name: a limit with nothing to compare to
+  change: [{file: design1.yml, old: "      else: ${first_day}                # there's none before the first check-in\n", new: ""}]
+  error: "after is empty here; give what it uses an `else`"
+- name: misspelled field of find
+  change: [{file: design1.yml, old: "      pick: last", new: "      pik: last"}]
+  error: "find has no field pik; it can have in, where, pick, else"
+- name: pick is neither first nor last
+  change: [{file: design1.yml, old: "      pick: last", new: "      pick: latest"}]
+  error: "pick should be first or last"
+- name: looks for a field that isn't there
+  change: [{file: design1.yml, old: "        key: ${assignment.id}", new: "        name: ${assignment.id}"}]
+  error: "has no field name; it has"
+- name: a limit that isn't under a field
+  change: [{file: design1.yml, old: "        value:                          # the field to compare; a plain value is `value`\n          before:", new: "        before:"}]
+  error: "Limits go under a field, such as value"
+- name: an unknown limit
+  change: [{file: design1.yml, old: "          before: ${assignment.due}", new: "          befor: ${assignment.due}"}]
+  error: "value can be compared with from, after, until, before, not befor"
+- name: a date compared with a number
+  change: [{file: design1.yml, old: "          before: ${assignment.due}", new: "          before: 5"}]
+  error: "can't be compared with 5"
+- name: looks in something that isn't a list
+  change: [{file: design1.yml, old: "in: ${weeks}", new: "in: ${first_day}"}]
+  error: "can't look in January 11; it isn't a list"
+
+# ---- names
+- name: unknown name
+  change: [{file: design1.yml, old: "in: ${weeks}", new: "in: ${wekes}"}]
+  error: "${wekes} uses wekes, which isn't declared"
+- name: a variable nobody uses is still checked
+  change: [{file: design1.yml, old: "\nvariables:\n", new: "\nvariables:\n  x:\n    find:\n      in: ${nope}\n"}]
+  error: "variables.x: ${nope} uses nope, which isn't declared"
+- name: one name for two things
+  change: [{file: design1.yml, old: "\nvariables:\n", new: "\nvariables:\n  weeks: 3\n"}]
+  error: "weeks: is declared twice, as two different things"
+- name: a built-in name
+  change: [{file: design1.yml, old: "\nvariables:\n", new: "\nvariables:\n  assignment: 3\n"}]
+  error: "assignment: is a built-in name, so it can't be yours too"
+- name: constants in a circle
+  change:
+    - {file: design1.yml, old: "  first_day: 2027-01-11", new: "  first_day: ${milestones.p0.due}"}
+    - {file: design1.yml, old: "      due: 2027-01-29", new: "      due: ${first_day}"}
+  error: "these go in a circle, or need something that does"
+- name: variables in a circle
+  change: [{file: design1.yml, old: "        work_from: ${last_week}", new: "        work_from: ${this_milestone.due}"}]
+  error: "variables go in a circle: this_milestone needs this_milestone"
+- name: a field that isn't there
+  change: [{file: design1.yml, old: "${milestones.p0.due}", new: "${milestones.p0.dew}"}]
+  error: "${milestones.p0.dew}: there is no dew"
+- name: an unknown top-level part
+  change: [{file: design1.yml, old: "\nvariables:\n", new: "\nassignments: {}\nvariables:\n"}]
+  error: "assignments: isn't a field"
+
+# ---- data
+- name: an unknown type
+  change: [{file: design1.yml, old: "type: checklist", new: "type: checks"}]
+  error: "type can't be checks; it can be tasks, text, checklist, files, list, map"
+- name: an unknown type of field
+  change: [{file: shared.yml, old: "label: string", new: "label: text"}]
+  error: "a field can't be text; it can be string, integer, number, bool, date, url, diff, list"
+- name: people who can write but not read
+  change: [{file: shared.yml, old: "    read: [staff]                       # list of: instructor, grader, staff, students\n    write: [staff]", new: "    read: [instructor]\n    write: [staff]"}]
+  error: "some people can write it but not read it"
+- name: students write what every team shares
+  change: [{file: shared.yml, old: "    read: [staff, students]             # list of: instructor, grader, staff, students\n    write: [staff]", new: "    read: [staff, students]\n    write: [staff, students]"}]
+  error: "students can't write it, because with per: assignment every team shares it"
+
+# ---- checklists
+- name: a key that isn't in the list
+  change: [{file: design1.yml, old: "      - key: r2", new: "      - key: r9"}]
+  error: "a group has the key r9, which isn't in ${milestones}; it has p0, r1, r2, m1, m2, p1"
+- name: a group with no key
+  change: [{file: design1.yml, old: "      - key: r2\n        checks:", new: "      - checks:"}]
+  error: "a group has no key"
+- name: one key twice
+  change: [{file: design1.yml, old: "      - key: r2", new: "      - key: r1"}]
+  error: "two checks have the id r1.work"
+- name: a heading with a missing field
+  change: [{file: design1.yml, old: "${group.title}, due", new: "${group.titel}, due"}]
+  error: "${group.titel}: there is no titel"
+- name: a field that checks already use
+  change: [{file: design1.yml, old: "      title: \"R2", new: "      text: hi\n      title: \"R2"}]
+  error: "a group can't have a field called text, because checks use it"
+
+# ---- templates and panels
+- name: panels in an included file
+  change: [{file: shared.yml, old: "\ntemplates:\n", new: "\npanels:\n  a:\n    use: files\n\ntemplates:\n"}]
+  error: "shared.yml: can't have panels, because those show on screen"
+- name: a required input left out
+  change: [{file: design1.yml, old: "      also_due: other-dates\n", new: ""}]
+  error: "panels.meetings: meetings needs also_due (checklist)"
+- name: an input given the wrong type of data
+  change: [{file: design1.yml, old: "also_due: other-dates", new: "also_due: meeting-notes"}]
+  error: "also_due needs checklist, and meeting-notes is text"
+- name: an input given data that isn't there
+  change: [{file: design1.yml, old: "also_due: other-dates", new: "also_due: nope"}]
+  error: "also_due is given nope, which isn't declared"
+- name: an input that doesn't exist
+  change: [{file: design1.yml, old: "      also_due: other-dates\n", new: "      also_due: other-dates\n      agendaa: agenda\n"}]
+  error: "meetings doesn't take agendaa"
+- name: text given for a date
+  change: [{file: design1.yml, old: "      since: ${last_week}", new: "      since: soon"}]
+  error: "since should be a date, not soon"
+- name: a template that isn't a panel, used as one
+  change: [{file: design1.yml, old: "use: builds", new: "use: build-checks"}]
+  error: "uses build-checks, which isn't a template with a panel"
+- name: a layout with a panel that isn't listed
+  change: [{file: design1.yml, old: "    - [contributions]", new: "    - [contribution]"}]
+  error: "layout: shows the panel contribution, which isn't declared"
+- name: a template's own data twice
+  change: [{file: design1.yml, old: "  repos:\n    use: repos", new: "  again:\n    use: contributions\n    with:\n      since: ${last_week}\n  repos:\n    use: repos"}]
+  error: "has its own data called work, and there already is some"
+
+# ---- fetching, and language models
+- name: a typo in the panel
+  change: [{file: shared.yml, old: "${summary[member.id].focus}", new: "${summary[member.id].focsu}"}]
+  error: "${summary[member.id].focsu}: there is no focsu"
+- name: a response format nobody set
+  change: [{file: shared.yml, old: "          response_format: ${templates.contributions.inputs.summary}\n", new: ""}]
+  error: "data.summary: its fetch needs a `response_format`"
+- name: a response format from an input that isn't there
+  change: [{file: shared.yml, old: "${templates.contributions.inputs.summary}", new: "${templates.contributions.inputs.sumary}"}]
+  error: "and there's no such input"
+- name: a response format on a connector that sets its own
+  change: [{file: shared.yml, old: "            lines: 400", new: "            lines: 400\n          response_format: ${templates.contributions.inputs.summary}"}]
+  error: "its fetch can't have a `response_format`, because its connector already sets that"
+- name: a reply without a field the panel needs
+  change: [{file: shared.yml, old: "${templates.contributions.inputs.summary}", new: "{ type: map, fields: { focus: string, text: string } }"}]
+  error: "summary needs level (integer), which summary doesn't have"
+- name: limits on a string
+  change: [{file: shared.yml, old: "            type: string\n            info: The area", new: "            type: string\n            from: 0\n            info: The area"}]
+  error: "the field focus is a string, so it can't have from or until"
+- name: a message that's neither user nor assistant
+  change: [{file: shared.yml, old: "              - user: |\n                  The team", new: "              - usr: |\n                  The team"}]
+  error: "each of messages should be user or assistant, and its text"
+- name: a connector that needs a setting
+  change: [{file: shared.yml, old: "      model: llama-3.3-70b-instruct", new: "      #"}]
+  error: "llm:1 needs model"
+- name: a misspelled setting
+  change: [{file: shared.yml, old: "      settings:  ", new: "      setings:  "}]
+  error: "llm:1 has no setings"
+- name: data made for students from data they can't see
+  change: [{file: shared.yml, old: "        read: [staff]\n        fetch:\n          connector: questions", new: "        read: [staff, students]\n        fetch:\n          connector: questions"}]
+  error: "students can read it, but it's made from work.commits, which they can't"
+
+# ---- fields with a few possible values
+- name: an unknown release
+  change: [{file: shared.yml, old: "release: visible", new: "release: visable"}]
+  error: "release can't be visable; it can be visible, hidden, after_end, after_publish or a date"
+- name: an unknown history
+  change: [{file: shared.yml, old: "history: hidden", new: "history: hiden"}]
+  error: "history can't be hiden; it can be hidden, last, all"
+- name: an unknown done
+  change: [{file: shared.yml, old: "done: hide", new: "done: hidden"}]
+  error: "done can't be hidden; it can be show, hide"
+# In Pedagog this one says "can't be no", because its YAML parser keeps `no` as text.
+- name: unknown names
+  change: [{file: shared.yml, old: "names: hidden", new: "names: no"}]
+  error: "names can't be false; it can be hidden, shown, never"
+- name: an unknown tone
+  change: [{file: shared.yml, old: "tone: warn", new: "tone: red"}]
+  error: "tone can't be red; it can be info, warn"
+- name: folded is neither true nor false
+  change: [{file: shared.yml, old: "folded: true", new: "folded: closed"}]
+  error: "folded can't be closed; it can be true, false"
+- name: an unknown time to fetch
+  change: [{file: shared.yml, old: "when: [submitted]", new: "when: [submit]"}]
+  error: "when can't be submit; it can be submitted, daily, changed or a date"
+- name: students can't rerun a fetch
+  change: [{file: shared.yml, old: "by: [instructor, grader]", new: "by: [students]"}]
+  error: "by can't be students; it can be instructor, grader, staff"
+- name: one id instead of a list
+  change: [{file: shared.yml, old: "only_on: [check-in-*]", new: "only_on: check-in-*"}]
+  error: "only_on should be a list, such as [check-in-*]"
+- name: files from outside the submission
+  change: [{file: shared.yml, old: "    paths: [README.md", new: "    paths: [../README.md"}]
+  error: "paths are inside what was submitted"
+
+# ---- the page
+- name: five panels in a row
+  change: [{file: design1.yml, old: "    - [meetings, milestones]", new: "    - [meetings, milestones, repos, builds, files]"}]
+  error: "each a list of 1 to 4 panels"
+- name: a row that isn't a list
+  change: [{file: design1.yml, old: "    - [meetings, milestones]", new: "    - meetings"}]
+  error: "each a list of 1 to 4 panels"
+- name: one panel in two places
+  change: [{file: design1.yml, old: "    - [meetings, milestones]", new: "    - [meetings, milestones]\n    - [meetings]"}]
+  error: "layout: shows the panel meetings twice"
+
+# ---- the wrong shape
+- name: a check without an id
+  change: [{file: shared.yml, old: "      - id: readme", new: "      - idd: readme"}]
+  error: "templates.build-checks.checks[1]: "
+- name: data that doesn't say how often it's filled in
+  change: [{file: shared.yml, old: "    per: [team, assignment]", new: "    #"}]
+  error: "needs per"
+- name: a list where text belongs
+  change: [{file: shared.yml, old: "      title: Meetings", new: "      title: [Meetings]"}]
+  error: "templates.meetings.panel.title: should be text, not a list"

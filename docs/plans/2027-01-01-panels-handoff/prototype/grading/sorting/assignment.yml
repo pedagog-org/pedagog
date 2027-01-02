@@ -1,0 +1,139 @@
+# Sorting: a complete example of the proposed format.
+# New or moved: `platform` short form, `environment.framework` (with isolation in
+# its options), `validation:` and `scoring:`.
+
+id: sorting-python
+name: "Sorting"
+
+environment:
+  os: ubuntu-22
+  platform: upload          # or { kind: workspace, params: { … } }
+  toolchains:
+    - python:3.12
+  framework: pytest:3       # or { id: pytest:3, options: { isolation: in-process } }
+
+submission:
+  include: ["*.py", analysis.md]
+  required: [sorts.py, analysis.md]
+
+# Sample submissions that check the tests before students see them.
+# Leave out to run ./solution/ and expect pass. `score` is optional on each sample,
+# but the build warns if no sample has one.
+validation:
+  # No extra credit.
+  - path: ./solution/
+    expect: pass
+    score: 100/100
+
+  # Extra credit that counts toward the total once attempted.
+  - path: ./samples/with-counted-extra/
+    expect: pass
+    score: 110/110
+
+  # Extra credit on top of the total.
+  - path: ./samples/with-bonus/
+    expect: pass
+    score: 105/100
+
+  # Tries the counted extra credit and gets it wrong.
+  - path: ./samples/broken-extra/
+    expect: pass
+    except: [key]
+    score: 100/110
+
+  # Only testing one thing: tests that aren't listed are ignored.
+  - path: ./starter/
+    expect:
+      sort: fail
+    unlisted: ignore        # default: error
+
+  # The tests can't run at all.
+  - path: ./samples/syntax-error/
+    expect: cannot_run
+
+# Graded by staff, added to the test score. Students see names, points and
+# levels. They never see `guidance`.
+#
+# An entry is an item, or a group if it has `items`. Groups can hold groups.
+# Levels are shortcuts, and describe the score to students. `5` is only 5. A symbol
+# adds the scores around it, up to the next level:
+# `5+` those above, `5-` those under, `5+-` both.
+# `show` opens those files when a grader reaches the item. Items use their group's
+# unless they have their own. Without any, graders see every file.
+# Graders can always type a score instead. Without `levels`, they get full, none or
+# a score they type.
+scoring:
+  manual:                   # or: manual: ./rubric.yml
+    points: 30              # must match the items below
+    guidance: |             # for graders, Markdown; or: ./grading/overview.md
+      Grade what the code does well **before** looking at the test results.
+    items:
+      - id: code
+        name: Code quality
+        points: 15          # optional on a group; checked if you give it
+        show: [sorts.py]    # every item in the group
+        items:
+          - id: names
+            name: Clear names
+            points: 5
+            levels:
+              5: Every name says what it holds
+              3+-: Some do
+              0: Few or none do
+            guidance: |
+              Look for names that say what a value **is**, not `x1` or `tmp2`.
+            comments:       # ready to insert, then edit; students see these
+              - "`{name}` doesn't say what it holds. Try naming it after its contents."
+          - id: structure
+            name: Structure
+            items:          # a group inside a group
+              - id: functions
+                name: One job per function
+                points: 6
+                levels:
+                  6: Throughout
+                  3+-: In places
+                  0: One long function
+              - id: repetition
+                name: No repeated code
+                points: 4
+                levels: { 4: None, 2: Some, 0: A lot }
+
+      - id: analysis
+        name: Analysis
+        points: 12
+        show: [analysis.md]
+        items:
+          - id: running-time
+            name: Explains the running time
+            points: 8
+            levels:
+              8: Correct, with a reason
+              4+-: Partly right, or no reason
+              0: Missing or wrong
+            guidance: ./grading/running-time.md
+          - id: memory
+            name: Explains the memory use
+            points: 4
+            levels: { 4: Correct, 2+-: Partly right, 0: Missing or wrong }
+
+      # Single items can sit beside the groups.
+      - id: header
+        name: Name and sources at the top of the file
+        points: 3           # no levels: 3, 0 or a typed score
+        show: ["*.py"]      # quotes needed when it starts with *
+
+      - id: compare
+        name: Compares two algorithms
+        extra_credit: 5     # only extra credit
+        show:
+          - analysis.md
+          - sorts.py::sort_by       # opens at this function
+        levels: { 5: With measurements, 2+: Without measurements, 0+: Missing or wrong }
+
+policy:
+  dates:
+    open: "2027-01-19T09:00:00-05:00"
+    due: "2027-01-29T23:59:00-05:00"
+  attempts: unlimited
+  which_attempt_counts: highest

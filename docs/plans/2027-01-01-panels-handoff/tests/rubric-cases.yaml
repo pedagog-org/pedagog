@@ -1,0 +1,52 @@
+# Rubrics as data, so the same cases can run against any implementation.
+
+# Which level a score belongs to. `-` means none does, and the grader is asked for a comment.
+levels:
+  - name: both ways
+    item: {points: 10, levels: {10: Correct, 5+-: Partly, 0: Missing}}
+    scores: {0: Missing, 0.5: Partly, 5: Partly, 9.5: Partly, 10: Correct}
+  - name: upward
+    item: {points: 5, levels: {5: Excellent, 3+: Good, 1+: Weak, 0+: Missing}}
+    scores: {0.5: Missing, 1: Weak, 2.75: Weak, 4: Good, 5: Excellent}
+  - name: downward
+    item: {points: 10, levels: {10-: Good, 5-: Some, 0: None}}
+    scores: {0.5: Some, 5: Some, 7: Good, 10: Good}
+  - name: plain levels describe only themselves, but any score is allowed
+    item: {points: 5, levels: {5: Excellent, 3: Good, 0: Missing}}
+    scores: {3: Good, 4: "-", 0.5: "-"}
+  - name: above full marks
+    item: {points: 8, extra_credit: 2, levels: {10-: Second use case, 8: One use case, 4+-: Started, 0: Missing}}
+    scores: {7.5: Started, 8: One use case, 8.5: Second use case, 10: Second use case}
+  - name: no levels
+    item: {points: 3}
+    scores: {0: "-", 1.5: "-", 3: "-"}
+
+# What a grader can press without typing, highest first.
+shortcuts:
+  - {item: {points: 3}, scores: [3, 0]}
+  - {item: {extra_credit: 2}, scores: [2, 0]}
+  - {item: {points: 20, extra_credit: 5}, scores: [20, 0]}     # the box still goes up to 25
+  - {item: {points: 5, levels: {5: a, 3+-: b, 0: c}}, scores: [5, 3, 0]}
+
+# Each starts from a good rubric (m1/rubric.yml), sets or removes fields at `at`, and expects one error or one
+# warning containing the text.
+changes:
+  - {name: the good one, set: {}}
+  - {name: total is wrong, at: "", set: {points: 51}, error: "rubric: says 51 points, but its items add up to 50"}
+  - {name: group total is wrong, at: build, set: {points: 30}, error: "build: says 30 points, but its items add up to 34"}
+  - {name: nothing checks the total, at: "", set: {points: null}, warning: "It adds up to 50; to keep it that way, add `points: 50`"}
+  - {name: not out of anything, at: repository.merged, set: {points: null}, error: "repository.merged: needs what it's out of"}
+  - {name: can't read a level, at: integrity, set: {levels: {8: a, 2-5: b, 0: c}}, error: "can't read the level `2-5`; write 5, 5+, 5- or 5+-"}
+  - {name: a level above the most, at: integrity, set: {levels: {9: a, 0+: b}}, error: "the level 9 is over the most it can earn, 8"}
+  - {name: two levels claim the same scores, at: integrity, set: {levels: {8-: a, 3+-: b, 0: c}}, error: "`3+-` and `8-` both cover the scores between them"}
+  - {name: two levels at one score, at: integrity, set: {levels: {8: a, 3+: b, 3-: c, 0: d}}, error: "two levels are at 3"}
+  - {name: a gap between levels, at: integrity, set: {levels: {8: a, 4+: b, 0: c}}, warning: "no level describes the scores between 0 and 4"}
+  - {name: nothing at the top, at: integrity, set: {levels: {6: a, 2+-: b, 0: c}}, warning: "no level describes the scores above 6, up to 8"}
+  - {name: nothing at 0, at: integrity, set: {levels: {8: a, 3+: b}}, warning: "no level describes the scores 0 up to 3"}
+  - {name: blank levels, at: integrity, set: {levels: null}, keep_null: true, warning: "`levels` is empty"}
+  - {name: the same id twice, at: repository, set: {id: build}, error: "rubric: two entries have the id build"}
+  - {name: a dot in an id, at: integrity, set: {id: a.b}, error: "the id a.b can't have a dot"}
+  - {name: levels on a group, at: build, set: {levels: {34: a}}, error: "build: a group can't have levels; levels, extra credit and comments go on its items"}
+  - {name: extra credit on a group, at: build, set: {extra_credit: 2}, error: "build: a group can't have extra_credit"}
+  - {name: a misspelled field, at: integrity, set: {guidence: x}, error: "integrity: an item can't have guidence"}
+  - {name: guidance that isn't there, at: integrity, set: {guidance: ./grading/nope.md}, error: "integrity: ./grading/nope.md doesn't exist"}
