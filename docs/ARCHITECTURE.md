@@ -24,7 +24,7 @@ Everyone has one **global role**, and one **course role** in each course they're
 | Course role | Can |
 | --- | --- |
 | **Instructor** | Everything in the course: assignments, policies, release, results, and its members |
-| **Grader** | Sees the members and every result, and submits; changes nothing (may leave the course) |
+| **Grader** | Sees the members and every result; submits for students, regrades, manages sessions; writes scores and comments, and notes, ticks and action items where a panel's config allows. Doesn't change assignments, policies, release or members (may leave the course) |
 | **Student** | Submits and sees their own work |
 
 - Course roles don't depend on global ones: a grad TA can be an instructor without being able to create courses.
