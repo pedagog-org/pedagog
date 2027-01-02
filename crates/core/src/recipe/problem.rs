@@ -186,6 +186,10 @@ fn reword(said: &str, nested: bool) -> Option<(String, String)> {
         let (value, expected) = rest.split_once('`')?;
         let values = names(expected);
         let help = match (closest(value, &values), values.as_slice()) {
+            // A near miss is never steered to the insecure mode: list both.
+            (_, ["isolated", "in-process"]) => {
+                "the modes are `isolated` (the default) and `in-process`".to_owned()
+            }
             (_, []) => "remove it".to_owned(),
             (Some(near), _) => format!("did you mean `{near}`? (it's {})", listed(&values, "or")),
             (None, _) => format!("write {}", listed(&values, "or")),
@@ -414,12 +418,22 @@ mod tests {
             (
                 "testing.isolation: unknown variant `loose`, expected `isolated` or `in-process`",
                 "testing.isolation: `loose` isn't one of the values here",
-                "write `isolated` or `in-process`",
+                "the modes are `isolated` (the default) and `in-process`",
             ),
             (
                 "testing.isolation: unknown variant `isolate`, expected `isolated` or `in-process`",
                 "testing.isolation: `isolate` isn't one of the values here",
-                "did you mean `isolated`? (it's `isolated` or `in-process`)",
+                "the modes are `isolated` (the default) and `in-process`",
+            ),
+            (
+                "testing.isolation: unknown variant `process`, expected `isolated` or `in-process`",
+                "testing.isolation: `process` isn't one of the values here",
+                "the modes are `isolated` (the default) and `in-process`",
+            ),
+            (
+                "testing.isolation: unknown variant `in_process`, expected `isolated` or `in-process`",
+                "testing.isolation: `in_process` isn't one of the values here",
+                "the modes are `isolated` (the default) and `in-process`",
             ),
             (
                 "environment.toolchains: invalid type: string \"python:3.12\", expected a sequence",
