@@ -11,8 +11,9 @@ give the same results.
   Q13, Q15 and Q17 changed the design. **Q20 was decided by map ticket #289** (the starter is
   a validation sample; see `2027-01-01-validation-samples.md`), and P4 folds into that work.
   Q25 (c-cpp 1.0.0 without `process`) was overtaken: 1.0.0 was already released
-  with `process`. **Q26 is new and open** (when the c-cpp rename ships, and in which
-  release), with a recommendation. Nothing here is built.
+  with `process`. **Q26 decided 2027-01-02:** c-cpp 1.1.0 is the rename only (`process` →
+  `isolated`, no alias), in-process is 1.2 and the isolated runner 1.3. Versions throughout are
+  renumbered to match, except in Q8's and Q26's own texts. Nothing here is built.
 - **Renamed (Q1/Q2, Q17, Q18): a clean break.** The isolation values are `isolated` (the
   default) and `in-process`, everywhere: assignment.yml, pedagog, the wire to frameworks,
   the launchers and the docs. `process` is dropped with no alias or translation: nothing
@@ -83,7 +84,7 @@ give the same results.
     `isolated` or `in-process` (Q18).
   - The launchers take only the new values (`choices=("isolated", "in-process")`), and ship
     in the same release as pedagog's rename (P1 with P2's recipes bump, one PR). pedagog-c-cpp
-    1.0.0 is already released with `process` (Q25), so its rename is a later 1.x too (Q26).
+    1.0.0 is already released with `process` (Q25), so its rename is 1.1.0, the rename only (Q26).
   - A build made before that release bakes a launcher that refuses `isolated`, so it must be
     rebuilt. Nothing uses pedagog yet, so that's accepted.
   - **Where the rename lands:**
@@ -112,9 +113,9 @@ give the same results.
   ```text
   warning: unit tests in `tests/unit/` ran in-process, not isolated
     --> assignment.yml: testing.isolation (isolated, the default)
-    = note: pedagog-c-cpp 1.1 can't run unit tests isolated yet, so the student's code could
+    = note: pedagog-c-cpp 1.2 can't run unit tests isolated yet, so the student's code could
       read these tests and change its own results
-    = help: nothing to change: once the recipe moves to pedagog-c-cpp 1.2, a rebuild runs
+    = help: nothing to change: once the recipe moves to pedagog-c-cpp 1.3, a rebuild runs
       them isolated. To grade in-process on purpose, write `isolation: in-process`
   ```
   - **Where staff see it:** the framework reports the mode it actually ran in
@@ -266,7 +267,7 @@ give the same results.
   results never reach the student: in-process puts the whole test file in the runner's
   reach, so it must not run before a run that counts.
 - **Its cost (Q12):** each graded unit-test run also runs in-process, so grading takes about
-  twice as long on the Pis, from 1.2. The opt-out is the escape hatch (see Risks).
+  twice as long on the Pis, from 1.3. The opt-out is the escape hatch (see Risks).
 - **The starter at validation (Q13, changed; Q20 decided by #289):** the starter is just
   another validation sample (`2027-01-01-validation-samples.md`). The separate starter run,
   its `results/<build uid>/starter.yaml` key and the `starter_results` column are replaced
@@ -287,8 +288,8 @@ give the same results.
   (Q21) are generic too. Nothing in the renderer, platforms or OS layers changes.
 - **ARCHITECTURE:** the frameworks table says what `in-process` means per framework (Python:
   student modules in pytest's process, as `grader`; C/C++: tests compiled into the student's
-  program, as `runner`); `c-cpp:1`'s row lists unit tests in-process from 1.1 and isolated
-  from 1.2; the badge goes under results. The upload warning's text stays true.
+  program, as `runner`); `c-cpp:1`'s row lists unit tests in-process from 1.2 and isolated
+  from 1.3; the badge goes under results. The upload warning's text stays true.
 - **GLOSSARY (Q16):** add **Isolated**, **In-process** and **Cross-check** (done on this
   branch).
 - **The C/C++ plan stays as written** (plans are a record); a pointer at its top names this
@@ -303,8 +304,8 @@ give the same results.
 - **Run in-process silently under `isolation: isolated` until the isolated mode exists:**
   an instructor who asked for isolation would get none without knowing. Q2 runs it with a
   warning instead.
-- **Refuse unit tests under `isolated` until 1.2** (the first recommendation for Q2): honest,
-  but every unit-test assignment needs `in-process` written, then removed at 1.2.
+- **Refuse unit tests under `isolated` until 1.3** (the first recommendation for Q2): honest,
+  but every unit-test assignment needs `in-process` written, then removed at 1.3.
 - **Keep the names `process` / `in-process`** (the first recommendation for Q1):
   `process` reads as "a process" rather than "kept apart"; renamed to `isolated`.
 - **Keep `process` as an accepted old spelling, and on the wire to frameworks** (the first
@@ -377,10 +378,12 @@ Recommendations are worded so "yes" accepts.
   isolated mode as 1.2.0? (Alternatives: fold in-process into 1.0.0, delaying the HSPT
   problems' release; both modes together in 1.1.0.) Recommended: yes.
   - **Decided (2027-01-01):** yes: 1.0 I/O, 1.1 in-process, 1.2 isolated.
-- **Q9. Measurement helpers in 1.1** (counting, memory, leaks, timing, `EXPECT_SAME`,
+  - **Renumbered by Q26 (2027-01-02):** 1.0 I/O, 1.1 the rename only, 1.2 in-process, 1.3
+    isolated.
+- **Q9. Measurement helpers in 1.2** (was 1.1, renumbered by Q26) (counting, memory, leaks, timing, `EXPECT_SAME`,
   `expect_grows_like`, `guarded_arena`), in-process, so the AVL and allocator examples work
-  then? (Alternative: wait for 1.2.) Recommended: yes.
-  - **Decided (2027-01-01):** yes, in 1.1.
+  then? (Alternative: wait for 1.3.) Recommended: yes.
+  - **Decided (2027-01-01):** yes, in the in-process release (1.2).
 - **Q10. Validation:** cross-check every build whose unit tests run isolated, and fail
   validation on a difference? (Alternatives: a warning only, so a rewriter bug grades
   students wrongly but quietly; off.) Recommended: yes, fail.
@@ -396,14 +399,14 @@ Recommendations are worded so "yes" accepts.
   run after the graded run and never shown to students? (Alternatives: always on during the
   beta; never.) Recommended: yes.
   - **Decided (2027-01-01), changed:** **on by default**, with an opt-out. The cost (about 2×
-    grading time on the Pis, from 1.2) is a risk; the opt-out is the escape hatch. Where the
+    grading time on the Pis, from 1.3) is a risk; the opt-out is the escape hatch. Where the
     opt-out lives: Q19.
 - **Q13. The starter:** cross-check the starter only in hammer and the examples repo's CI,
   not in validation (which runs only the solution)? (Alternative: validation also runs the
   starter, a platform change.) Recommended: yes.
   - **Decided (2027-01-01), changed:** validation **also runs the starter** and cross-checks
     it (a platform change). See "The starter at validation" and Q20.
-- **Q14. After 1.2:** keep in-process as a supported mode for tests the rewriter refuses?
+- **Q14. After 1.3:** keep in-process as a supported mode for tests the rewriter refuses?
   (Alternative: deprecate it once the isolated mode covers enough.) Recommended: yes.
   - **Decided (2027-01-01):** yes, keep in-process supported.
 - **Q15. Exposure:** compile and run one test file at a time in the runner's folder,
@@ -509,10 +512,13 @@ Recommendations are worded so "yes" accepts.
     value in a patch goes against Q24's minors.
   - Recommended: (a). The rename is small (P1 + P2, 4 hours), independent of the in-process
     work, and doing it first means nothing after it is written with `process`.
+  - **Decided (2027-01-02):** (a). c-cpp ships the rename alone as 1.1.0 (`process` →
+    `isolated`, no alias, since nothing uses pedagog). In-process follows as 1.2 and the
+    isolated runner as 1.3. The plan's versions are renumbered.
 
 ## Risks
 
-- **Grading takes about twice as long** from 1.2, with the cross-check on by default (Q12):
+- **Grading takes about twice as long** from 1.3, with the cross-check on by default (Q12):
   every graded unit-test run also runs in-process. On the Pis that doubles the queue at a
   deadline. The opt-out (`testing.cross_check: { grading: false }`) is the escape hatch;
   measure in the burn-in (#166).
@@ -520,7 +526,7 @@ Recommendations are worded so "yes" accepts.
   differ. Only staff see it; the student's result is the isolated one.
 - **The starter's validation run** adds a run per build (Q13): it's a validation sample,
   implied when unlisted (#289).
-- **In-process under `isolated` (Q2):** until 1.2, an author who leaves the default gets
+- **In-process under `isolated` (Q2):** until 1.3, an author who leaves the default gets
   in-process grading. The warning and the badge say so.
 - **The rename is a clean break:** stored rows change (a migration), and pedagog passes
   `isolated` to frameworks (Q17). A build made before the release bakes a launcher that
@@ -529,16 +535,16 @@ Recommendations are worded so "yes" accepts.
 - **Ordering (Q25, Q26):** pedagog-c-cpp 1.0.0 is released with `process` and is in pedagog's
   recipes pin, and today's k8s passes `--isolation process` (no `PEDAGOG_ISOLATION`). A c-cpp
   that refuses `process` must not reach the recipes pin before P1, and P1 must not land
-  without it: either side alone fails every C/C++ run with exit 2. Q26 recommends P1 and P2
+  without it: either side alone fails every C/C++ run with exit 2. Q26 (decided): P1 and P2
   first, with a rename-only pedagog-c-cpp 1.1.0 in P1's recipes bump.
 
 ## Rollback
 
-- **In-process:** assignments that write `isolation: in-process`, or (until 1.2) leave the
+- **In-process:** assignments that write `isolation: in-process`, or (until 1.3) leave the
   default and have `tests/unit/` (Q2), use it. Reverting the in-process PRs brings back
   #22's refusal.
-- **Releases:** 1.1.0 can't be unpublished; the recipe goes back to 1.0.0, and assignments
-  using unit tests get the refusal at their next build.
+- **Releases:** 1.2.0 can't be unpublished; the recipe goes back to 1.1.0 (the rename only),
+  and assignments using unit tests get the refusal at their next build.
 - **The cross-check:** `testing.cross_check: { validation: false, grading: false }` turns it
   off for one assignment if it misfires (pedagog then sets `PEDAGOG_CROSS_CHECK=off`); a
   revert removes it without touching either mode.
@@ -554,10 +560,10 @@ Recommendations are worded so "yes" accepts.
 
 **Agent hours.** Steps 1–3 of the C/C++ plan are merged (#236, #237, #239); 4–7 are
 python-pytest #19–#23 and 8 is recipes #31, all merged (pedagog-c-cpp 1.0.0 released
-2026-12-30, with `process`; Q25), and unchanged here. **Order (Q26, recommended):** P2 and P1
+2026-12-30, with `process`; Q25), and unchanged here. **Order (Q26, decided):** P2 and P1
 first, then A1–A8 and P5.
 
-### In-process first (pedagog-c-cpp 1.1.0)
+### The rename (pedagog-c-cpp 1.1.0), then in-process (pedagog-c-cpp 1.2.0)
 
 | # | Repo, branch | What | Hours |
 | --- | --- | --- | --- |
@@ -565,12 +571,12 @@ first, then A1–A8 and P5.
 | A2 | python-pytest `feat/c-cpp-in-process` | isolation to the plugin (from `PEDAGOG_ISOLATION` too); Q2's warn-and-run-in-process; the mode it ran in, in `results.yaml` (Q21); compile slots as their own uids, `take`, parallel compiles, grader-only binaries handed over per file (Q15, Q22), with a test that one slot can't read another's folder and that a student header's `#embed` of another test fails; link (no `main` object), list, items; a process per case; report → `scoring.py`; missing `end`; crashes in tests vs student code; name clashes; staff `run.output` line | 7 |
 | A3 | python-pytest `feat/c-cpp-in-process-c` | `pedagog.h`: `_Generic` values, constructor registration, `EXPECT_EQ_N`, `EXPECT_ABORTS`/`EXITS` by fork, `REQUIRE_` by `longjmp` | 3 |
 | A4 | python-pytest `feat/c-cpp-measure` | the C/C++ plan's step 16, in-process: counting, memory, leaks, timing, `expect_grows_like`, `guarded_arena`, the reference run and `EXPECT_SAME`, valgrind | 4 |
-| A5 | python-pytest `chore/c-cpp-1.1.0` | README's unit-test sections from the draft, with "In-process (insecure)"; release 1.1.0 | 1 |
-| A6 | recipes | `pedagog-c-cpp:1` at 1.1.0 | 0.5 |
+| A5 | python-pytest `chore/c-cpp-1.2.0` | README's unit-test sections from the draft, with "In-process (insecure)"; release 1.2.0 | 1 |
+| A6 | recipes | `pedagog-c-cpp:1` at 1.2.0 | 0.5 |
 | A7 | examples (plan #259) | `avl-cpp` and `allocator-c`, with `isolation: in-process` | 2 |
 | A8 | pedagog `test/in-process-e2e` | ARCHITECTURE; a pointer atop the C/C++ plan; submodule bumps; the kind e2e grades `avl-cpp` in-process (passing, crashing, non-compiling, and a forging submission that passes, as documented), and the same assignment under the default `isolated` with the warning | 1.5 |
-| P2 | python-pytest `feat/isolated-spelling`, then recipes | both launchers take only `isolated`/`in-process` (flag and `PEDAGOG_ISOLATION`), c-cpp's included, since 1.0.0 shipped `process` (Q25); `plugin.py`; tests; README "Isolated"; corpus titles; the next minor release of each (Q24; c-cpp's per Q26); recipes: both entries bumped and the comments that say `process` (merge commit) | 1.5 |
-| P1 | pedagog `refactor/isolated` | the rename (Q1/Q2), a clean break: core's `Isolation` (no alias), problem messages, describe, the store migration (values and `CHECK`s) and `.sqlx`, jobs' texts and testdata, k8s passing `isolated` (Q17), api and web tests, tests; ARCHITECTURE, GLOSSARY; P2's recipes bump in the same PR | 2.5 |
+| P2 | python-pytest `feat/isolated-spelling`, then recipes | both launchers take only `isolated`/`in-process` (flag and `PEDAGOG_ISOLATION`), c-cpp's included, since 1.0.0 shipped `process` (Q25); `plugin.py`; tests; README "Isolated"; corpus titles; the next minor release of each (Q24; c-cpp's is 1.1.0, the rename only, Q26); recipes: both entries bumped and the comments that say `process` (merge commit) | 1.5 |
+| P1 | pedagog `refactor/isolated` | the rename (Q1/Q2), a clean break: core's `Isolation` (no alias), problem messages, describe, the store migration (values and `CHECK`s; no claimed number, #309: the next free one at merge) and `.sqlx`, the store test `migration_numbers_are_unique` if not already added (#309); it lands before the validation samples' cross-check (#309); jobs' texts and testdata, k8s passing `isolated` (Q17), api and web tests, tests; ARCHITECTURE, GLOSSARY; P2's recipes bump in the same PR | 2.5 |
 | P5 | pedagog `feat/ran-in-process` | `run.isolation` read from `results.yaml` (Q21), recorded per run and build (migration), the warning with the build's upload warnings and in `hammer upload`, and the "In-process (insecure)" badge on the staff build page and run details | 2.5 |
 
 About **30.5 hours** to graded unit tests, after the (now merged) stack (was 22.5: +3 A2's
@@ -578,7 +584,7 @@ parallel private compiles, the fallback and the reported mode; +6.5 the platform
 and P5; −1.5 A8, whose badge moved to P5). The clean break moves half an hour from P1 (no
 aliases or wire mapping) to P2 (the recipes bump that lands with P1).
 
-### Isolated mode and the cross-check (pedagog-c-cpp 1.2.0)
+### Isolated mode and the cross-check (pedagog-c-cpp 1.3.0)
 
 The C/C++ plan's steps, re-estimated:
 
@@ -595,7 +601,7 @@ The C/C++ plan's steps, re-estimated:
 | P3 | pedagog `feat/test-env` | `PEDAGOG_ISOLATION` and `PEDAGOG_CROSS_CHECK` on every test container (k8s `grade.rs`, `validate.rs`), chosen by jobs per run; `--isolation` dropped from the command (Q23); `testing.cross_check` in core with friendly errors, stored with the build's settings (Q19); tests | 3 |
 | P4 | ~~pedagog `feat/validate-starter`~~ | **folded into the validation-samples work** (#289): the starter is a sample, with no separate run, key or `starter_results` column | 0 (5) |
 | B2 | new: `test/c-cpp-corpus` | the corpus and its CI job, with `differs` for forging submissions; steps 11–16 add their cases within their own hours | 3 |
-| 17 | `feat/c-cpp-release` | 1.2.0 | 3 |
+| 17 | `feat/c-cpp-release` | 1.3.0 | 3 |
 | 18 | recipes | libclang 18; the examples exist (A7): drop their `isolation: in-process` | 1.5 (3) |
 | 19 | pedagog `test/c-cpp-e2e` | the e2e exists (A8); add the isolated mode, with the forging submission failing | 2.5 (3) |
 
